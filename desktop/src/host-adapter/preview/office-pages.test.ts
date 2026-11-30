@@ -84,5 +84,6 @@ describe('Office page service ownership and cache', () => {
     service.invalidateOfficePages('a.docx', 'root'); const reloaded = service.loadOfficePages('a.docx', 'root');
     finish(new Response(new Uint8Array([1]))); await first; expect(await reloaded).toEqual(new Uint8Array([2]));
     expect(await service.loadOfficePages('a.docx', 'root')).toEqual(new Uint8Array([2])); expect(fetch).toHaveBeenCalledTimes(2); vi.unstubAllGlobals();
+    expect(fetch.mock.calls.map((call) => JSON.parse(call[1].body).refresh)).toEqual([false, true]);
   });
 });

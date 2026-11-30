@@ -6,9 +6,10 @@ pub async fn preview_office(
     file_path: String,
     allowed_root: String,
     job_id: Option<String>,
+    refresh: Option<bool>,
     state: tauri::State<'_, OfficePreviewState>,
 ) -> Result<tauri::ipc::Response, String> {
-    crate::preview::office::render_office(file_path, allowed_root, job_id, &state)
+    crate::preview::office::render_office(file_path, allowed_root, job_id, refresh.unwrap_or(false), &state)
         .await.map(tauri::ipc::Response::new)
 }
 

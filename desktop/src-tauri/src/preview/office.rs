@@ -1,17 +1,19 @@
 //! Owned Office conversion jobs behind a file-to-PDF boundary.
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 use super::office_engine::OfficeEngine;
 use super::office_profile::ExtensionSeed;
 use super::office_jobs::{OfficeJob, OfficeJobs, CANCELLED};
-use std::sync::Arc;
 
 pub struct OfficePreviewState {
     slot: tokio::sync::Semaphore,
@@ -19,13 +21,20 @@ pub struct OfficePreviewState {
     cache_root: PathBuf,
     engine: OfficeEngine,
     extension_seed: std::sync::OnceLock<ExtensionSeed>,
+    pages: Mutex<VecDeque<CachedPages>>,
+}
+
+struct CachedPages {
+    target: PathBuf,
+    digest: [u8; 32],
+    bytes: Vec<u8>,
 }
 impl Default for OfficePreviewState {
     fn default() -> Self { Self::new(std::env::temp_dir().join("trylo-office-preview")) }
 }
 impl OfficePreviewState {
     pub fn new(cache_root: PathBuf) -> Self {
-        Self { slot: tokio::sync::Semaphore::new(1), jobs: Arc::new(OfficeJobs::default()), cache_root, engine: OfficeEngine::new(None), extension_seed: std::sync::OnceLock::new() }
+        Self { slot: tokio::sync::Semaphore::new(1), jobs: Arc::new(OfficeJobs::default()), cache_root, engine: OfficeEngine::new(None), extension_seed: std::sync::OnceLock::new(), pages: Mutex::default() }
     }
     pub fn bundled(cache_root: PathBuf, engine_root: PathBuf) -> Self { Self { engine: OfficeEngine::new(Some(engine_root)), ..Self::new(cache_root) } }
     pub fn cancel(&self, id: &str) -> Result<bool, String> { self.jobs.cancel(id) }
@@ -33,6 +42,8 @@ impl OfficePreviewState {
 pub fn shutdown_office_previews(state: &OfficePreviewState) -> usize { state.jobs.shutdown() }
 const MAX_INPUT: u64 = 50 * 1024 * 1024;
 const MAX_OUTPUT: u64 = 100 * 1024 * 1024;
+const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHED_FILES: usize = 4;
 
 fn export_filter(ext: &str) -> Option<&'static str> {
     match ext {
@@ -78,24 +89,14 @@ impl Drop for ConversionChild<'_> {
 
 #[allow(clippy::too_many_lines)] // Own the profile, child, and cleanup through a single job.
 async fn convert(
-    target: &Path,
+    ext: &str,
+    filter: &str,
+    source: Vec<u8>,
     converter: &Path,
     state: &OfficePreviewState,
     job: &OfficeJob,
 ) -> Result<Vec<u8>, String> {
     job.check()?;
-    let ext = target
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let filter = export_filter(&ext).ok_or("此格式没有页面转换器")?;
-    let meta = tokio::fs::metadata(target)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > MAX_INPUT {
-        return Err("页面预览支持 50 MB 以内的 Office 文件".into());
-    }
     tokio::fs::create_dir_all(&state.cache_root)
         .await
         .map_err(|e| format!("创建预览缓存目录失败：{e}"))?;
@@ -121,12 +122,11 @@ async fn convert(
         seed.restore(&profile).await.map_err(|e| format!("初始化页面预览配置失败：{e}"))?;
     }
     let input = temp.0.join(format!("source.{ext}"));
-    // Bound the snapshot even if a producer is still appending after stat.
-    let source = tokio::fs::File::open(target).await.map_err(|e| e.to_string())?;
     let mut snapshot = tokio::fs::OpenOptions::new().create_new(true).write(true).open(&input).await.map_err(|e| e.to_string())?;
-    let copied = tokio::io::copy(&mut source.take(MAX_INPUT + 1), &mut snapshot).await.map_err(|e| format!("复制预览输入失败：{e}"))?;
+    snapshot.write_all(&source).await.map_err(|e| format!("写入预览快照失败：{e}"))?;
+    snapshot.flush().await.map_err(|e| e.to_string())?;
     drop(snapshot);
-    if copied > MAX_INPUT { return Err("页面预览输入在读取时超过 50 MB".into()); }
+    drop(source);
     job.check()?;
     let profile_url = tauri::Url::from_directory_path(&profile).map_err(|()| "临时目录无法创建")?;
     let diagnostic_path = temp.0.join("converter.log");
@@ -224,26 +224,67 @@ pub async fn render_office(
     file_path: String,
     allowed_root: String,
     job_id: Option<String>,
+    refresh: bool,
     state: &OfficePreviewState,
 ) -> Result<Vec<u8>, String> {
     let id = job_id.unwrap_or_else(|| format!("native-{:010}-{:020}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let job = state.jobs.begin(id)?;
     let target = crate::commands::work_host::validate_target(&file_path, &allowed_root).map_err(|e| e.to_string())?;
     job.check()?;
-    let converter = tokio::select! { result = state.engine.converter() => result?, () = job.cancelled() => return Err(CANCELLED.into()) };
     let slot = tokio::select! {
         slot = state.slot.acquire() => slot.map_err(|_| "页面转换队列已关闭")?,
         () = job.cancelled() => return Err(CANCELLED.into()),
     };
     job.check()?;
     let result = tokio::select! {
-        result = convert(&target, &converter, state, &job) => result,
+        result = load_pages(target, refresh, state, &job) => result,
         () = job.cancelled() => Err(CANCELLED.into()),
     };
     // Drop the conversion future (and its owned child/scratch guards) before
     // allowing the next document to enter the converter.
     drop(slot);
     result
+}
+
+async fn load_pages(target: PathBuf, refresh: bool, state: &OfficePreviewState, job: &OfficeJob) -> Result<Vec<u8>, String> {
+    let ext = target.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    let filter = export_filter(&ext).ok_or("此格式没有页面转换器")?;
+    if !tokio::fs::metadata(&target).await.map_err(|e| e.to_string())?.is_file() {
+        return Err("页面预览仅支持普通文件".into());
+    }
+    let file = tokio::fs::File::open(&target).await.map_err(|e| e.to_string())?;
+    let meta = file.metadata().await.map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_INPUT {
+        return Err("页面预览支持 50 MB 以内的 Office 文件".into());
+    }
+    let mut source = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_INPUT + 1).read_to_end(&mut source).await.map_err(|e| e.to_string())?;
+    if source.len() as u64 > MAX_INPUT { return Err("页面预览输入在读取时超过 50 MB".into()); }
+    // The cache identity and the converter use the exact same snapshot.
+    let digest: [u8; 32] = Sha256::digest(&source).into();
+    job.check()?;
+    {
+        let mut pages = state.pages.lock().map_err(|e| e.to_string())?;
+        if let Some(index) = pages.iter().position(|entry| entry.target == target) {
+            let entry = pages.remove(index).expect("known cache entry");
+            if !refresh && entry.digest == digest {
+                let bytes = entry.bytes.clone();
+                pages.push_back(entry);
+                return Ok(bytes);
+            }
+        }
+    }
+    let converter = state.engine.converter().await?;
+    let bytes = convert(&ext, filter, source, &converter, state, job).await?;
+    job.check()?;
+    if bytes.len() <= MAX_CACHED_BYTES {
+        let mut pages = state.pages.lock().map_err(|e| e.to_string())?;
+        while pages.len() >= MAX_CACHED_FILES || pages.iter().map(|entry| entry.bytes.len()).sum::<usize>() + bytes.len() > MAX_CACHED_BYTES {
+            pages.pop_front();
+        }
+        pages.push_back(CachedPages { target, digest, bytes: bytes.clone() });
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -319,15 +360,24 @@ mod tests {
             |root| OfficePreviewState::bundled(test_cache.clone(), PathBuf::from(root)),
         );
         let original = std::fs::read(&input).unwrap();
+        let root = Path::new(&input).parent().unwrap().to_string_lossy().into_owned();
+        let cold_started = std::time::Instant::now();
         let bytes = render_office(
             input.clone(),
-            Path::new(&input).parent().unwrap().to_string_lossy().into_owned(),
+            root.clone(),
             None,
+            false,
             &state,
         )
         .await
         .unwrap();
+        let cold = cold_started.elapsed();
         assert!(bytes.starts_with(b"%PDF-"));
+        let warm_started = std::time::Instant::now();
+        let alias = Path::new(&root).join(".").join(Path::new(&input).file_name().unwrap());
+        let warm = render_office(alias.to_string_lossy().into_owned(), root, None, false, &state).await.unwrap();
+        eprintln!("[preview-test] cold: {cold:?}, warm: {:?}", warm_started.elapsed());
+        assert_eq!(warm, bytes);
         assert_eq!(
             std::fs::read(&input).unwrap(),
             original,
@@ -358,7 +408,7 @@ mod tests {
         let verification = state.engine.converter();
         tokio::pin!(verification);
         let first_id = "00000000-0000-4000-8000-000000000011";
-        let first = render_office(input.clone(), root.clone(), Some(first_id.into()), &state);
+        let first = render_office(input.clone(), root.clone(), Some(first_id.into()), false, &state);
         tokio::pin!(first);
         state.cancel(first_id).unwrap();
         assert_eq!(first.await.unwrap_err(), CANCELLED);
@@ -367,7 +417,7 @@ mod tests {
         let original = std::fs::read(&input).unwrap();
         let first_state = Arc::clone(&state); let first_input = input.clone(); let first_root = root.clone();
         let active_id = "00000000-0000-4000-8000-000000000012";
-        let running = tokio::spawn(async move { render_office(first_input, first_root, Some(active_id.into()), &first_state).await });
+        let running = tokio::spawn(async move { render_office(first_input, first_root, Some(active_id.into()), false, &first_state).await });
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while !state.jobs.is_active(active_id) && !running.is_finished() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -376,7 +426,7 @@ mod tests {
         assert!(!state.cancel("00000000-0000-4000-8000-000000000099").unwrap());
         assert!(state.jobs.is_active(active_id), "wrong request cancelled the active conversion");
         let next_state = Arc::clone(&state); let next_input = input.clone();
-        let next = tokio::spawn(async move { render_office(next_input, root, Some("00000000-0000-4000-8000-000000000013".into()), &next_state).await });
+        let next = tokio::spawn(async move { render_office(next_input, root, Some("00000000-0000-4000-8000-000000000013".into()), false, &next_state).await });
         assert!(state.cancel(active_id).unwrap());
         let cancelled = tokio::time::timeout(Duration::from_secs(8), running).await.expect("cancel did not reap promptly").unwrap();
         assert_eq!(cancelled.unwrap_err(), CANCELLED);

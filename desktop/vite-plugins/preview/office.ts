@@ -1,11 +1,10 @@
 // Development counterpart of the native read-only Office converter.
 import type { Plugin } from 'vite';
-import { promises as fs, createReadStream, createWriteStream } from 'node:fs';
+import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { containedPreviewFile } from './path-scope';
 import { OfficeQueue, runOfficeProcess } from './office-process';
 import { verifyOfficeRuntime } from '../../scripts/build/shared/preview/office-engine.mjs';
@@ -14,6 +13,8 @@ import { OfficeExtensionCache } from './office-profile';
 
 const MAX_INPUT = 50 * 1024 * 1024;
 const MAX_OUTPUT = 100 * 1024 * 1024;
+const MAX_CACHED_BYTES = 32 * 1024 * 1024;
+const MAX_CACHED_FILES = 4;
 export function officeFilter(ext: string): string {
   if (/^\.(docx|docm|dotx|dotm|doc|rtf|odt|ott)$/.test(ext)) return 'pdf:writer_pdf_Export';
   if (/^\.(pptx|pptm|potx|potm|ppsx|ppsm|ppt|odp|otp)$/.test(ext)) return 'pdf:impress_pdf_Export';
@@ -31,13 +32,25 @@ async function converter(): Promise<string> {
   throw new Error('页面预览引擎未准备，请运行 preview 引擎准备脚本');
 }
 
-/** Copies a bounded snapshot and never opens the original for writing. */
-async function convert(target: string, executable: string, signal: AbortSignal, extensions: OfficeExtensionCache): Promise<Buffer> {
+async function readSource(target: string, signal: AbortSignal): Promise<Buffer> {
+  if (!(await fs.stat(target)).isFile()) throw new Error('页面预览仅支持普通文件');
+  const file = await fs.open(target, 'r');
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MAX_INPUT) throw new Error('页面预览支持 50 MB 以内的 Office 文件');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
+      size += chunk.length;
+      if (size > MAX_INPUT) throw new Error('页面预览输入在读取时超过 50 MB');
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks, size);
+  } finally { await file.close(); }
+}
+
+async function convert(ext: string, filter: string, source: Buffer, executable: string, signal: AbortSignal, extensions: OfficeExtensionCache): Promise<Buffer> {
   signal.throwIfAborted();
-  const ext = path.extname(target).toLowerCase();
-  const filter = officeFilter(ext);
-  const stat = await fs.stat(target);
-  if (!stat.isFile() || stat.size > MAX_INPUT) throw new Error('页面预览支持 50 MB 以内的 Office 文件');
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'trylo-office-dev-'));
   try {
     const profile = path.join(temp, 'p');
@@ -45,11 +58,7 @@ async function convert(target: string, executable: string, signal: AbortSignal, 
     await fs.writeFile(path.join(profile, 'user/registrymodifications.xcu'), '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Common/Load"><prop oor:name="UpdateDocMode" oor:op="fuse"><value>0</value></prop></item></oor:items>');
     await extensions.restore(profile);
     const input = path.join(temp, `source${ext}`);
-    let copied = 0;
-    await pipeline(createReadStream(target), new Transform({ transform(chunk: Buffer, _encoding, callback) {
-      copied += chunk.length;
-      callback(copied > MAX_INPUT ? new Error('页面预览输入在读取时超过 50 MB') : null, chunk);
-    } }), createWriteStream(input, { flags: 'wx' }), { signal });
+    await fs.writeFile(input, source, { flag: 'wx', signal });
     const env: NodeJS.ProcessEnv = { ...process.env, SAL_DISABLE_OPENCL: '1', PYTHONDONTWRITEBYTECODE: '1' };
     const runtime = path.join(path.dirname(path.dirname(executable)), 'System64');
     if (process.platform === 'win32' && await fs.stat(runtime).then((value) => value.isDirectory(), () => false)) env.PATH = `${runtime}${path.delimiter}${env.PATH ?? ''}`;
@@ -79,6 +88,7 @@ async function convert(target: string, executable: string, signal: AbortSignal, 
 export function officePreview(): Plugin {
   const queue = new OfficeQueue();
   const extensions = new OfficeExtensionCache();
+  const pages = new Map<string, { digest: string; bytes: Buffer }>();
   let ready: Promise<string> | undefined;
   return { name: 'trylo:office-preview', closeBundle: () => queue.close(), configureServer(server) {
     server.httpServer?.once('close', () => { void queue.close(); });
@@ -90,14 +100,30 @@ export function officePreview(): Plugin {
         if (req.method !== 'POST' || !allowPreviewRequest(req)) { res.statusCode = 403; res.end('不允许此请求'); return; }
         let body = '';
         for await (const part of req) { body += part; if (body.length > 8192) throw new Error('请求过大'); }
-        const { filePath, allowedRoot } = JSON.parse(body) as { filePath: string; allowedRoot: string };
+        const { filePath, allowedRoot, refresh } = JSON.parse(body) as { filePath: string; allowedRoot: string; refresh?: boolean };
         const target = await containedPreviewFile(filePath, allowedRoot);
-        officeFilter(path.extname(target).toLowerCase());
+        const ext = path.extname(target).toLowerCase();
+        const filter = officeFilter(ext);
         const bytes = await queue.run(abort.signal, async (signal) => {
+          const source = await readSource(target, signal);
+          const digest = createHash('sha256').update(source).digest('hex');
+          signal.throwIfAborted();
+          const cached = pages.get(target);
+          pages.delete(target);
+          if (refresh !== true && cached?.digest === digest) {
+            pages.set(target, cached);
+            return cached.bytes;
+          }
           ready ??= converter();
           const executable = await ready;
-          signal.throwIfAborted();
-          return convert(target, executable, signal, extensions);
+          const bytes = await convert(ext, filter, source, executable, signal, extensions);
+          if (bytes.length <= MAX_CACHED_BYTES) {
+            while (pages.size >= MAX_CACHED_FILES || [...pages.values()].reduce((size, entry) => size + entry.bytes.length, bytes.length) > MAX_CACHED_BYTES) {
+              pages.delete(pages.keys().next().value!);
+            }
+            pages.set(target, { digest, bytes });
+          }
+          return bytes;
         });
         if (!abort.signal.aborted) { res.setHeader('Content-Type', 'application/pdf'); res.end(bytes); }
       } catch (error) {

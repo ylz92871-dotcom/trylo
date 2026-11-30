@@ -24,9 +24,21 @@ export function DocxPreview({ path, allowedRoot }: DocxPreviewProps): ReactEleme
     const blob = new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
     void renderAsync(blob, content, undefined, {
       className: 'trylo-docx', inWrapper: false, ignoreWidth: true, ignoreHeight: true,
-      breakPages: false, useBase64URL: true,
+      breakPages: false, useBase64URL: true, renderAltChunks: false,
     }).then(() => {
-      if (!cancelled) { container.replaceChildren(content); setStatus('ready'); }
+      if (cancelled) return;
+      for (const link of content.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+        const href = link.getAttribute('href') ?? '';
+        if (href.startsWith('#')) continue;
+        if (link.protocol === 'https:' || link.protocol === 'http:' || link.protocol === 'mailto:') {
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+        } else {
+          link.removeAttribute('href');
+        }
+      }
+      container.replaceChildren(content);
+      setStatus('ready');
     }).catch((cause: unknown) => {
       if (!cancelled) { setError(cause instanceof Error ? cause.message : String(cause)); setStatus('error'); }
     });

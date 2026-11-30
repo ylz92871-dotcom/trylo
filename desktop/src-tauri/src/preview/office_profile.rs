@@ -144,7 +144,8 @@ mod tests {
             let input = root.join(name);
             let original = tokio::fs::read(&input).await.unwrap();
             let started = std::time::Instant::now();
-            let bytes = render_office(input.to_string_lossy().into_owned(), root.to_string_lossy().into_owned(), None, &state).await.unwrap();
+            // Exercise profile initialization even for the repeated document.
+            let bytes = render_office(input.to_string_lossy().into_owned(), root.to_string_lossy().into_owned(), None, true, &state).await.unwrap();
             eprintln!("[preview-cache-timing] {}", serde_json::json!({"index":index,"fixture":name,"seconds":started.elapsed().as_secs_f64(),"bytes":bytes.len()}));
             assert!(bytes.starts_with(b"%PDF-"));
             assert_eq!(tokio::fs::read(&input).await.unwrap(), original, "source changed");

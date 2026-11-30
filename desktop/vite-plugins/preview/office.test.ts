@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdtemp, writeFile, rm, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import type { ViteDevServer } from 'vite';
+import { temporaryPath } from '../../../scripts/workspace-paths.mjs';
 const mock = vi.hoisted(() => ({ run: vi.fn(), verify: vi.fn() }));
 vi.mock('./office-process', async (original) => ({ ...await original<typeof import('./office-process')>(), runOfficeProcess: mock.run }));
 vi.mock('../../scripts/build/shared/preview/office-engine.mjs', () => ({ verifyOfficeRuntime: mock.verify }));
@@ -14,7 +14,9 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 
 describe('development Office HTTP lifecycle', () => {
   it('client disconnect cancels conversion and cleans scratch before the next response', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'trylo-office-http-test-'));
+    const scratchRoot = temporaryPath('office-preview-tests');
+    await mkdir(scratchRoot, { recursive: true });
+    const root = await mkdtemp(path.join(scratchRoot, 'http-'));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     await writeFile(path.join(root, 'a.docx'), 'original');
     vi.stubEnv('TRYLO_PREVIEW_ENGINE_ROOT', root); mock.verify.mockResolvedValue(process.execPath);
@@ -43,11 +45,25 @@ describe('development Office HTTP lifecycle', () => {
     first.on('error', (error) => { earlyError = error; }); first.end(body);
     await vi.waitFor(() => { if (earlyError) throw earlyError; expect(events).toEqual(['first']); }); first.destroy();
     await vi.waitFor(() => expect(events).toContain('cancelled'));
-    const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-      const req = request(options, (res) => { let body = ''; res.on('data', (data) => { body += String(data); }); res.on('end', () => resolve({ status: res.statusCode!, body })); }); req.on('error', reject); req.end(body);
+    const send = (input = body) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request(options, (res) => { let body = ''; res.on('data', (data) => { body += String(data); }); res.on('end', () => resolve({ status: res.statusCode!, body })); }); req.on('error', reject); req.end(input);
     });
+    const result = await send();
     expect(result).toEqual({ status: 200, body: '%PDF-test' });
     expect(events).toEqual(['first', 'cancelled', 'next']);
+    const filePath = path.join(root, 'a.docx');
+    expect(await send(JSON.stringify({ filePath: `${root}${path.sep}.${path.sep}a.docx`, allowedRoot: root }))).toEqual(result);
+    expect((await send(JSON.stringify({ filePath, allowedRoot: filePath }))).status).toBe(422);
+    expect(mock.run).toHaveBeenCalledTimes(2);
+
+    // Same size, changed bytes: a request that reaches the host cannot reuse old pages.
+    await writeFile(filePath, 'modified');
+    expect(await send()).toEqual(result);
+    expect(mock.run).toHaveBeenCalledTimes(3);
+    expect(await send(JSON.stringify({ filePath, allowedRoot: root, refresh: true }))).toEqual(result);
+    expect(mock.run).toHaveBeenCalledTimes(4);
+    expect(await send()).toEqual(result);
+    expect(mock.run).toHaveBeenCalledTimes(4);
     for (const directory of scratch) await expect(readdir(directory)).rejects.toThrow();
     expect(mock.verify).toHaveBeenCalledTimes(1);
   });

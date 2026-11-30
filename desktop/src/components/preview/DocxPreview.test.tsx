@@ -28,3 +28,15 @@ it('does not paint a late document result into a different workspace', async () 
   await screen.findByText('Document body'); finish();
   await Promise.resolve(); expect(screen.queryByText('Old workspace')).toBeNull();
 });
+it('renders the readable body without enabling embedded HTML or active document links', async () => {
+  mock.render.mockImplementationOnce(async (_input: Blob, target: HTMLElement) => {
+    const link = document.createElement('a');
+    link.href = 'javascript:void(0)';
+    link.textContent = 'Untrusted link';
+    target.append(link);
+  });
+  render(<DocxPreview path="notes.docx" allowedRoot="D:/project" />);
+  const link = await screen.findByText('Untrusted link');
+  expect(link.hasAttribute('href')).toBe(false);
+  expect(mock.render.mock.calls[0]?.[3]).toMatchObject({ renderAltChunks: false });
+});
