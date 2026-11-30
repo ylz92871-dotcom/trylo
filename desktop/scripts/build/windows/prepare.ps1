@@ -45,7 +45,10 @@ Copy-Item -LiteralPath (Join-Path $repoRoot "desktop\distribution.json") -Destin
 # creation are permitted on the user's machine. Preserve the previous bundle.
 New-Item -ItemType Directory -Force -Path $dsRoot | Out-Null
 $builtinTarget = Join-Path $dsRoot 'builtin-tools'
-$builtinCandidate = Join-Path $backupRoot ('builtin-candidate-' + [Guid]::NewGuid().ToString('N'))
+# Keep deep Python package paths below Windows' legacy path limit in nested checkouts.
+$builtinScratch = Join-Path $repoRoot '_workspace\tmp\builtins'
+New-Item -ItemType Directory -Force -Path $builtinScratch | Out-Null
+$builtinCandidate = Join-Path $builtinScratch ('b-' + [Guid]::NewGuid().ToString('N'))
 node (Join-Path $PSScriptRoot './stage-builtin-tools.mjs') $builtinCandidate
 if ($LASTEXITCODE -ne 0) { throw 'Built-in tool staging failed' }
 node (Join-Path $PSScriptRoot './verify-builtin-tools.mjs') $builtinCandidate
@@ -56,7 +59,7 @@ if (Test-Path -LiteralPath $builtinTarget) {
   if ((Get-Item -LiteralPath $builtinTarget).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected built-in target' }
   Move-Item -LiteralPath $builtinTarget -Destination (Join-Path $backupRoot ('builtin-tools-' + [Guid]::NewGuid().ToString('N')))
 }
-if (-not ([IO.Path]::GetFullPath($builtinCandidate)).StartsWith(([IO.Path]::GetFullPath($backupRoot) + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Built-in candidate escapes artifact root' }
+if (-not ([IO.Path]::GetFullPath($builtinCandidate)).StartsWith(([IO.Path]::GetFullPath($builtinScratch) + '\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'Built-in candidate escapes scratch root' }
 Move-Item -LiteralPath $builtinCandidate -Destination $builtinTarget
 
 Write-Host "prepare-sidecars: npm ci + build service host bundle"

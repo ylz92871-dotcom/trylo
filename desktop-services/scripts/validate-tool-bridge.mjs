@@ -29,6 +29,21 @@ const localRegistryPath = path.join(packageRoot, 'toolchain', 'tool-sources.json
 const localRegistry = loadRepositoryToolRegistry(localRegistryPath);
 requireRule(localRegistry.problems.length === 0, `local registry invalid: ${localRegistry.problems.join('; ')}`);
 
+// Release execution uses the freshly staged, hash-verified bundle, not the
+// developer registry's optional historical Office output.
+let buildRegistry = localRegistry;
+if (requireBundle) {
+  const builtinRoot = path.join(repoRoot, 'desktop/src-tauri/resources/desktop-services/builtin-tools');
+  const { verifyBuiltinTools } = await import(new URL('../../desktop/scripts/build/shared/verify-builtin-tools.mjs', import.meta.url));
+  try {
+    await verifyBuiltinTools(builtinRoot);
+  } catch (failure) {
+    failures.push(`bundled tools invalid: ${failure.message}`);
+  }
+  buildRegistry = loadRepositoryToolRegistry(path.join(builtinRoot, 'tool-sources.json'));
+  requireRule(buildRegistry.problems.length === 0, `bundled registry invalid: ${buildRegistry.problems.join('; ')}`);
+}
+
 const requiredRepositoryTools = ['officecli', 'playwright', 'windows-mcp', 'chrome-devtools'];
 for (const id of requiredRepositoryTools) {
   requireRule(Boolean(catalog.get(id)), `repository-local tool '${id}' is missing from the catalog`);
@@ -36,7 +51,7 @@ for (const id of requiredRepositoryTools) {
   const expectedPolicy=id==='windows-mcp'?'managed-local':'repository-local';
   requireRule(localRegistry.entries[id]?.policy === expectedPolicy, `${id} must use ${expectedPolicy} policy`);
   if (requireLocalBuilds) {
-    requireRule(localRegistry.entries[id]?.available === true, `${id} local entry is not built: ${localRegistry.entries[id]?.path ?? '<missing entry>'}`);
+    requireRule(buildRegistry.entries[id]?.available === true, `${id} ${requireBundle ? 'bundled' : 'local'} entry is not built: ${buildRegistry.entries[id]?.path ?? '<missing entry>'}`);
   }
 }
 
