@@ -85,11 +85,10 @@ const ENUMS: readonly EnumSpec[] = [
       "evidence_not_found", // record_evidence 只按 proposal 定位
       // 2026-09-21 起 `snapshot_corrupt` 有了真实产生点：learning-store codec 的
       // 读边界（不可解析 / 形状外来的行 fail-closed），不再是孤立码，故移出清单。
-      "lock_unavailable", // store 锁冲突实际报 multi_writer
-      // 外审 R3 §3 P3-1：`torn_write` 在 src 内没有任何运行时候选产生点，唯一出现是
-      // `adapters/learning-store/codec.ts` 的类型联合成员。它的**产生权在 learning-store**
-      // ——那个适配器不属于本包写入集（WP §8），因此本包不能给它加产生点，也不改它。
-      "torn_write",
+      // lock_unavailable now occurs in collaboration's runtime forwarding guard;
+      // torn_write is returned by learning-store's actual torn-tail write guard.
+      // Neither is syntactically isolated. As documented above, runtime literal
+      // occurrence is not proof of an original producer or semantic reachability.
       // RW1: collect_disabled / learning_aborted now have real runtime producers in
       // integration/reward/gateway.ts and appraisal.ts; neither remains pending.
     ],

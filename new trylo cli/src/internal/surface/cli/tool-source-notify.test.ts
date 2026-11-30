@@ -75,7 +75,11 @@ test("original tools commits hint their existing owner without stealing managed 
     let text = "";
     request.on("data", chunk => { text += String(chunk); });
     request.on("end", async () => {
-      requests.push(JSON.parse(text));
+      const parsed = JSON.parse(text);
+      assert.match(parsed.requestId, /^[a-f0-9]{8}-[a-f0-9-]{27}$/);
+      const { requestId: correlation, ...payload } = parsed;
+      assert.ok(correlation);
+      requests.push(payload);
       const loaded = await createBoardReader(boardRoot).load();
       committedBeforeWake = loaded.ok && loaded.state.jobs.some(job => job.domain === "tool" && job.state === "queued");
       response.end(JSON.stringify({ ok: true, snapshot: { schemaVersion: 1, scopeKey: paths.scopeKey, ownerId: locator.ownerId,
@@ -136,14 +140,14 @@ test("original tools commits hint their existing owner without stealing managed 
 
   await act({ kind: "decide", issueId: identity.issueId, expectedRevision: 1, decision: "focused_learning", reason: "TEST managed owner", sourceRefs: [] });
   await act({ kind: "open_budget", expectedSequence: (await load()).sequence, budget: { schemaVersion: 1, budgetId: "test:notify-root", scope: workspaceRoot,
-    unit: "total_model_tokens", limits: { tokens: 10000, calls: 4, steps: 4 }, authorizationRef: "test:notify-original" } });
+    unit: "total_model_tokens", limits: { tokens: 128000, calls: 4, steps: 4 }, authorizationRef: "test:notify-original" } });
   await act({ kind: "fund", issueId: identity.issueId, expectedRevision: 2, grantId: identity.grantId, domain: "tool", budgetId: "test:notify-root",
     expectedSequence: (await load()).sequence, authorizationRef: "test:notify-original", planRef: "test:notify-plan",
-    allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 8000, maxCalls: 1, maxSteps: 1, maxPromptChars: 12000 } });
+    allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 64000, maxCalls: 1, maxSteps: 1, maxPromptChars: 60000 } });
   const preparedOwner = createToolCentralLearning({ boardRoot, scope, centralScope: workspaceRoot, now: ctx.now,
     authorized: () => true, mode: "after_turn", modelRef: "test:notify-model", run: async () => { assert.fail("No worker or provider may run"); } });
   const prepared = await preparedOwner.prepare({ issueId: identity.issueId,
-    authorizedAllowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 8000, maxCalls: 1, maxSteps: 1, maxPromptChars: 12000 } }, new AbortController().signal);
+    authorizedAllowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 64000, maxCalls: 1, maxSteps: 1, maxPromptChars: 60000 } }, new AbortController().signal);
 
   assert.equal(prepared.status, "ready", JSON.stringify(prepared));
   if (prepared.status !== "ready") return;
@@ -173,7 +177,7 @@ test("original tools commits hint their existing owner without stealing managed 
   assert.ok(review.ok);
   const decision = { action: "revise_contract" as const, proposal: review.proposal, rationale: "TEST correction", existingInsufficiency: "TEST changed requirement",
     expectedBenefit: "TEST contract alignment", constructionCost: "TEST no construction", alternatives: [] };
-  const decisionVersionId = toolLearningDecisionVersionId({ jobId: queued.jobId, attempt: 1, decision });
+  const decisionVersionId = toolLearningDecisionVersionId({ jobId: queued.jobId, attempt: 1, step: 1, decision });
   const savedDecision = await withBoardWriter(boardRoot, board => savePipelineAsset(board, { versionId: decisionVersionId, kind: "workflow", scope,
     source: "inferred", issuedAt: at, content: { type: "tool_learning_decision", schemaVersion: 1, jobId: queued.jobId, attempt: 1,
       step: 1, decision, contextHash: contentHashOf({ requirement: "TEST user correction" }), grantId: identity.grantId } }));

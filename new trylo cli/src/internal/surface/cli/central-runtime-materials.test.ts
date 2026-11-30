@@ -426,12 +426,12 @@ test("one busy-session wake discovers every unconsumed normal turn across bounde
 
     assert.equal(directories.length, 8);
     assert.equal(first.hasMore, true);
-    assert.deepEqual(directories.slice(0, 3).map(row => row.turnId), ["turn-busy", "turn-B", "turn-C"]);
+    assert.deepEqual(directories.slice(0, 3).map(row => row.turnId), ["turn-K", "turn-J", "turn-I"]);
     const second = await createCentralRuntimeMaterials({ ...f, enabled: () => true }).snapshot(f.ctx.cwd, signal,
       { subjects: [], sourceRefs: first.sourceRefs });
     const remaining = second.materials.map(row => JSON.parse(row.text)).filter(row => row.role === "host_normal_turn_source_catalog_not_read_body");
 
-    assert.deepEqual(remaining.map(row => row.turnId), ["turn-I", "turn-J", "turn-K"]);
+    assert.deepEqual(remaining.map(row => row.turnId), ["turn-C", "turn-B", "turn-busy"]);
     assert.equal(second.hasMore, false);
     const drained = await createCentralRuntimeMaterials({ ...f, enabled: () => true }).snapshot(f.ctx.cwd, signal,
       { subjects: [], sourceRefs: [...first.sourceRefs, ...second.sourceRefs] });
@@ -489,7 +489,7 @@ test("complete catalog entries stay readable while snapshot consumption advances
       { subjects: [], sourceRefs: first.sourceRefs });
     const remaining = second.materials.map(row => JSON.parse(row.text)).filter(row => row.role === "host_normal_turn_source_catalog_not_read_body");
 
-    assert.deepEqual(remaining.map(row => row.turnId), ["position-turn-8"]);
+    assert.deepEqual(remaining.map(row => row.turnId), ["turn-position-catalogs"]);
     assert.equal(second.hasMore, false);
     assert.equal(second.sourceRefs.length, 3);
     const drained = await createCentralRuntimeMaterials({ ...f, enabled: () => true }).snapshot(f.ctx.cwd, signal,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { hostShellEnvironment } from "../../sandbox/executable.js";
@@ -148,8 +148,8 @@ test("cwd is the directory asked for, and a file written there lands there", asy
     const outcome = await run(root, `${NODE} where.js`, { cwd: "nested dir" });
 
     assert.equal(outcome.outcome, "result", JSON.stringify(outcome));
-    assert.equal(stdoutOf(outcome), nested);
-    assert.equal(readFileSync(path.join(nested, "where.txt"), "utf8"), nested);
+    assert.equal(stdoutOf(outcome), realpathSync.native(nested));
+    assert.equal(readFileSync(path.join(nested, "where.txt"), "utf8"), realpathSync.native(nested));
     assert.equal(existsSync(path.join(root, "where.txt")), false, "it must not land in the workspace root");
   } finally {
     cleanup(root);

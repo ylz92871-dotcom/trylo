@@ -176,7 +176,9 @@ test("User reports survive real advance at the same source prefix without changi
   assert.notEqual(current.ref, original.ref);
   assert.notEqual(adviceAfter.ref, adviceBefore.ref);
 
-  for (const material of [original, current, adviceBefore, adviceAfter])
+  for (const material of [original, current])
+    assert.equal(material.ref, `user-peer-status-navigation:${contentHashOf({ kind: material.kind, text: material.text, sourceRefs: material.sourceRefs })}`);
+  for (const material of [adviceBefore, adviceAfter])
     assert.equal(material.ref, `user-report:${contentHashOf({ kind: material.kind, text: material.text, sourceRefs: material.sourceRefs })}`);
 
   assert.deepEqual(after.sourceRefs, before.sourceRefs);

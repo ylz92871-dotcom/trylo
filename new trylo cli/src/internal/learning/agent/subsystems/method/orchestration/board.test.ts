@@ -939,7 +939,10 @@ test("T17: the subsystem stores nothing itself, and the one ledger has one door"
   // ② 通向那一本账的路**只有一条**：方法卡 → Board 命令的唯一适配器。
   // These adapters all use the one shared Board reader/writer. None owns a
   // second file or journal: cards/feedback, corrections, structural facts, funding.
-  assert.deepEqual(importers.sort(), ["board-writer", "experience-correction", "experience-funding", "experience-store"]
+  assert.deepEqual(importers.sort(), ["board-writer", "experience-correction", "experience-funding", "experience-store",
+    // Source/history, focused/research and recovery adapters all borrow the same canonical Board writer.
+    "central-history", "central-learning", "central-observation", "central-research-candidate",
+    "central-research-execution", "central-research-intake", "central-research-recovery", "expired-recovery", "focused-learning"]
     .map(name => `src/internal/learning/agent/subsystems/method/adapters/${name}.ts`).sort());
 
   // ③ 读写口只有五个动词。没有 `save`、没有 `delete`：所谓「第二本变体账」不是

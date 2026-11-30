@@ -2,13 +2,12 @@ import type { ReadRoutingPort } from "../../../../../../ports/read-routing.js";
 import { contentHashOf } from "../../../../../control/hash.js";
 import { rewardRecordsOf } from "../../../../../control/reward-records.js";
 import { isReadStrategyLearningRequest, selectReadStrategy } from "../domain/index.js";
-import { createRewardBoardPort } from "../../../../../../integration/reward/board-port.js";
-import { latestReadStrategyAsset, readStrategyBoard, publishReadStrategy, readStrategyPolicyOf } from "./archive.js";
+import { latestReadStrategyAsset, publishReadStrategy, readStrategyPolicyOf, type ReadStrategyStorage } from "./archive.js";
 import { readStrategyConditions, readStrategyCheck, readStrategyExecution, readStrategyExposureId, type ReadStrategyConfirmation } from "./sensor.js";
 import { identity } from "../../../../../reward/validate.js";
 
 export type ReadStrategyRuntimeOptions = {
-  readonly boardRoot: string; readonly scope: string; readonly sessionId: string;
+  readonly storage: ReadStrategyStorage; readonly scope: string; readonly sessionId: string;
   readonly turnId: string; readonly nowMs?: () => number;
   /** Governs adoption and collection; the host can withdraw eligibility during a turn. */
   readonly enabled: boolean | (() => boolean);
@@ -22,7 +21,7 @@ export function createReadStrategyRuntime(options: ReadStrategyRuntimeOptions) {
   const enabled = () => typeof options.enabled === "function" ? options.enabled() : options.enabled;
   const mayCollect = () => enabled() && (options.collect?.() ?? true);
   const collecting = (signal?: AbortSignal) => mayCollect() && !signal?.aborted;
-  const ledgerFor = (signal?: AbortSignal) => createRewardBoardPort(options.boardRoot, {}, () => collecting(signal));
+  const ledgerFor = (signal?: AbortSignal) => options.storage.rewardLedger(() => collecting(signal));
   let pending: Promise<void> = Promise.resolve();
 
   function write<T>(operation: () => Promise<T>): Promise<T> {
@@ -40,7 +39,7 @@ export function createReadStrategyRuntime(options: ReadStrategyRuntimeOptions) {
       input.signal.throwIfAborted();
 
       try {
-        const state = await readStrategyBoard(options.boardRoot);
+        const state = await options.storage.readBoard();
 
         input.signal.throwIfAborted();
 
@@ -98,7 +97,7 @@ export function createReadStrategyRuntime(options: ReadStrategyRuntimeOptions) {
       if (!collecting(signal)) return { status: "disabled" as const, reason: signal?.aborted ? "cancelled" : "collection_disabled", consumed: { observations: 0 } };
       if (!isReadStrategyLearningRequest(request) || request.scope !== options.scope || request.budget.maxObservations > 4096) return { status: "disabled" as const, reason: "invalid_request", consumed: { observations: 0 } };
       if (request.budget.maxObservations === 0) return { status: "budget_exhausted" as const, reason: "zero_allowance", consumed: { observations: 0 } };
-      return publishReadStrategy(options.boardRoot, request, () => collecting(signal));
+      return publishReadStrategy(options.storage, request, () => collecting(signal));
     }),
     confirm: (input: ReadStrategyConfirmation, signal?: AbortSignal) => write(async () => {
       if (!collecting(signal)) return { ok: false as const, reason: signal?.aborted ? "cancelled" : "collection_disabled" };

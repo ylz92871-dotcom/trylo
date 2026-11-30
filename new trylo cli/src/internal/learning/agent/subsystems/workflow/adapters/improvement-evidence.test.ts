@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionRecord } from "../../../../../ports/session.js";
-import type { JsonObject } from "../../../../../protocol/envelope.js";
+import { PROTOCOL_VERSION, type JsonObject } from "../../../../../protocol/envelope.js";
+import { parseEnvelope } from "../../../../../protocol/validate.js";
 import { projectWorkflowImprovementEvidence, workflowImprovementPublicData, workflowImprovementContextPublicData } from "./improvement-evidence.js";
 import { workflowCheckStatus } from "../runtime/check-receipt.js";
 import { contentHashOf } from "../../../../control/hash.js";
@@ -28,8 +29,12 @@ function transcript(sequence: number, turnId: string, payload: JsonObject): Sess
 }
 
 function envelope(sequence: number, turnId: string, kind: string, payload: JsonObject, identity: JsonObject = {}): SessionRecord {
-  return { formatVersion: "1", sequence, type: "envelope", sessionId, turnId, at: "2026-11-04T00:00:00.000Z",
-    payload: { envelope: { sessionId, turnId, producerId: "loop", ...identity, kind, payload } } };
+  const frame = { protocolVersion: PROTOCOL_VERSION, eventId: `event:${sequence}`, sequence,
+    timestamp: "2026-11-04T00:00:00.000Z", producerSequence: sequence,
+    sessionId, turnId, producerId: "loop", ...identity, kind, payload };
+  assert.ok(parseEnvelope(frame).ok, "the fixture must reach evidence pairing through the actual protocol boundary");
+  return { formatVersion: "1", sequence, type: "envelope", sessionId, turnId, at: frame.timestamp,
+    payload: { envelope: frame } };
 }
 
 function issued(sequence: number, turnId: string, toolCallId: string, name = "run_shell", args: JsonObject = { command: "node check.cjs" }) {

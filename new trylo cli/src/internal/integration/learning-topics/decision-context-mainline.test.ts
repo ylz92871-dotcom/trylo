@@ -16,6 +16,7 @@ import { createTopicLearningRuntime } from "./runtime.js";
 import { createTopicLearningSystem } from "./system.js";
 import { createRewardV2BoardPort } from "../reward/v2-board-port.js";
 import { createDefaultReadTopicConfiguration, createReadStrategyRuntime } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
+import { createFileReadStrategyStorage } from "../tool-learning/read-strategy-storage.js";
 import { teachingFor } from "../../loop/method-signal.js";
 import { createFakeTools } from "../../loop/fakes.js";
 
@@ -176,9 +177,10 @@ test("the real shared slot retains a published two-arm IO comparison and current
   const comparisonText = comparison.text;
 
   assert.ok(comparisonText.length > 256, "the real cost-role payload needs the dedicated bounded comparison admission");
-  const local = createDefaultReadTopicConfiguration({ boardRoot, scope, collect: () => true });
+  const storage = createFileReadStrategyStorage(boardRoot);
+  const local = createDefaultReadTopicConfiguration({ readBoard: storage.readBoard, scope, collect: () => true });
 
-  local.bindRuntime(createReadStrategyRuntime({ boardRoot, scope, sessionId: "session", turnId: "turn", enabled: true }));
+  local.bindRuntime(createReadStrategyRuntime({ storage, scope, sessionId: "session", turnId: "turn", enabled: true }));
   let trials = 0;
 
   local.offer({ executionId: "current-public-read", conditions: { fileBytes: 17861, range: "bounded", streaming: true }, requiredBytes: 262144,

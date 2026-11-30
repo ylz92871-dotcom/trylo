@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { contentHashOf } from "../../../../control/hash.js";
 import { centralLearningSpent } from "../../../../control/coordination-contract.js";
-import { feedbackInquiryFixture } from "../testing/feedback-inquiry-fixture.js";
+import { feedbackInquiryFixture } from "../../../../../testing/agent-learning/tool/feedback-inquiry-fixture.js";
 import { planForJob, waitingToolJobReady } from "./pipeline-queue.js";
 import { toolLearningInputFingerprint } from "./pipeline-planning.js";
 import { recordToolTaskFeedback } from "./tool-task-feedback.js";

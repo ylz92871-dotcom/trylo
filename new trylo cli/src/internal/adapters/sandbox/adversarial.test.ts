@@ -387,7 +387,7 @@ test("an accepted shell plan pins the working directory to the workspace root", 
 
     if (planned.ok && planned.plan.tool === "run_shell") {
       assert.deepEqual(planned.plan.argv, ["node", "-v"]);
-      assert.equal(planned.plan.cwd, realpathSync(root));
+      assert.equal(planned.plan.cwd, realpathSync.native(root));
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

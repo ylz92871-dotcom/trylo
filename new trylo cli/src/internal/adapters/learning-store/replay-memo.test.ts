@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { command, userRuleDraft } from "../../learning/control/fixtures.js";
 import { reduce } from "../../learning/control/reducer.js";
-import { emptyBoardState } from "../../learning/control/state.js";
+import { normalizeBoardState, emptyBoardState } from "../../learning/control/state.js";
 import { decodeLog, encodeRecord } from "./codec.js";
 import { createBoardReader, createFileBoardStore, withBoardWriter } from "./file-event-store.js";
 import { BoardReplayMemo, boardReplayMemo } from "./replay-memo.js";
@@ -31,8 +31,8 @@ function original(proposalId = "proposal:a") {
 
 function observe(t: TestContext) {
   const modes: ("exact" | "suffix" | undefined)[] = [], read = boardReplayMemo.read.bind(boardReplayMemo);
-  t.mock.method(boardReplayMemo, "read", (root: string, raw: Buffer) => {
-    const result = read(root, raw);
+  t.mock.method(boardReplayMemo, "read", (...args: Parameters<typeof read>) => {
+    const result = read(...args);
     modes.push(result?.mode);
     return result;
   });
@@ -143,7 +143,9 @@ test("snapshot generation remains per store and a throwing appender invalidates 
   const count = modes.length, snapRead = await createBoardReader(root).load();
   assert.ok(snapRead.ok);
   assert.equal(snapRead.generation, 1);
-  assert.equal(modes.length, count);
+  assert.equal(modes.length, count + 1, "a valid snapshot is checked against the memo base binding");
+  assert.equal(modes.at(-1), undefined, "the pre-snapshot memo cannot authorize a different snapshot base");
+  assert.deepEqual(snapRead.state, normalizeBoardState(prefix.state));
   await rm(path.join(root, "board-snapshot.json"));
   assert.ok((await createBoardReader(root).load()).ok);
   let appends = 0;

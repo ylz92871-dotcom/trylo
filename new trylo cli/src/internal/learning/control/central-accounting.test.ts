@@ -122,7 +122,7 @@ test("each request consumes an indivisible call and step, regardless of availabl
   }
 });
 
-test("real overrun is preserved and holds new direct and worker spending, including after a limit increase", () => {
+test("real overrun holds spending until an explicit authorized increase, with original measured cost preserved", () => {
   const f = fixture();
   assert.ok(f.reserve("overrun", 300).ok);
   assert.ok(f.settle("overrun", { kind: "reported", totalTokens: 1200 }).ok);
@@ -135,7 +135,10 @@ test("real overrun is preserved and holds new direct and worker spending, includ
   assert.equal(blocked.reason, "learning_budget_held");
   assert.ok(f.change("admin-increase", 2000, 8).ok);
   assert.equal(f.projection().occupied.tokens, 1200);
-  assert.equal(f.projection().status, "held");
+  assert.equal(f.projection().status, "available");
+  assert.equal(f.projection().available.tokens, 800);
+  assert.ok(f.reserve("authorized-next", 100).ok);
+  assert.equal(f.projection().occupied.tokens, 1300, "raising authorization never refunds the original measured overrun");
 });
 
 test("explicit absolute limit management is idempotent and preserves original spent across requests", () => {

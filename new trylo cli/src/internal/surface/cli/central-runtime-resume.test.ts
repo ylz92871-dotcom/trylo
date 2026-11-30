@@ -148,12 +148,12 @@ test("startup preserves the original pending wake and a concurrent real source r
   await f.second.promise;
   await waitFor(attached.client, snapshot => snapshot.state === "waiting" && snapshot.consumedSequence === 21);
   assert.equal(f.drives.length, 2);
-  assert.deepEqual(f.drives[1], source);
+  assert.deepEqual(f.drives[1], { ...source, sourceRefs: ["source:original_pending", ...source.sourceRefs] });
   const saved = readRuntimeIntent(f.paths);
   assert.ok(saved.ok && saved.value);
   assert.equal(saved.value.wakeSequence, 21);
   assert.equal(saved.value.consumedSequence, 21);
-  assert.deepEqual(saved.value.sourceRefs, source.sourceRefs);
+  assert.deepEqual(saved.value.sourceRefs, ["source:original_pending", ...source.sourceRefs]);
 });
 
 test("an already failed initialization receipt and a real stopping receipt cannot be acknowledged as a successful cold resume", { timeout: 10000 }, async t => {

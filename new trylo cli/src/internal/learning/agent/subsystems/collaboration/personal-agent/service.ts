@@ -55,9 +55,6 @@ function inspectionProjection(state: ControlReadState, issueId?: string) {
 /** The normal parent is Personal Agent. This service records its decisions; it performs no additional triage model call. */
 export function createPersonalAgentCollaboration(options: PersonalAgentCollaborationOptions) {
   const route = (domain: FocusedLearningDomain) => options.focusedLearning?.[domain] ?? (domain === "skill" ? options.skillLearning : undefined);
-  // A decision rechecks the same view that PA inspected, including full-view
-  // callers. Keep selectors only; current facts and resources are read afresh.
-  const inspectedViews = new Map<string, PersonalAgentInspectionInput | undefined>();
   const inspect = async (input?: PersonalAgentInspectionInput) => {
     if (input?.issueId !== undefined && !isPersonalAgentInspectionReference(input.issueId)) {
       return { ok: false as const, reason: "invalid_learning_coordination" };
@@ -73,10 +70,8 @@ export function createPersonalAgentCollaboration(options: PersonalAgentCollabora
 
     const resources = await options.currentResources(input);
     const projection = inspectionProjection(state, input?.issueId);
-    const inspectionId = `collaboration-inspection:${contentHashOf({ selection: input?.issueId ?? null,
-      state: projection.state, resourceRevision: resources.revision })}`;
-
-    inspectedViews.set(inspectionId, input === undefined ? undefined : { ...input });
+    // Projection limits what PA sees, never which shared facts validate its decision.
+    const inspectionId = `collaboration-inspection:${contentHashOf({ state, resourceRevision: resources.revision })}`;
 
     return { ok: true as const, inspectionId, ...projection, resources: resources.view,
       learningRoutes: projection.state.issues.map(issue => {
@@ -92,16 +87,9 @@ export function createPersonalAgentCollaboration(options: PersonalAgentCollabora
     inspect,
     report: options.control.report,
     async decide(input: PersonalAgentDecision, signal: AbortSignal) {
-      const knownView = inspectedViews.has(input.inspectionId), inspected = inspectedViews.get(input.inspectionId);
-      if (knownView && inspected?.issueId !== undefined && inspected.issueId !== input.issueId) {
-        return { ok: false as const, reason: "collaboration_state_changed_inspect_again" };
-      }
-
-      let latest = await inspect(knownView ? inspected : { issueId: input.issueId });
-
-      // Hash-based inspection references can cross service lifetimes. Accept a
-      // still-current full view too, without trusting an old selector or facts.
-      if (!knownView && latest.ok && latest.inspectionId !== input.inspectionId) latest = await inspect();
+      // The token identifies the complete original state. A later read projection
+      // cannot change its meaning or bind it to a different selected issue.
+      const latest = await inspect({ issueId: input.issueId });
 
       if (!latest.ok) return latest;
 

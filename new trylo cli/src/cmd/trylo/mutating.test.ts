@@ -78,8 +78,10 @@ test("an allowed write lands on disk and the answer quotes what is really there"
 test("a non-interactive write with no opt-in is refused and leaves no file", () => {
   const fx = fixture();
   try {
-    const result = run(fx, ["run", "--provider", "fixture-write", "write a file"]);
-    assert.notEqual(result.status, 0);
+    const result = run(fx, ["run", "--provider", "fixture-write", "--format", "stream-json", "write a file"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /permission_denied/);
+    assert.match(result.stdout, /"status":"failed"/);
     assert.equal(existsSync(join(fx.workspace, WRITE_FIXTURE_PATH)), false);
   } finally {
     fx.cleanup();

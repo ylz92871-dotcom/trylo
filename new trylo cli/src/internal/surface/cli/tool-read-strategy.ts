@@ -1,6 +1,7 @@
 import type { TurnHostInput } from "./host.js";
 import type { TopicLearningRuntime } from "../../integration/learning-topics/runtime.js";
 import { createReadStrategyRuntime } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
+import { createFileReadStrategyStorage } from "../../integration/tool-learning/read-strategy-storage.js";
 import { isLearningSwitch, switchEnablesTool } from "../../integration/user-learning/switch.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { workspaceIdentity } from "./wiring-catalog.js";
@@ -15,7 +16,8 @@ export function toolReadStrategyFor(input: Pick<TurnHostInput, "learning" | "wor
   const host = input.learning;
   if (host === undefined || !toolReadStrategyEnabled(input)) return undefined;
 
-  const runtime = createReadStrategyRuntime({ boardRoot: methodBoardRoot(host.homeDir, host.env), scope: workspaceIdentity(input.workspaceRoot),
+  const runtime = createReadStrategyRuntime({ storage: createFileReadStrategyStorage(methodBoardRoot(host.homeDir, host.env)),
+    scope: workspaceIdentity(input.workspaceRoot),
     sessionId: input.sessionId, turnId: input.turnId, enabled: () => toolReadStrategyEnabled(input), nowMs: input.now });
 
   if (topics?.ownsReadRouting === true) topics.bindReadRuntime(runtime);

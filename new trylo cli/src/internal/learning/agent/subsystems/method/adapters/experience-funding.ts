@@ -40,19 +40,7 @@ export function createExperienceFunding(options: Options): ExperienceFundingPort
       const opened = await ensure();
       if (!opened.ok) return opened;
 
-      const loaded = await createBoardReader(options.boardRoot).load();
-      if (!loaded.ok) return failure(loaded.reason);
-
-      const grant = loaded.state.centralLearningGrants?.find(item => item.grantId === opened.grant.grantId);
-      if (grant === undefined) return failure("method_review_grant_missing");
-
-      const activeClaim = grant.claim !== undefined && Date.parse(grant.claim.expiresAt) > Date.parse(options.now());
-      const remaining = centralLearningRemaining(grant), envelope = options.binding?.envelope;
-
-      return { ok: true, active: options.enabled() && grant.status === "open" && (!activeClaim || grant.claim?.claimId === opened.claimId),
-        remaining: envelope === undefined ? remaining : { tokens: Math.min(remaining.tokens, envelope.maxTokens),
-          calls: Math.min(remaining.calls, envelope.maxCalls), steps: Math.min(remaining.steps, envelope.maxSteps) },
-        maxPromptChars: Math.min(grant.allowance.maxPromptChars, envelope?.maxPromptChars ?? grant.allowance.maxPromptChars) };
+      return inspectFunding(options, opened);
     },
     async reserve(input) {
       const opened = await ensure();
@@ -62,22 +50,7 @@ export function createExperienceFunding(options: Options): ExperienceFundingPort
 
       if (options.binding?.envelope !== undefined && input.maxTokens > options.binding.envelope.maxTokens) return failure("method_review_stage_envelope");
 
-      const result = await withBoardWriter(options.boardRoot, async store => {
-        const loaded = await store.load();
-        if (!loaded.ok) return failure(loaded.reason);
-
-        const existing = loaded.state.centralLearningGrants?.find(item => item.grantId === opened.grant.grantId)?.reservations
-          .find(item => item.reservationId === input.reservationId);
-        if (existing !== undefined) return existing.maxTokens === input.maxTokens ? { ...opened, duplicate: true }
-          : failure("learning_grant_conflict");
-
-        const claimed = options.binding === undefined ? await claimFunding(store, options, loaded.state, opened.grant.grantId) : opened;
-        if (!claimed.ok) return claimed;
-
-        const reserved = await apply(store, options, { kind: "reserve", grantId: claimed.grant.grantId, claimId: claimed.claimId, ...input });
-
-        return reserved.ok ? { ...claimed, duplicate: reserved.duplicate } : reserved;
-      });
+      const result = await reserveUnderWriter(options, opened, input);
       if (result.ok) bound = result;
 
       return result.ok ? { ok: true, status: result.duplicate ? "duplicate" : "reserved" } : result;
@@ -230,3 +203,39 @@ async function apply(store: BoardStore, options: Options, action: CoordinationAc
 }
 
 function failure(reason: string): Failure { return { ok: false, reason }; }
+
+async function reserveUnderWriter(options: Options, opened: Funding, input: Parameters<ExperienceFundingPort["reserve"]>[0]) {
+  return withBoardWriter(options.boardRoot, async store => {
+        const loaded = await store.load();
+        if (!loaded.ok) return failure(loaded.reason);
+
+        const existing = loaded.state.centralLearningGrants?.find(item => item.grantId === opened.grant.grantId)?.reservations
+          .find(item => item.reservationId === input.reservationId);
+        if (existing !== undefined) return existing.maxTokens === input.maxTokens ? { ...opened, duplicate: true }
+          : failure("learning_grant_conflict");
+
+        const claimed = options.binding === undefined ? await claimFunding(store, options, loaded.state, opened.grant.grantId) : opened;
+        if (!claimed.ok) return claimed;
+
+        const reserved = await apply(store, options, { kind: "reserve", grantId: claimed.grant.grantId, claimId: claimed.claimId, ...input });
+
+        return reserved.ok ? { ...claimed, duplicate: reserved.duplicate } : reserved;
+      });
+}
+
+/** Read the original grant and project its current stage allowance without changing the ledger. */
+async function inspectFunding(options: Options, opened: Funding): ReturnType<ExperienceFundingPort["inspect"]> {
+      const loaded = await createBoardReader(options.boardRoot).load();
+      if (!loaded.ok) return failure(loaded.reason);
+
+      const grant = loaded.state.centralLearningGrants?.find(item => item.grantId === opened.grant.grantId);
+      if (grant === undefined) return failure("method_review_grant_missing");
+
+      const activeClaim = grant.claim !== undefined && Date.parse(grant.claim.expiresAt) > Date.parse(options.now());
+      const remaining = centralLearningRemaining(grant), envelope = options.binding?.envelope;
+
+      return { ok: true, active: options.enabled() && grant.status === "open" && (!activeClaim || grant.claim?.claimId === opened.claimId),
+        remaining: envelope === undefined ? remaining : { tokens: Math.min(remaining.tokens, envelope.maxTokens),
+          calls: Math.min(remaining.calls, envelope.maxCalls), steps: Math.min(remaining.steps, envelope.maxSteps) },
+        maxPromptChars: Math.min(grant.allowance.maxPromptChars, envelope?.maxPromptChars ?? grant.allowance.maxPromptChars) };
+}

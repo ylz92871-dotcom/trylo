@@ -160,6 +160,8 @@ const MCP_BINDING_GRANTED: ReadonlyArray<string> = [
   // Progressive discovery composes the same original MCP execution/resource
   // ports; it is an adapter, not a second executor or permission owner.
   "src/internal/adapters/mcp-runtime/progressive.ts",
+  // Transport errors preserve dispatch evidence when projecting the existing ToolOutcome port.
+  "src/internal/adapters/mcp-runtime/broker-errors.ts",
   // The library names MCP as read-only origin metadata and projects the live
   // catalog. Neither module grants authority or mounts a new executor.
   "src/internal/tooling/library/contracts.ts",

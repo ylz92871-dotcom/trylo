@@ -7,7 +7,7 @@ import { rewardRecordsOf } from "../../../../../control/reward-records.js";
 import { predictionsFor, rewardView } from "../../../../../reward/algorithm.js";
 import { learnReadStrategy, readStrategyEnvironment, selectReadStrategy, type ReadStrategyPolicy, type ReadStrategyRule } from "../domain/index.js";
 import { readStrategyInputs } from "../domain/observations.js";
-import { latestReadStrategyAsset, readStrategyBoard, readStrategyPolicyOf } from "../runtime/archive.js";
+import { latestReadStrategyAsset, readStrategyPolicyOf, type ReadStrategyBoardReader } from "../runtime/archive.js";
 import { readStrategyConditions, readStrategyCheck, readStrategyExecution } from "../runtime/sensor.js";
 import { fields, identity, sequence } from "../../../../../../validation/json-shape.js";
 import { READ_TOPIC_OBJECTIVE, readPairUtility, readPairStudyCost } from "./read-objective.js";
@@ -174,7 +174,7 @@ function project(state: BoardState, scope: string, questionId: string, measureme
 }
 
 /** Actual adopted routing policy and exact replay of each supported observed pair. No new sampling. */
-export function createReadTopicDecisionPolicy(options: { readonly boardRoot: string; readonly scope: string;
+export function createReadTopicDecisionPolicy(options: { readonly readBoard: ReadStrategyBoardReader; readonly scope: string;
   readonly policy: EmpiricalTopicPolicy; readonly enabled: () => boolean;
   readonly conditionHash?: (conditions: ReadRoutingConditions) => string;
   readonly conditions: () => ReadRoutingConditions | undefined }) {
@@ -225,7 +225,7 @@ export function createReadTopicDecisionPolicy(options: { readonly boardRoot: str
 
   async function readBasis(conditions: ReadRoutingConditions, signal: AbortSignal): Promise<ReadDecisionBasis | undefined> {
     if (!options.enabled() || signal.aborted) return undefined;
-    const state = await readStrategyBoard(options.boardRoot);
+    const state = await options.readBoard();
     if (!options.enabled() || signal.aborted) return undefined;
     const policy = policyBasis(state, options.scope, conditions);
     return { state, policy, basisHash: basisHash(state, options.scope, conditions, policy) };
@@ -235,7 +235,7 @@ export function createReadTopicDecisionPolicy(options: { readonly boardRoot: str
     executionIds: readonly string[], signal: AbortSignal): Promise<{ readonly action: 0 | 1; readonly decisionBasisHash: string } | undefined> {
     if (!options.enabled() || signal.aborted || executionIds.length !== 2 || new Set(executionIds).size !== 2) return undefined;
 
-    const state = await readStrategyBoard(options.boardRoot);
+    const state = await options.readBoard();
 
     if (!options.enabled() || signal.aborted) return undefined;
 
@@ -273,7 +273,7 @@ export function createReadTopicDecisionPolicy(options: { readonly boardRoot: str
     if (conditions === undefined) return unavailable("read_topic_opportunity_unavailable");
 
     try {
-      const state = await readStrategyBoard(options.boardRoot);
+      const state = await options.readBoard();
 
       if (!options.enabled() || input.signal.aborted) return unavailable("read_topic_decision_stopped");
 

@@ -34,7 +34,7 @@ const cli = fileURLToPath(new URL("./main.js", import.meta.url));
 
 /** User instructions remain live; the provider report triggers compaction. */
 const LONG_TEXT = "x".repeat(2000);
-const CEILING = 4096;
+const CEILING = 12000;
 
 type Captured = {
   readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
@@ -59,7 +59,7 @@ function sse(res: ServerResponse, frames: readonly unknown[]): void {
 /** Later requests report a small view after the stored window. */
 const USAGE = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
 
-function toolCallFrames(): ReadonlyArray<unknown> {
+function toolCallFrames(path: string, id: string, pressured = false): ReadonlyArray<unknown> {
   return [
     {
       choices: [
@@ -68,8 +68,8 @@ function toolCallFrames(): ReadonlyArray<unknown> {
             tool_calls: [
               {
                 index: 0,
-                id: "call-1",
-                function: { name: "read_file", arguments: '{"path":"package.json"}' },
+                id,
+                function: { name: "read_file", arguments: JSON.stringify({ path }) },
               },
             ],
           },
@@ -77,7 +77,7 @@ function toolCallFrames(): ReadonlyArray<unknown> {
         },
       ],
     },
-    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { ...USAGE, prompt_tokens: CEILING + 1000, total_tokens: CEILING + 1005 } },
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: pressured ? { ...USAGE, prompt_tokens: CEILING + 1000, total_tokens: CEILING + 1005 } : USAGE },
   ];
 }
 
@@ -112,7 +112,12 @@ function startEndpoint(): Promise<Endpoint> {
       // The first stream of a tool-then-stop run asks for a tool; the gap after
       // it is where compaction happens. Every later stream just stops.
       if (phase === "tool-then-stop" && hitsInPhase === 1) {
-        sse(res, toolCallFrames());
+        sse(res, toolCallFrames("history.txt", "history"));
+        return;
+      }
+
+      if (phase === "tool-then-stop" && hitsInPhase === 2) {
+        sse(res, toolCallFrames("package.json", "latest", true));
         return;
       }
 
@@ -199,6 +204,7 @@ function fixture(): Fixture {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(home, { recursive: true });
   mkdirSync(join(workspace, ".trylo"), { recursive: true });
+  writeFileSync(join(workspace, "history.txt"), "HISTORY_ONLY_ORIGINAL ".repeat(400));
   writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "resume-fixture" }), "utf8");
   writeFileSync(
     join(workspace, ".trylo", "config.json"),
@@ -240,6 +246,7 @@ function run(fx: Fixture, endpoint: string, args: readonly string[]): Promise<Ru
     "--format",
     "stream-json",
     "--tools=read_file",
+    "--compact-summary=extractive",
   ];
 
   return new Promise((resolve) => {
@@ -282,13 +289,12 @@ test("反方 #26 — a resumed run sends the stored window, not the replayed tra
     assert.notEqual(window, undefined);
     assert.equal(items.length >= 4, true);
 
-    // The window covers the user line, its tool call and the tool result — the
-    // three items the summary names. Its bounds are *journal* sequences, so they
-    // start at 2: `session_start` is 0 and `turn_start` is 1. Bounds in the
-    // loop's own numbering would read 0..3, which is one row short of `turn_start`
-    // and leaves the tool result in the model's live history.
+    // The window covers the user and two settled exchanges. Its bounds are
+    // journal coordinates, including bookkeeping gaps between transcript items.
+    // Exact latest results remain available during the original request; the
+    // next user turn consumes the settled summary without replaying old calls.
     assert.equal(window?.replacedFromSequence, items[0]?.sequence);
-    assert.equal(window?.replacedToSequence, items[2]?.sequence);
+    assert.equal(window?.replacedToSequence, items[4]?.sequence);
     assert.equal(items[0]?.sequence, 2);
 
     const before = endpoint.requests.length;
@@ -316,15 +322,15 @@ test("反方 #26 — a resumed run sends the stored window, not the replayed tra
     assert.equal(system.filter(message => message.content.includes("Available tools this run")).length, 1);
     assert.equal(system.filter(message => message.content.includes("workspace root:")).length, 1);
     assert.equal(system.filter(message => message.content.includes("[compacted history ")).length, 1);
-    assert.equal(messages.at(-1)?.content, "again");
-    assert.equal(messages.some((message) => message.role === "tool"), false);
+    assert.equal([...messages].reverse().find(message => message.role === "user")?.content, "again");
+    assert.equal(messages.some(message => message.role === "tool"), false, "a new user turn carries the settled summary, not old tool exchanges");
     // The digest is extractive, so it legitimately repeats the tool output's own
     // words. What must not survive is the *item*: no message outside the digest
     // may carry it.
     assert.equal(
       messages
         .filter((message) => !message.content.includes("[compacted history "))
-        .some((message) => message.content.includes("resume-fixture")),
+        .some((message) => message.content.includes("HISTORY_ONLY_ORIGINAL")),
       false,
       "the tool result the window replaced must not come back as a live item",
     );

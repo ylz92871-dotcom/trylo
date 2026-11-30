@@ -4,6 +4,7 @@ import {
   ancestorChain,
   hashInstruction,
   lookupInstruction,
+  instructionPath,
   type InstructionLookup,
   type InstructionReader,
   type ProjectInstruction,
@@ -105,12 +106,13 @@ export function loadInstructionMessages(input: {
 }): AssembledInstructions {
   const adopted: ProjectInstruction[] = [];
   const problems: string[] = [];
-  const chain = ancestorChain(input.workspaceRoot, input.startupDirectory);
+  const workspaceRoot = instructionPath(input.reader, input.workspaceRoot);
+  const chain = ancestorChain(workspaceRoot, instructionPath(input.reader, input.startupDirectory));
   const seen = new Set<string>();
 
   chain.forEach((directory, index) => {
     const scope = index === 0 ? "workspace_root" : "directory";
-    const lookup = lookupInstruction(input.reader, input.workspaceRoot, directory, scope);
+    const lookup = lookupInstruction(input.reader, workspaceRoot, directory, scope);
     // A rule is a property of a file, not of a directory: the same file reached
     // through two paths is one rule, not two agreeing ones.
     const identity = lookup.kind === "found" ? lookup.instruction.absolutePath : directory;
@@ -121,7 +123,7 @@ export function loadInstructionMessages(input: {
     seen.add(identity);
 
     if (lookup.kind === "found") {
-      adopted.push(adoptWithImports(lookup.instruction, input, (problem) => problems.push(problem)));
+      adopted.push(adoptWithImports(lookup.instruction, { ...input, workspaceRoot }, (problem) => problems.push(problem)));
       return;
     }
 
@@ -183,14 +185,15 @@ export function lookupLocalInstructions(
   workspaceRoot: string,
   targetAbsolute: string,
 ): ReadonlyArray<ProjectInstruction> {
-  const directory = path.dirname(targetAbsolute);
-  const chain = ancestorChain(workspaceRoot, directory);
+  const root = instructionPath(reader, workspaceRoot);
+  const directory = path.dirname(instructionPath(reader, targetAbsolute));
+  const chain = ancestorChain(root, directory);
   const found: ProjectInstruction[] = [];
 
   chain.forEach((entry, index) => {
     const lookup: InstructionLookup = lookupInstruction(
       reader,
-      workspaceRoot,
+      root,
       entry,
       index === 0 ? "workspace_root" : "directory",
     );

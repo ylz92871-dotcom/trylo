@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feedbackInquiryFixture } from "../testing/feedback-inquiry-fixture.js";
+import { feedbackInquiryFixture } from "../../../../../testing/agent-learning/tool/feedback-inquiry-fixture.js";
 import { openToolCandidateUse } from "./evolution-use.js";
 import { readToolEvolutionCandidate } from "./evolution-reader.js";
 import { recordToolTaskFeedback } from "./tool-task-feedback.js";

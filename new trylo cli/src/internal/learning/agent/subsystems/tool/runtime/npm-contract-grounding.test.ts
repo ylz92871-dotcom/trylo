@@ -3,7 +3,7 @@ import test from "node:test";
 import { contentHashOf } from "../../../../control/hash.js";
 import { decodeNpmLearningContract } from "../domain/evolution/npm-learning.js";
 import { npmContractGrounding, npmFrozenGroundingDrift } from "./npm-contract-grounding.js";
-import { npmContractDataFixture as fixture, npmObservedFacts as observed, npmFrozenDataFixture as frozen, npmApprovedOracleData } from "../testing/npm-contract-data-fixture.js";
+import { npmContractDataFixture as fixture, npmObservedFacts as observed, npmFrozenDataFixture as frozen, npmApprovedOracleData } from "../../../../../testing/agent-learning/tool/npm-contract-data-fixture.js";
 
 
 test("a disclosed input alias preserves its parent identity and role while retaining the new fact reference", () => {

@@ -3,6 +3,7 @@ import {
   ancestorChain,
   createNodeInstructionReader,
   lookupInstruction,
+  instructionPath,
   type InstructionLookup,
   type InstructionReader,
   type ProjectInstruction,
@@ -45,12 +46,13 @@ export function buildLocalRuleLookup(
   input: LocalRuleLookupInput,
   reader: InstructionReader,
 ): LocalRuleLookup {
+  const workspaceRoot = instructionPath(reader, input.workspaceRoot);
   const adopted = new Set(input.adoptedPaths ?? []);
   const memo = new Map<string, Memo>();
   const resolve = (directory: string, scope: ProjectInstruction["scope"]): Memo => {
     const lookup: InstructionLookup = lookupInstruction(
       reader,
-      input.workspaceRoot,
+      workspaceRoot,
       directory,
       scope,
     );
@@ -67,7 +69,7 @@ export function buildLocalRuleLookup(
     // The *directory*, not the file: a rule lives in a directory, and asking
     // for `src/button.ts/AGENTS.md` would probe three filenames that can never
     // exist — once per file read, for an answer that is always "absent".
-    const chain = ancestorChain(input.workspaceRoot, path.dirname(targetAbsolutePath));
+    const chain = ancestorChain(workspaceRoot, path.dirname(instructionPath(reader, targetAbsolutePath)));
     const notes: LocalRuleNote[] = [];
 
     chain.forEach((directory, index) => {

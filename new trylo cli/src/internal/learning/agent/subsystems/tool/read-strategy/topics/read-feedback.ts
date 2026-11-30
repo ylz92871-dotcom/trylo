@@ -5,7 +5,7 @@ import { canonicalJson, contentHashOf } from "../../../../../control/hash.js";
 import { rewardRecordsOf } from "../../../../../control/reward-records.js";
 import { readStrategyEnvironment, readStrategyCost } from "../domain/index.js";
 import { activeReadStrategyFeedback, readStrategyObservations } from "../domain/observations.js";
-import { readStrategyBoard } from "../runtime/archive.js";
+import type { ReadStrategyBoardReader } from "../runtime/archive.js";
 import { readStrategyConditions } from "../runtime/sensor.js";
 import { topicMeasurements, type TopicPairedOutcome } from "../../../../../../integration/learning-topics/experiment-port.js";
 import { readScenarioOf, readSelectedAction } from "./read-decision.js";
@@ -42,7 +42,7 @@ function storedOutcome(row: TopicPairedMeasurement, rows: readonly TopicPairedMe
     candidateUtility: row.candidateUtility, fullStudyCost: row.fullStudyCost }) : Object.freeze({ ...base, kind: "unknown", reason: row.reason });
 }
 
-export type ReadTopicFeedbackOptions = { readonly boardRoot: string; readonly scope: string;
+export type ReadTopicFeedbackOptions = { readonly readBoard: ReadStrategyBoardReader; readonly scope: string;
   readonly experimentRef: string; readonly experimentVersion: string; readonly utilityUnit: string;
   readonly enabled: () => boolean };
 
@@ -196,7 +196,7 @@ function deriveFeedback(state: BoardState, rows: readonly TopicPairedMeasurement
 
 async function snapshot(options: ReadTopicFeedbackOptions, signal: AbortSignal) {
   if (!options.enabled() || signal.aborted) return undefined;
-  const state = await readStrategyBoard(options.boardRoot);
+  const state = await options.readBoard();
   if (!options.enabled() || signal.aborted) return undefined;
   const rows = topicMeasurements(state.rewardV2Facts ?? [], options.scope).filter(row => row.experimentRef === options.experimentRef
     && row.experimentVersion === options.experimentVersion && row.utilityUnit === options.utilityUnit);

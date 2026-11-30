@@ -1,5 +1,4 @@
-import { createBoardReader, withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
-import { contentHashOf } from "../../../../control/hash.js";
+import { createBoardReader } from "../../../../../adapters/learning-store/file-event-store.js";
 import type { FocusedLearningPort as PersonalAgentFocusedLearning } from "../../../../control/focused-learning-port.js";
 import type { FileWorkflowImprovementOptions } from "./improvement-composition.js";
 import { fileWorkflowImprovementPorts } from "./improvement-composition.js";
@@ -42,12 +41,8 @@ export function createWorkflowFocusedLearning(options: FileWorkflowImprovementOp
       && grant.grantId.endsWith(workflowImprovementGrantSuffix(item.versionId)));
     if (source === undefined) return failure("workflow_focus_source_unavailable");
 
-    if (input !== undefined) {
-      const decided = await withBoardWriter(options.boardRoot, board => board.apply({ type: "coordinate_learning",
-        commandId: `workflow-pa-focus:${contentHashOf(input)}`, issuedAt: new Date(options.now()).toISOString(),
-        action: { kind: "decide", ...input, decision: "focused_learning" } }));
-      if (!decided.ok) return failure(decided.reason);
-    }
+    // This grant already binds the original focused decision. Repeating that
+    // decision would change its revision and invalidate the authorized publisher.
 
     const funding = createWorkflowImprovementFunding({ ...options, binding: { grantId: grant.grantId, inputVersionId: source.versionId } });
     const funded = { grantId: grant.grantId, jobId: job.jobId, inputVersionId: source.versionId, state: "queued" as const, resultRefs: [] };

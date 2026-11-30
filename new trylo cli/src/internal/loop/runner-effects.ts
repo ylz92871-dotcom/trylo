@@ -1,50 +1,23 @@
 import type { EffectCommand } from "../domain/command.js";
 import type { ReduceInput } from "../domain/input.js";
-import { createParallelGate, type ParallelGate } from "../domain/parallel-gate.js";
+import { createParallelGate } from "../domain/parallel-gate.js";
 import { reduce } from "../domain/reduce.js";
 import { settlementOrder } from "../domain/tool-batch.js";
-import type { ExecutionState } from "../domain/state.js";
 import type { ToolOutcome } from "../ports/tools.js";
 import { toolHostFor, type ViewDeps } from "./host-views.js";
 import { emitRaw, nextId } from "./journal-emit.js";
 import type { Engine } from "./runner-engine.js";
 import type { LoopPorts } from "./runner.js";
-import { cancelToolSafely, lookupToolBinding, readToolApprovalRequirement, type ToolPreflightFailure } from "./tool-boundary.js";
-import { executeToolOnly, settleToolOutcome, type ToolExecutionCall } from "./tool-execution.js";
-import { runPermission, runTool, type ToolRunnerHost } from "./tool-runner.js";
+import { cancelToolSafely, readToolApprovalRequirement, type ToolPreflightFailure } from "./tool-boundary.js";
+import { settleToolOutcome, type ToolExecutionCall } from "./tool-execution.js";
+import { runPermission, runTool } from "./tool-runner.js";
 import { flushProgress, issueEffect, settleEffect } from "./progress.js";
 import { executableStreamInputs } from "./stream-verdict.js";
+import { prepareToolWrite, executionCallOf, executeUnderGate } from "./tool-execution-gate.js";
+import { currentPhase } from "./execution-state-query.js";
+export { currentPhase, unsettledToolCallCount } from "./execution-state-query.js";
 
 type UnavailableToolCall = { readonly call: ToolExecutionCall; readonly outcome: ToolPreflightFailure };
-
-/**
- * What a reducer command *does*, once the turn loop has decided it exists.
- *
- * These five pieces were the second half of `runner.ts` — the half that talks
- * to ports — and they sit out here for the same reason `runner-engine.ts` does:
- * a file that reads as one thing (here: an effect command becoming side
- * effects) beats a file that carries two things and a 500-line rule.
- *
- * `dispatch` is the hinge. It is the only writer of `engine.state`, so every
- * mutation of a turn flows through the reducer and its command list; the loop
- * above never assigns state and never calls a port directly.
- */
-
-/**
- * Reads the phase through a call boundary: narrowing survives `await`, so a
- * direct `engine.state.phase` read after a dispatch would be treated as
- * unchanged by the very dispatches that mutate it.
- */
-export function currentPhase(engine: Engine): ExecutionState["phase"] {
-  return engine.state.phase;
-}
-
-/** Tool calls issued but not yet settled: running or still awaiting permission. */
-export function unsettledToolCallCount(state: ExecutionState): number {
-  return Object.values(state.toolCalls).filter(
-    (call) => call.status === "executing" || call.status === "awaiting_permission",
-  ).length;
-}
 
 /**
  * Apply one stream's inputs in order, holding the `finish` back.
@@ -280,60 +253,6 @@ async function runExecutionsTogether(
   }
 
   await flushProgress(engine, ports);
-}
-
-async function prepareToolWrite(
-  ports: LoopPorts,
-  host: ToolRunnerHost,
-  call: ToolExecutionCall | undefined,
-): Promise<void> {
-  if (call === undefined) return;
-  const lookup = lookupToolBinding(ports.tools, call.name);
-  if (lookup.kind !== "unavailable" && lookup.binding.sideEffect === "workspace_write")
-    await host.beforeWrite(call.name);
-}
-
-function executionCallOf(host: ToolRunnerHost, toolCallId: string): ToolExecutionCall | undefined {
-  const call = host.callFor(toolCallId);
-  return call === undefined
-    ? undefined
-    : { toolCallId, name: call.name, arguments: call.arguments };
-}
-
-/**
- * One call under the gate. The lock is held across the execution only — never
- * across the settling — because the results are written later and in order;
- * holding it longer would make the batch a queue again.
- */
-async function executeUnderGate(
-  ports: LoopPorts,
-  gate: ParallelGate,
-  host: ToolRunnerHost,
-  call: ToolExecutionCall | undefined,
-  cancelled: () => boolean,
-): Promise<ToolOutcome> {
-  if (call === undefined) {
-    return { outcome: "unknown", code: "unknown_tool_call", message: "unknown_tool_call" };
-  }
-
-  const lookup = lookupToolBinding(ports.tools, call.name);
-  if (lookup.kind === "unavailable") return lookup.outcome;
-
-  const release = await (lookup.binding.parallelSafe === true ? gate.read() : gate.write());
-
-  try {
-    if (cancelled()) return { outcome: "cancelled" };
-
-    if (lookup.binding.sideEffect === "workspace_write") {
-      await host.beforeWrite(call.name);
-    }
-    if (cancelled()) return { outcome: "cancelled" };
-
-    return await executeToolOnly(ports.tools, call, host.abortSignal,
-      host.cancelSignal === undefined ? undefined : { signal: host.cancelSignal, emit: host.emit });
-  } finally {
-    release();
-  }
 }
 
 /**

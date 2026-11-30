@@ -133,18 +133,23 @@ test("a resumed history with no journaled native source is not reported as lost 
   assert.equal(result.envelopes.filter(e => e.kind === "observation" && e.payload.code === "native_continuation_unavailable").length, 0);
 });
 
-test("an oversized user constraint is refused rather than compacted away", async () => {
+test("a text upper bound cannot discard original user constraints or pretend the provider rejected them", async () => {
   let sent = 0;
+  const bodies: WireBody[] = [];
   const text = "Required original instruction. ".repeat(2000);
   const provider = createOpenAiCompatibleProvider({ endpoint, model, apiKey: "fixture-key",
-    fetchImpl: async () => ++sent === 1 ? response({ value: 7 }, 11_000) : response() });
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as WireBody);
+      return ++sent === 1 ? response({ value: 7 }, 11_000) : response();
+    } });
   const result = await runTurn({ provider, permission, profile: emptyProfileLoader(), tools: echoTools(),
     compaction: compactionWiring({ nowMs: 0 }),
   }, { ...input, text, budget: { maxIterations: 5, contextTokenLimit: 10_000 } });
 
-  assert.equal(result.state.terminalReason, "failed");
-  assert.ok(result.envelopes.some(e => e.kind === "terminal" && e.payload.cause === "context_limit"));
-  assert.equal(sent, 0, "the first oversized request is rejected locally before network I/O");
+  assert.equal(result.state.terminalReason, "completed");
+  assert.equal(sent, 2);
+  assert.ok(bodies.every(body => body.messages.some(message => message.role === "user" && message.content === text)),
+    "the original instruction reaches every real fake-provider request verbatim");
   assert.ok(result.transcript.some(i => i.kind === "user" && i.text === text));
 });
 

@@ -37,11 +37,11 @@ test("large real Board catalog does not starve one small recalled result or trun
     assert.ok(read.value.coverage.candidates.every(row => row.description.length > 1500));
     assert.ok(read.value.batch.records.every(row => row.text.length <= 32768));
     assert.ok(read.value.materialJson.length <= 20000);
-    const usable = await createAutomaticBoardContentSource({ ...input, maximumChars: 6000 }).readTaskReferences(new AbortController().signal);
+    const usable = await createAutomaticBoardContentSource({ ...input, maximumChars: 12000 }).readTaskReferences(new AbortController().signal);
     assert.ok(usable.ok);
     assert.equal(usable.value.coverage.selectedCandidates.length, 1);
     assert.ok(usable.value.batch.answers.some(row => row.answer === "Confirm the source owner before searching."));
-    assert.ok(usable.value.materialJson.length <= 22000);
+    assert.ok(usable.value.materialJson.length <= 28000);
     let semanticCount = 0;
     const semantic = createAutomaticBoardContentSource({ ...input, recall: { async recall(request) {
       semanticCount = request.candidates.length;

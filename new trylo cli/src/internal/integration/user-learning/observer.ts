@@ -19,6 +19,7 @@ export function journalEventOf(envelope: Envelope): JournalEvent {
   return {
     kind: envelope.kind,
     eventId: envelope.eventId,
+    ...(envelope.attemptId === undefined ? {} : { attemptId: envelope.attemptId }),
     ...(envelope.sessionId === undefined ? {} : { sessionId: envelope.sessionId }),
     ...(envelope.turnId === undefined ? {} : { turnId: envelope.turnId }),
     payload: envelope.payload,

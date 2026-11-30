@@ -1,5 +1,5 @@
 import { EXPERIENCE_REVIEW_INSTRUCTION } from "./review-instruction.js";
-import { emptyUsage, mergeUsage, type ProviderPort, type ProviderUsage } from "../../../../../ports/provider.js";
+import { emptyUsage, mergeUsage, type ProviderPort, type ProviderUsage, type ProviderEvent } from "../../../../../ports/provider.js";
 import { systemTimerScheduler, type TimerScheduler } from "../../../../../subagent/scheduler.js";
 import type { CentralLearningUsage } from "../../../../control/coordination-contract.js";
 import type { ExperienceModelPort, ExperienceReview, ExperienceReviewRequest } from "../experience-port.js";
@@ -105,93 +105,86 @@ async function prepareCall(options: ExperienceModelOptions, request: ExperienceR
 
 type Response = { readonly text: string; readonly usage: ProviderUsage; readonly boundary: LearningUsageBoundary; readonly reason?: string };
 
+type ReviewResponseState = {
+  usage: ProviderUsage; reported: boolean; text: string; completed: boolean; started: boolean;
+  usageTailIncomplete: boolean; reason: string | undefined;
+};
+
+/** Own transport lifetime here; the pure event fold below owns only the accumulated response facts. */
 async function readResponse(options: ExperienceModelOptions, call: Prepared, signal: AbortSignal): Promise<Response> {
   const controller = new AbortController(), abort = () => controller.abort();
-
   signal.addEventListener("abort", abort, { once: true });
-  let usage = emptyUsage(), reported = false, text = "", completed = false, started = false, usageTailIncomplete = false, reason: string | undefined;
+  const state: ReviewResponseState = { usage: emptyUsage(), reported: false, text: "", completed: false,
+    started: false, usageTailIncomplete: false, reason: undefined };
   const timer = (options.scheduler ?? systemTimerScheduler)(LIMITS.timeoutMs, () => {
-    reason = "method_review_timeout";
+    state.reason = "method_review_timeout";
     controller.abort();
   });
 
   try {
     if (signal.aborted) controller.abort();
-
     const iterator = call.provider.stream({ attemptId: call.reservationId, model: options.model, tools: [],
       maxOutputTokens: call.maxOutputTokens, messages: [{ role: "system", content: EXPERIENCE_REVIEW_INSTRUCTION }, { role: "user", content: call.material }] }, controller.signal)[Symbol.asyncIterator]();
-
     for (;;) {
       const next = await nextBeforeAbort(iterator, controller.signal);
       if (next.done) break;
-
-      const event = next.value;
-
       if (signal.aborted || options.enabled?.() === false) {
-        reason = "method_review_cancelled";
+        state.reason = "method_review_cancelled";
         controller.abort();
         break;
       }
-
-      if (event.type === "stream_start") started = true;
-
-      if (event.type === "usage") {
-        if (!validUsage(event.usage)) {
-          reason = "method_review_usage_invalid";
-          controller.abort();
-          break;
-        }
-        usage = mergeUsage(usage, event.usage);
-        reported = true;
-        if (usage.totalTokens > call.maxTokens) {
-          reason = "method_review_budget_overrun";
-          controller.abort();
-          break;
-        }
-      }
-
-      if (event.type === "warning" && event.code === "stream_finish_tail_timeout") usageTailIncomplete = true;
-
-      if (event.type === "text_delta") text += event.text;
-
-      if (text.length > 16000) {
-        reason = "method_review_output_limit";
-        controller.abort();
-        break;
-      }
-
-      if (event.type === "error" || event.type === "cancel_ack") {
-        reason ??= "method_review_provider_failed";
-        break;
-      }
-
-      if (["tool_call", "tool_call_invalid", "tool_input_start"].includes(event.type)) {
-        reason = "method_review_tool_forbidden";
-        controller.abort();
-        break;
-      }
-
-      if (event.type === "finish") completed = event.reason === "stop" && !event.requiresFollowUp;
+      const action = foldReviewEvent(state, next.value, call.maxTokens);
+      if (action === "abort") controller.abort();
+      if (action !== "continue") break;
     }
-
-    if (controller.signal.aborted || !completed || !started) reason ??= "method_review_incomplete";
-  } catch { reason ??= signal.aborted ? "method_review_cancelled" : "method_review_provider_failed"; }
+    if (controller.signal.aborted || !state.completed || !state.started) state.reason ??= "method_review_incomplete";
+  } catch { state.reason ??= signal.aborted ? "method_review_cancelled" : "method_review_provider_failed"; }
   finally {
     timer.cancel();
     signal.removeEventListener("abort", abort);
     controller.abort();
   }
 
-  // Ordinary partial usage retains the whole reservation. A proven overrun
-  // forwards its observed lower bound so the central owner closes the grant;
-  // this does not claim a final bill for the interrupted provider stream.
-  // Billing finality is independent of an otherwise admissible business response.
+  const { usage, reason, usageTailIncomplete, reported, text } = state;
+  // Partial usage retains the whole reservation; a proven overrun forwards its observed lower bound.
   const boundary: LearningUsageBoundary = usage.totalTokens > call.maxTokens ? { kind: "overrun" }
     : reason !== undefined ? { kind: "unknown", reason }
       : usageTailIncomplete ? { kind: "unknown", reason: "provider_usage_tail_incomplete" }
         : reported ? { kind: "complete" } : { kind: "unknown", reason: "method_review_usage_absent" };
-
   return { text, usage, boundary, ...(reason === undefined ? {} : { reason }) };
+}
+
+/** No transport or funding effects: preserve the same stream validation and stop classification. */
+function foldReviewEvent(state: ReviewResponseState, event: ProviderEvent, maxTokens: number): "continue" | "abort" | "stop" {
+  if (event.type === "stream_start") state.started = true;
+  if (event.type === "usage") {
+    if (!validUsage(event.usage)) {
+      state.reason = "method_review_usage_invalid";
+      return "abort";
+    }
+    state.usage = mergeUsage(state.usage, event.usage);
+    state.reported = true;
+    if (state.usage.totalTokens > maxTokens) {
+      state.reason = "method_review_budget_overrun";
+      return "abort";
+    }
+  }
+  if (event.type === "warning" && event.code === "stream_finish_tail_timeout") state.usageTailIncomplete = true;
+  if (event.type === "text_delta") state.text += event.text;
+  if (state.text.length > 16000) {
+    state.reason = "method_review_output_limit";
+    return "abort";
+  }
+  if (event.type === "error" || event.type === "cancel_ack") {
+    state.reason ??= "method_review_provider_failed";
+    return "stop";
+  }
+  if (["tool_call", "tool_call_invalid", "tool_input_start"].includes(event.type)) {
+    state.reason = "method_review_tool_forbidden";
+    return "abort";
+  }
+  if (event.type === "finish") state.completed = event.reason === "stop" && !event.requiresFollowUp;
+  return "continue";
 }
 
 /** Bound the local wait even if a broken transport ignores abort. Unknown usage remains fully reserved. */

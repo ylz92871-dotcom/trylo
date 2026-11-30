@@ -17,7 +17,7 @@ const NATIVE = "qwen3.8-flash";
 const normalized = { text: "ABC中𠀀🙂".repeat(1_000) };
 const original = { text: "small" };
 const signal = new AbortController().signal;
-const wiring = compactionWiring({ nowMs: 0, estimateTextPromptTokens: estimateMessagesTokens });
+const wiring = compactionWiring({ nowMs: 0 });
 
 function request(model = NATIVE, scope?: string): ProviderRequest {
   return { model, attemptId: "synthetic", tools: [], ...(scope === undefined ? {} : { continuationScope: scope }), messages: [
@@ -62,7 +62,9 @@ for (const control of cases) test(`prepared Chat selector matches actual seriali
   assert.equal(sends, 1);
   assert.deepEqual(JSON.parse(wireArguments!), control.native ? original : normalized);
   const local = localPreparedRequestTokens(prepared, wiring, createFakeTools([], []), measureNativeRequestIdentity(provider, prepared));
-  assert.equal(local, control.native ? 17 : 3516, "synthetic Port counterexample, not default-normalizer reachability");
+  const expectedBytes = new TextEncoder().encode("Perform the public operation." + "call-1" + "echo"
+    + JSON.stringify(control.native ? original : normalized) + "Done.").length;
+  assert.equal(local, expectedBytes, "the default text bound prices the actual selected serialized arguments");
 });
 
 test("a prepared normalized copy preserves canonical aliases and reapplies to the new base after compaction", async () => {
@@ -106,7 +108,9 @@ test("Responses preparation uses normalized arguments even with a native-looking
   const prepared = preparation.apply(canonical);
   assert.equal(prepared.messages[1]?.toolCalls?.[0]?.originalArguments, undefined);
   assert.deepEqual(canonical, before);
-  assert.equal(localPreparedRequestTokens(prepared, wiring, createFakeTools([], [])), 3516);
+  const expectedBytes = new TextEncoder().encode("Perform the public operation." + "call-1" + "echo"
+    + JSON.stringify(normalized) + "Done.").length;
+  assert.equal(localPreparedRequestTokens(prepared, wiring, createFakeTools([], [])), expectedBytes);
 });
 
 for (const kind of ["chat", "responses"] as const) test(`runTurn ${kind} does not compact or block a normalized request below its explicit window`, async () => {

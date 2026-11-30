@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionRecord } from "../../../../../ports/session.js";
-import type { JsonObject } from "../../../../../protocol/envelope.js";
+import { PROTOCOL_VERSION, type JsonObject } from "../../../../../protocol/envelope.js";
+import { parseEnvelope } from "../../../../../protocol/validate.js";
 import type { WorkflowImprovementReceipt, WorkflowImprovementEvidenceSnapshot } from "./improvement-contracts.js";
 import { projectWorkflowImprovementEvidence } from "../adapters/improvement-evidence.js";
 import { record } from "../domain/trace-parse.js";
@@ -19,8 +20,12 @@ async function withFrozenUse(boardRoot: string, run: (fx: ReturnType<typeof runt
 }
 
 function event(sequence: number, turnId: string, kind: string, payload: JsonObject): SessionRecord {
-  return { formatVersion: "1", sequence, sessionId: "session:contract", turnId, at: "2026-11-04T00:00:00.000Z", type: "envelope",
-    payload: { envelope: { sessionId: "session:contract", turnId, producerId: "loop", kind, payload } } };
+  const frame = { protocolVersion: PROTOCOL_VERSION, eventId: `event:${sequence}`, sequence,
+    timestamp: "2026-11-04T00:00:00.000Z", producerSequence: sequence,
+    sessionId: "session:contract", turnId, producerId: "loop", kind, payload };
+  assert.ok(parseEnvelope(frame).ok, "feedback evidence uses a valid committed protocol frame");
+  return { formatVersion: "1", sequence, sessionId: "session:contract", turnId, at: frame.timestamp, type: "envelope",
+    payload: { envelope: frame } };
 }
 
 const receipt = (ref: string, sequence = 110, executionId = "session:contract/current", tool = "read_file"): WorkflowImprovementReceipt =>

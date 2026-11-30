@@ -1,0 +1,974 @@
+{
+  "central_predictive_kernel": {
+    "prior": [
+      "1"
+    ],
+    "root": "predictive:0",
+    "evaluation_ref": "same-T4-predictive-kernel:10753a19192014be089dd36bce03eba888ea29bb9a5bf12af373960ebc970d94",
+    "contexts": [
+      {
+        "identity": "predictive:0",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "7/16",
+                "high": "7/16"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(1, 2), ((Fraction(1, 2), 'left-mark'),))",
+                "conditional_probability": [
+                  "1/2"
+                ],
+                "next_context": "predictive:1"
+              },
+              {
+                "observed": "('known-covered-through', Fraction(1, 2), ())",
+                "conditional_probability": [
+                  "1/2"
+                ],
+                "next_context": "predictive:8"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "passive-callback",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:15"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:1",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "47/64",
+                "high": "47/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(1, 1), ((Fraction(1, 1), 'handoff-cue'),))",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:2"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "passive-callback",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:2",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "3/4",
+                "high": "3/4"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(3, 2), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:3"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:3",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "47/64",
+                "high": "47/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(2, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:4"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:4",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "11/16",
+                "high": "11/16"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(5, 2), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:5"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:5",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "39/64",
+                "high": "39/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(3, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:6"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:6",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "7/16",
+                "high": "7/16"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/32",
+                "high": "-1/32"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(4, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:7"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:7",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": []
+      },
+      {
+        "identity": "predictive:8",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "23/64",
+                "high": "23/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(1, 1), ((Fraction(1, 1), 'handoff-cue'),))",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:9"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "passive-callback",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:9"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:9",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "1/2",
+                "high": "1/2"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(3, 2), ((Fraction(3, 2), 'right-mark'),))",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:10"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:10",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "39/64",
+                "high": "39/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(2, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:11"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:11",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "11/16",
+                "high": "11/16"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(5, 2), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:12"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:12",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "47/64",
+                "high": "47/64"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(3, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:13"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:13",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "11/16",
+                "high": "11/16"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/32",
+                "high": "-1/32"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(4, 1), ())",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:14"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:14",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": []
+      },
+      {
+        "identity": "predictive:15",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": [
+          {
+            "name": "process",
+            "kind": "same-frozen-program",
+            "conditional_immediate": [
+              {
+                "low": "5/8",
+                "high": "5/8"
+              }
+            ],
+            "signals": []
+          },
+          {
+            "name": "active-wait",
+            "kind": "next-public-derived-control",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "('known-covered-through', Fraction(3, 2), ((Fraction(3, 2), 'right-mark'),))",
+                "conditional_probability": [
+                  "1/2"
+                ],
+                "next_context": "predictive:10"
+              },
+              {
+                "observed": "('known-covered-through', Fraction(3, 2), ())",
+                "conditional_probability": [
+                  "1/2"
+                ],
+                "next_context": "predictive:3"
+              }
+            ]
+          },
+          {
+            "name": "retain",
+            "kind": "known-passive-route",
+            "conditional_immediate": [
+              {
+                "low": "-1/64",
+                "high": "-1/64"
+              }
+            ],
+            "signals": [
+              {
+                "observed": "no-more-cue-through-T",
+                "conditional_probability": [
+                  "1"
+                ],
+                "next_context": "predictive:16"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "identity": "predictive:16",
+        "no_more_processing": [
+          {
+            "low": "0",
+            "high": "0"
+          }
+        ],
+        "actions": []
+      }
+    ]
+  },
+  "new_root_complete_values": {
+    "process": {
+      "low": "7/16",
+      "high": "7/16"
+    },
+    "active-wait": {
+      "low": "11/16",
+      "high": "11/16"
+    },
+    "retain": {
+      "low": "11/16",
+      "high": "11/16"
+    },
+    "no_more_processing": {
+      "low": "0",
+      "high": "0"
+    }
+  },
+  "new_lower_policy": {
+    "action": "active-wait",
+    "children": [
+      {
+        "observed": "('known-covered-through', Fraction(1, 2), ((Fraction(1, 2), 'left-mark'),))",
+        "policy": {
+          "action": "process",
+          "children": []
+        }
+      },
+      {
+        "observed": "('known-covered-through', Fraction(1, 2), ())",
+        "policy": {
+          "action": "active-wait",
+          "children": [
+            {
+              "observed": "('known-covered-through', Fraction(1, 1), ((Fraction(1, 1), 'handoff-cue'),))",
+              "policy": {
+                "action": "active-wait",
+                "children": [
+                  {
+                    "observed": "('known-covered-through', Fraction(3, 2), ((Fraction(3, 2), 'right-mark'),))",
+                    "policy": {
+                      "action": "active-wait",
+                      "children": [
+                        {
+                          "observed": "('known-covered-through', Fraction(2, 1), ())",
+                          "policy": {
+                            "action": "active-wait",
+                            "children": [
+                              {
+                                "observed": "('known-covered-through', Fraction(5, 2), ())",
+                                "policy": {
+                                  "action": "process",
+                                  "children": []
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "_fixtureProvenance": {
+    "kind": "fixed mathematical declaration and independent archived oracle",
+    "originalArtifactSha256": "7c42a6e4880b636d5f0221b9a9de63a6c0feeb34742729af230fce593e650dc1",
+    "retainedFields": [
+      "central_predictive_kernel",
+      "new_root_complete_values",
+      "new_lower_policy"
+    ],
+    "notRetained": "Research audit, local artifact paths, execution logs and solver source."
+  }
+}

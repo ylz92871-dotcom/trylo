@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { encodeLine } from "../../adapters/session-store/ndjson.js";
+import { testScratchPath } from "../../testing/scratch.js";
+import type { SessionRecord } from "../../ports/session.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,4 +78,41 @@ test("D5: a real lock conflict keeps the stale-lock hint", async (t) => {
 
   assert.match(failure.message, /cannot resume session busy: lock_conflict/);
   assert.match(failure.hint, /\.lock/);
+});
+
+
+for (const torn of [false, true]) test(`resume uses a single validated snapshot with torn tail ${torn}`, async (t) => {
+  const home = mkdtempSync(testScratchPath("resume-snapshot-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = sessionPath(home, {}, "single-snapshot");
+  mkdirSync(sessionsDir(home, {}), { recursive: true });
+  const records: SessionRecord[] = [
+    { formatVersion: "1", sequence: 0, type: "session_start", sessionId: "single-snapshot", at: "2026-11-28T00:00:00Z", payload: { fingerprint: { ...PRINT } } },
+    { formatVersion: "1", sequence: 1, type: "transcript_item", sessionId: "single-snapshot", turnId: "first", at: "2026-11-28T00:00:01Z", payload: { kind: "user", sequence: 0, text: "Original task" } },
+    { formatVersion: "1", sequence: 2, type: "transcript_item", sessionId: "single-snapshot", turnId: "first", at: "2026-11-28T00:00:02Z", payload: { kind: "assistant_text", sequence: 1, blockId: "answer", text: "Recorded result" } },
+    { formatVersion: "1", sequence: 3, type: "terminal", sessionId: "single-snapshot", turnId: "first", at: "2026-11-28T00:00:03Z", payload: { reason: "completed", finishReason: "stop" } },
+  ];
+  const canonical = records.map(record => encodeLine(record.sequence, record)).join("");
+  writeFileSync(file, canonical + (torn ? '{"interrupted"' : ""));
+  let reads = 0;
+  const original = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (String(args[0]) === file) reads++;
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+
+  try {
+    const opened = await openSession(ctxFor(home), { message: [], readStdin: false, resume: "single-snapshot" }, PRINT);
+    assert.equal(opened.kind, "resume", JSON.stringify(opened.kind === "failed" ? opened.failure : undefined));
+    if (opened.kind !== "resume") throw new Error("fixture did not resume");
+    t.after(() => opened.session.release());
+    assert.deepEqual(opened.records, records);
+    assert.deepEqual(opened.transcript.map(item => item.sequence), [0, 1]);
+    assert.equal(reads, torn ? 2 : 1, "one decode snapshot, plus a raw tail repair read when needed");
+    assert.equal(original(file, "utf8"), canonical);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

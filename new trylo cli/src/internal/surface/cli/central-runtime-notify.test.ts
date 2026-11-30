@@ -49,7 +49,11 @@ test("source notification wakes only the existing original-scope owner with exac
     assert.equal(request.headers.authorization, `Bearer ${locator.token}`);
     let text = "";
     request.on("data", chunk => { text += String(chunk); });
-    request.on("end", () => { requests.push(JSON.parse(text));
+    request.on("end", () => { const parsed = JSON.parse(text);
+      assert.match(parsed.requestId, /^[a-f0-9]{8}-[a-f0-9-]{27}$/);
+      const { requestId: correlation, ...payload } = parsed;
+      assert.ok(correlation);
+      requests.push(payload);
     response.end(JSON.stringify(rejectWake ? { ok: false, reason: "runtime_stopping" } : { ok: true,
       snapshot: { schemaVersion: 1, scopeKey: locator.scopeKey, ownerId: locator.ownerId, revision: 1,
         wakeSequence: 1, consumedSequence: 0, state: "running" } })); });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -69,6 +69,8 @@ export type InstructionLookup =
   | { readonly kind: "oversized"; readonly relativePath: string; readonly bytes: number };
 
 export type InstructionReader = {
+  /** Node readers unify junctions and Windows short names before assigning scope. */
+  canonicalPath?(absolutePath: string): string;
   /** Returns the file's text, or undefined when the path is not a readable file. */
   readText(absolutePath: string): string | undefined;
   fileSize(absolutePath: string): number | undefined;
@@ -87,6 +89,16 @@ export const MAX_INSTRUCTION_BYTES = 64 * 1024;
 
 export function createNodeInstructionReader(): InstructionReader {
   return {
+    canonicalPath(absolutePath) {
+      try {
+        return realpathSync.native(absolutePath);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+          return path.resolve(absolutePath);
+        }
+        throw error;
+      }
+    },
     readText(absolutePath) {
       try {
         return readFileSync(absolutePath, "utf8");
@@ -105,6 +117,11 @@ export function createNodeInstructionReader(): InstructionReader {
       }
     },
   };
+}
+
+/** Injected readers retain their namespace; the Node reader resolves aliases. */
+export function instructionPath(reader: InstructionReader, requested: string): string {
+  return reader.canonicalPath?.(requested) ?? path.resolve(requested);
 }
 
 export function hashInstruction(text: string): string {
@@ -130,14 +147,16 @@ export function lookupInstruction(
   directoryAbsolute: string,
   scope: InstructionScope,
 ): InstructionLookup {
+  const root = instructionPath(reader, workspaceRoot);
+  const directory = instructionPath(reader, directoryAbsolute);
   for (const name of PROJECT_INSTRUCTION_FILENAMES) {
-    const absolutePath = path.join(directoryAbsolute, name);
+    const absolutePath = path.join(directory, name);
     const size = reader.fileSize(absolutePath);
     if (size === undefined) {
       continue;
     }
 
-    const relativePath = toWorkspaceRelative(workspaceRoot, absolutePath);
+    const relativePath = toWorkspaceRelative(root, absolutePath);
 
     if (size > MAX_INSTRUCTION_BYTES) {
       return { kind: "oversized", relativePath, bytes: size };
@@ -154,7 +173,7 @@ export function lookupInstruction(
         relativePath,
         absolutePath,
         scope,
-        scopePath: toWorkspaceRelative(workspaceRoot, directoryAbsolute),
+        scopePath: toWorkspaceRelative(root, directory),
         text,
         contentHash: hashInstruction(text),
         source: "project_file",
@@ -181,11 +200,13 @@ export function ancestorChain(
   const canonicalRoot = path.resolve(workspaceRoot);
   const chain: string[] = [];
   let current = path.resolve(directoryAbsolute);
+  const relative = path.relative(canonicalRoot, current);
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return [];
 
   for (;;) {
     chain.push(current);
 
-    if (current === canonicalRoot) {
+    if (path.relative(canonicalRoot, current) === "") {
       break;
     }
 

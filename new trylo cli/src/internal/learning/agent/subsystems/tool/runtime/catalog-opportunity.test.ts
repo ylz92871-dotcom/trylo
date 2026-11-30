@@ -16,7 +16,7 @@ import type { ToolLedgerRecord } from "./ledger-file.js";
 import { enqueueToolLearningPlan } from "./pipeline-queue.js";
 import { planToolLearningStep } from "./pipeline-planning.js";
 import { npmContractBasis, npmContractGrounding } from "./npm-contract-grounding.js";
-import { npmContractDataFixture } from "../testing/npm-contract-data-fixture.js";
+import { npmContractDataFixture } from "../../../../../testing/agent-learning/tool/npm-contract-data-fixture.js";
 
 const report = { kind: "opportunity" as const, need: "A model hypothesis about a missing structured normalizer", reason: "The exposed catalog appears to lack this task capability",
   toolCallIds: [], existingCapability: "insufficient" as const };

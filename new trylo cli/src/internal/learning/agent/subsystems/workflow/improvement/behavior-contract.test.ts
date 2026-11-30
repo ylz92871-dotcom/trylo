@@ -125,10 +125,11 @@ test("reuse requires the supported scope, complete family and observed applicabi
     conditions: { evidenceMode: "read_only", repoLayout: "monorepo-v1" } }, 32_768);
 
   assert.equal(compatible.ok, true);
+  assert.equal(compileWorkflowImprovement(artifact, { ...task, conditions: { ...task.conditions, taskSize: "unknown-scale" } }, 32_768).ok, true, "unrelated facts do not invalidate all declared prerequisites");
   const incompatible = [
     { ...task, conditions: { evidenceMode: "read_only" } },
     { ...task, conditions: { ...task.conditions, repoLayout: "moved-layout-v2" } },
-    { ...task, conditions: { ...task.conditions, taskSize: "unknown-scale" } },
+
     { ...task, scope: "repo:other-project" },
     { ...legacyTask, taskFamily: { ...task.taskFamily, language: "python" } },
     { ...legacyTask, taskFamily: { ...task.taskFamily, checkSchema: "different-evidence-standard" } },
@@ -168,6 +169,7 @@ test("the same read-only process can support another business family without cro
 test("a new proposal cannot silently discard a current condition to look more general", () => {
   const fixture = searchImprovementFixture();
   const result = buildWorkflowImprovement({ ...fixture, proposal: { ...fixture.proposal,
+    changes: fixture.proposal.changes.map(change => ({ ...change, kind: "replace" as const })),
     procedure: { ...fixture.proposal.procedure, requiredConditions: { evidenceMode: "read_only" } } } });
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.code, "improvement_conditions_weakened");

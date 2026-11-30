@@ -252,3 +252,112 @@ test("feedback covers the fielded subset instead of every policy rule", () => {
 
   assert.deepEqual(feedback.feedback.ruleIds, [first.rule.id]);
 });
+
+test("User slot bytes remain stable while Method uses the rest of the shared ceiling", async () => {
+  const policy = version();
+  const bag = harness({}, { mode: "learned", seed: [{ record: "learning_version", version: policy }] });
+  const methodText = (beat: number, available = 1200) => "m".repeat(Math.min(beat * 750, available));
+  const port = composeLearningPorts({
+    user: bag.runtime,
+    method: {
+      observe: async () => undefined,
+      intentOn: () => false,
+      requestSlot: async request => ({
+        message: { role: "system", content: methodText(request.beat, request.availableChars) },
+        receipts: [],
+      }),
+      recordFielding: async () => undefined,
+      recordFeedback: async () => undefined,
+      endTurn: async () => undefined,
+    },
+  });
+  assert.ok(port);
+
+  bag.start("current", TASK);
+  const first = await port.requestSlot({ turnId: "current", beat: 1, toolNames: [] });
+  const second = await port.requestSlot({ turnId: "current", beat: 2, toolNames: [] });
+  assert.ok(first && second);
+  const user = bag.runtime.policyFor(0)?.text;
+  assert.ok(user);
+  assert.ok(first.message.content.startsWith(user + "\n"));
+  assert.ok(second.message.content.startsWith(user + "\n"));
+  assert.ok(first.message.content.length <= 1200);
+  assert.equal(second.message.content.length, 1200);
+  assert.ok(second.message.content.endsWith(methodText(2, 1200 - user.length - 1)));
+});
+
+
+test("a previously compiled v1 policy transfers by task family and respects risk and current instructions", () => {
+  const initial = version();
+  const bag = harness({}, { mode: "learned", seed: [{ record: "learning_version", version: initial }] });
+  const cases = [
+    { text: "为项目团队写一份阶段进度更新", use: true },
+    { text: "事实核查：周报的发布日期是哪天？", use: false },
+    { text: "这是生产权限核心路径，必须完成验证并写周报", use: false },
+    { text: "写本周的周报，先说背景", use: false },
+    { text: "核对接口测试的结果", use: false },
+  ];
+
+  for (const [index, input] of cases.entries()) {
+    bag.start("case-" + index, input.text);
+    assert.equal(bag.runtime.policyFor(0) !== undefined, input.use, input.text);
+    bag.runtime.finishTurn();
+  }
+});
+
+test("an operational correction mentioning the same deliverable leaves its writing preference in force", () => {
+  const bag = harness({}, { mode: "learned" });
+  const laterTask = "请写一份周报";
+  const teach = "以后所有项目的周报先说结论，再展开依据";
+  bag.start("teach", teach);
+  bag.runtime.finishTurn();
+
+  bag.start("first-report", laterTask);
+  const sent = bag.runtime.policyFor(0, { turnId: "first-report", beat: 1 });
+  assert.match(sent?.text ?? "", /先给结论/u);
+  assert.ok(sent?.receipt);
+  bag.runtime.recordFielding?.({ turnId: "first-report", attemptId: "sent", beat: 1, receipts: [sent.receipt] });
+  bag.runtime.finishTurn();
+
+  const operational = [
+    "以后不要再把这条周报发到群里。",
+    "以后别再把那条周报的格式截图发出去。",
+  ];
+  for (const [index, instruction] of operational.entries()) {
+    bag.start(`delivery-correction-${index}`, instruction);
+    bag.runtime.finishTurn();
+    bag.start(`next-report-${index}`, laterTask);
+    assert.match(bag.runtime.policyFor(0)?.text ?? "", /先给结论/u, instruction);
+    bag.runtime.finishTurn();
+  }
+
+  bag.start("writing-correction", "撤销周报先说结论的偏好。");
+  bag.runtime.finishTurn();
+  bag.start("after-writing-correction", laterTask);
+  assert.equal(bag.runtime.policyFor(0), undefined);
+});
+
+test("negating a current report format suppresses the stored preference for just that turn", () => {
+  const bag = harness({}, { mode: "learned" });
+  bag.start("teach", "以后所有项目的周报先说结论，再展开依据");
+  bag.runtime.finishTurn();
+
+  bag.start("requested-format", "写一份周报，别先说结论。");
+  assert.equal(bag.runtime.policyFor(0), undefined);
+  bag.runtime.finishTurn();
+
+  bag.start("later-report", "请写一份周报");
+  assert.match(bag.runtime.policyFor(0)?.text ?? "", /先给结论/u);
+});
+
+test("a durable plain-language rejection resets the named report preference", () => {
+  const bag = harness({}, { mode: "learned" });
+  bag.start("teach", "以后所有项目的周报先说结论，再展开依据");
+  bag.runtime.finishTurn();
+
+  bag.start("reject-format", "以后周报别先说结论了。");
+  bag.runtime.finishTurn();
+
+  bag.start("later-report", "请写一份周报");
+  assert.equal(bag.runtime.policyFor(0), undefined);
+});

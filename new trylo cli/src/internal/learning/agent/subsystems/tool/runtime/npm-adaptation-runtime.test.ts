@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createBoardReader } from "../../../../../adapters/learning-store/file-event-store.js";
 import { prepareNpmToolAdaptation } from "./npm-adaptation-runtime.js";
-import { npmLearningFixture, npmLearningAdapter } from "../testing/npm-learning-fixture.js";
+import { npmLearningFixture, npmLearningAdapter } from "../../../../../testing/agent-learning/tool/npm-learning-fixture.js";
 import { productionFromBoard } from "./production-assets.js";
 import { npmLearningSource, mergeNpmLearningSource } from "../adapters/acquisition/npm-learning-source.js";
 import { prepareNpmLearningContract } from "./npm-adaptation-contract.js";

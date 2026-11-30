@@ -24,7 +24,6 @@ import path from "node:path";
 import { skillsPortFor } from "./skills-wiring.js";
 import type { AddressedUserInput } from "../../domain/input-queue.js";
 import { createFallbackStream } from "./fallback-stream.js";
-import { BootstrapContextError, bootstrapContextFailure, bootstrapForFallback } from "./bootstrap-context.js";
 import { productionToolsForTurn } from "./tool-production-wiring.js";
 import { createHermesSkillRuntime } from "./hermes-skill-runtime.js";
 import { hermesProfileRegistry } from "../../learning/agent/subsystems/skill/host/mcp-profile.js";
@@ -36,6 +35,8 @@ import { centralLearningTurnFactory } from "./central-learning-turn.js";
 import { openCentralRuntimeForTurn, type CentralRuntimeTurnScaffold } from "./central-runtime-turn.js";
 import { centralLearningProviderConnectionRef } from "./central-learning-model.js";
 import { identity } from "../../validation/json-shape.js";
+import { teamUserStandardFor, userLearningTurnMode } from "./user-learning-config.js";
+import { maybeFallbackTurn } from "./fallback-turn.js";
 
 /**
  * One turn of a prepared run.
@@ -76,7 +77,13 @@ async function runPreparedTurn(
   // C44/L27: roles freeze at the same boundary and for the same reason —
   // deleting a role file takes it out of the next run with nothing to clear.
   const roles = rolesFor(ctx.homeDir, ctx.env, executionRoot);
-  const team = await teamProfileForTurn(ctx, scaffold, skills.catalog, cancelSignal);
+  const useTeamUserStandard = scaffold.centralRuntimePolicy !== "pause" && ctx.userSourceAvailable !== false
+    && scaffold.learning !== undefined && switchEnablesUser(scaffold.learning);
+  const team = await teamProfileForTurn(ctx, scaffold, skills.catalog, cancelSignal, undefined,
+    useTeamUserStandard ? surface => teamUserStandardFor({
+      homeDir: ctx.homeDir, env: ctx.env, workspaceId: scaffold.workspaceId, now: ctx.now,
+      warn: message => ctx.stderr(`warning: ${message}\n`),
+    }, surface, text) : undefined);
   if (!team.ok) {
     return fail(cancelSignal?.aborted ? EXIT_CODES.CANCELLED : EXIT_CODES.CONFIG, team.message,
       "Open the team composer and start again with a valid frozen profile.");
@@ -261,7 +268,8 @@ async function runPreparedTurn(
     // The host gets the facts, never the paths: `homeDir` + `env` go over and
     // `user-learning-config.ts` resolves the root through the one home formula,
     // so the day `TRYLO_HOME` moves, everything moves with it.
-    ...(scaffold.learning === undefined || !switchEnablesUser(scaffold.learning)
+    ...(scaffold.centralRuntimePolicy === "pause" || ctx.userSourceAvailable === false || userLearningTurnMode(ctx.env) === "off"
+      || scaffold.learning === undefined || !switchEnablesUser(scaffold.learning)
       ? {}
       : {
           userLearning: {
@@ -357,73 +365,4 @@ export async function runOneTurn(ctx: CliContext, scaffold: RunScaffold, text: s
       outcome.result.attemptTurnId ?? outcome.result.turnId);
     return outcome;
   } finally { try { await workflow?.close(); } finally { runtime?.close(); } }
-}
-
-/**
- * One bounded model fallback (WP18.2: L05, legacy `query.ts:911`).
- *
- * Only when the primary attempt ended `TEMPORARY` — the exit the host assigns
- * to `rate_limit`/`server`/`network`/`timeout` provider errors — and only in
- * non-interactive mode, mirroring legacy ("only works with --print"): an
- * interactive run reports the transient failure to the person driving it
- * instead of silently switching the model under them. The retry carries the
- * failed attempt's transcript, runs under a fresh turn id, and says so in the
- * warnings; a fallback that fails too is the turn's failure, never a third
- * attempt.
- */
-async function maybeFallbackTurn(
-  ctx: CliContext,
-  scaffold: RunScaffold,
-  base: TurnHostInput,
-  outcome: TurnOutcome,
-  permissionMode: "interactive" | "non_interactive",
-): Promise<TurnOutcome | RunFailure> {
-  const fallback = scaffold.fallbackModel;
-  if (
-    fallback === undefined ||
-    permissionMode !== "non_interactive" ||
-    outcome.exitCode !== EXIT_CODES.TEMPORARY ||
-    outcome.providerErrorClass === "quota" ||
-    fallback === scaffold.model
-  ) {
-    return outcome;
-  }
-
-  const { bootstrap: _initialImport, providerWaitObservation: _initialWait, ...retryBase } = base;
-  let bootstrap: Awaited<ReturnType<typeof bootstrapForFallback>>;
-
-  try { bootstrap = await bootstrapForFallback(base); }
-  catch (error) {
-    if (!(error instanceof BootstrapContextError)) throw error;
-    await base.session?.release();
-    return { ...bootstrapContextFailure(error), ...(base.session === undefined ? {} : { continuation: "session_closed" as const }) };
-  }
-
-  const retried = await executeTurn({
-    ...retryBase,
-    ...bootstrap,
-    turnId: ctx.newId("turn"),
-    correlationId: ctx.newId("cor"),
-    model: fallback,
-    resumeTranscript: outcome.transcript,
-    ...(outcome.view === undefined ? {} : { resumeView: outcome.view }),
-  });
-  if (isTurnFailure(retried)) {
-    return retried;
-  }
-
-  // Both attempts' debts are handed back, oldest first: what the first turn was
-  // given belongs to a turn that is over, and the retry has an id of its own, so
-  // neither is anyone's to drop (WP08.3).
-  const unconsumed = [...(outcome.unconsumedInput ?? []), ...(retried.unconsumedInput ?? [])];
-
-  return {
-    ...retried,
-    warnings: [
-      ...outcome.warnings,
-      `model_fallback: primary model ${scaffold.model} failed transiently; retried once on ${fallback}`,
-      ...retried.warnings,
-    ],
-    ...(unconsumed.length === 0 ? {} : { unconsumedInput: unconsumed }),
-  };
 }

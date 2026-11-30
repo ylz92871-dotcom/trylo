@@ -6,6 +6,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { createBoardReader, withBoardWriter } from "../../adapters/learning-store/file-event-store.js";
 import type { CentralLearningConfiguration, CentralLearningIntentDraft, CentralLearningOperation } from "../../learning/central/runtime/contracts.js";
+import { contentHashOf } from "../../learning/control/hash.js";
 import { centralLearningSpent } from "../../learning/control/coordination-contract.js";
 import type { ProviderPort, ProviderRequest } from "../../ports/provider.js";
 import { successfulDomainResponse } from "../../integration/central-learning/testing/domain-funding.test.js";
@@ -64,8 +65,8 @@ async function fixture(t: TestContext, output: Parameters<typeof isolatedProvide
     writeFile: unexpected, readLine: unexpected, readSecret: unexpected, readStdin: unexpected, stdout: unexpected,
     stderr: value => { warnings.push(value); }, now: () => Date.parse(now), newId: prefix => `${prefix}:${++id}` };
   const transport = isolatedProvider(output), boardRoot = methodBoardRoot(ctx.homeDir, ctx.env), workspaceId = workspaceIdentity(scope);
-  const context = { ref: "test-only:original-workflow-purpose",
-    text: "Explain why owner evidence is discarded, preserve complete source checks, and retain the conditional understanding for later work." };
+  const originalText = "Explain why owner evidence is discarded, preserve complete source checks, and retain the conditional understanding for later work.";
+  const context = { ref: `content-issue-context:${contentHashOf(originalText)}`, text: originalText };
   const input: CentralRuntimeDomainsInput = { ctx, boardRoot, scope, workspaceId, provider: transport.provider,
     model: "scripted-scope-transport", modelRef: "test-only:scripted-scope-transport", allowance,
     authorizationRef: "test-only:independent-domain-envelope", enabled: () => enabled,

@@ -306,3 +306,13 @@ test("a deep module's rules are found when a target inside it is read", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test("an outside directory has no project ancestor chain", () => {
+  const root = tempRoot();
+  try {
+    assert.deepEqual(ancestorChain(root, join(root, "..", "another-project")), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

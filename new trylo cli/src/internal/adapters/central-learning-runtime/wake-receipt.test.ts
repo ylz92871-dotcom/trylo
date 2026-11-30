@@ -155,7 +155,7 @@ test("only the latest accepted external nonce under the same live lease confirms
     assert.deepEqual(owner.wakeReceipt(latest), { ok: false, reason: "runtime_owner_lost" });
     owns = true;
     await owner.close("stop");
-    assert.deepEqual(owner.wake({ reason: "late", sourceRefs: [] }, undefined, rejected), { ok: false, reason: "runtime_stopping" });
+    assert.deepEqual(owner.wake({ reason: "late", sourceRefs: [] }, undefined, rejected), { ok: false, reason: "runtime_disabled" });
     assert.equal(saved.enabled, false);
     const replacement = createCentralScopeOwner({ scope, ownerId: "replacement-owner", intent: saved, store,
       driver: { async drive() { return { state: "waiting" }; } } });

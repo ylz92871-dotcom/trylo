@@ -155,7 +155,15 @@ function hasBlockingIntent(lockPath: string, context: Context): boolean {
 
   for (const name of intents) {
     const file = path.join(path.dirname(lockPath), name);
-    const read = readStamp(file);
+    let read: ReturnType<typeof readStamp>;
+    try {
+      read = readStamp(file);
+    } catch (error) {
+      // Windows can deny an open while another actor removes its unique intent.
+      // Unreadable intent evidence still fences this acquisition; never treat it as absent.
+      if (isLockIoCode(error, "EPERM")) return true;
+      throw error;
+    }
     if (read.kind === "missing") continue;
 
     if (read.kind === "invalid" || read.stamp.role !== "intent" || name !== `${prefix}${read.stamp.token}`) return true;

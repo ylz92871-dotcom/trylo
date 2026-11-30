@@ -69,9 +69,9 @@ const bound = (values: SavedBound[]): PredictiveValueInput => {
 
 /** Test-only saved declaration adapter. Run from new trylo cli; no old source/solver executes. */
 async function savedCurvedCase() {
-  const source = await readFile(resolve("../_workspace/tasks/legacy-work/learning-timing-20261104/research/predictive_kernel_bridge_results.json"), "utf8");
+  const source = await readFile(resolve("testdata/learning-timing/predictive-curved-case.json"), "utf8");
 
-  assert.equal(sha256Hex(source), "7c42a6e4880b636d5f0221b9a9de63a6c0feeb34742729af230fce593e650dc1");
+  assert.equal(sha256Hex(source), "3a65ad1d2f7df52e3ab8b42bad81f8e0af51b0ed460ee98d22f21e85d5666abb");
   const saved = JSON.parse(source) as SavedBridge, kernel = saved.central_predictive_kernel;
 
   assert.deepEqual(kernel.prior, ["1"]);

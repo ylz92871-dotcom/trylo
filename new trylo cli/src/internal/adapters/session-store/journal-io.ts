@@ -117,6 +117,17 @@ export function readJournalRaw(io: JournalIo): string {
   return existsSync(io.file) ? readFileSync(io.file, "utf8") : "";
 }
 
+/** Seed cursor directly after a full lock-held journal decode to avoid re-scanning on first append. */
+export function seedJournalPosition(io: JournalIo, sequence: number, tornTail: boolean): void {
+  const current = journalExists(io) ? statSync(io.file) : undefined;
+  io.position = {
+    sequence,
+    size: current?.size ?? 0,
+    modifiedMs: current?.mtimeMs ?? 0,
+    tornTail,
+  };
+}
+
 /** Re-scan after external file changes or repairs, otherwise advance the owned cursor. */
 export function journalPosition(io: JournalIo): { readonly sequence: number; readonly tornTail: boolean } {
   const current = journalExists(io) ? statSync(io.file) : undefined;

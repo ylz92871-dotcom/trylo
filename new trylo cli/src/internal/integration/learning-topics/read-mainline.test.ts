@@ -9,12 +9,14 @@ import { createNodeFileSystemReader } from "../../adapters/tools/read-only/node-
 import { executeReadFile } from "../../adapters/tools/read-only/read-file.js";
 import type { ReadRoutingOpportunity, ReadRoutingPort, ReadRoutingTrial } from "../../ports/read-routing.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
+import type { BoardState } from "../../learning/control/state.js";
 import { rewardRecordsOf } from "../../learning/control/reward-records.js";
-import { readStrategyObservations, latestReadStrategyAsset, readStrategyBoard, readStrategyPolicyOf,
+import { readStrategyObservations, latestReadStrategyAsset, readStrategyPolicyOf,
   createReadStrategyRuntime, createDefaultReadTopicConfiguration, readStrategyExecution, readPairUtility,
   READ_STRATEGY_COST_METRIC } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
 import { buildEmpiricalTopicModel, type TopicPairedMeasurement } from "../../learning/domains/shared/topics/empirical-model.js";
 import { createRewardBoardPort } from "../reward/board-port.js";
+import { createFileReadStrategyStorage } from "../tool-learning/read-strategy-storage.js";
 import { createTopicLearningSystem } from "./system.js";
 import { createPersistentTopicIntake } from "./intake.js";
 import { topicMeasurements } from "./measurement-source.js";
@@ -28,6 +30,7 @@ const ioWork = (bytes: number, milliseconds: number) => bytes + 1024 * milliseco
 
 async function harness(t: { after: (fn: () => Promise<void>) => void }, initiallyEnabled = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), "trylo-read-mainline-")), boardRoot = path.join(root, "board");
+  const storage = createFileReadStrategyStorage(boardRoot);
 
   t.after(() => rm(root, { recursive: true, force: true }));
   let enabled = initiallyEnabled, epoch = 1800000000000, reads = 0, trials = 0, generation = 0;
@@ -53,9 +56,9 @@ async function harness(t: { after: (fn: () => Promise<void>) => void }, initiall
     } };
 
   function compose() {
-    const strategy = createReadStrategyRuntime({ boardRoot, scope: SCOPE, sessionId: `mainline-session-${generation}`,
+    const strategy = createReadStrategyRuntime({ storage, scope: SCOPE, sessionId: `mainline-session-${generation}`,
       turnId: `mainline-turn-${generation++}`, enabled: true, collect, nowMs });
-    const topics = createDefaultReadTopicConfiguration({ boardRoot, scope: SCOPE, collect, nowMs });
+    const topics = createDefaultReadTopicConfiguration({ readBoard: storage.readBoard, scope: SCOPE, collect, nowMs });
 
     topics.bindRuntime(strategy);
     const system = createTopicLearningSystem({ boardRoot, scope: SCOPE, enabled: collect, configuration: topics.configuration });
@@ -89,7 +92,7 @@ async function harness(t: { after: (fn: () => Promise<void>) => void }, initiall
     }
 
     async function admitQuestion() {
-      const state = await readStrategyBoard(boardRoot), experiments = system.descriptors();
+      const state = await storage.readBoard(), experiments = system.descriptors();
 
       assert.equal(experiments.length, 1);
       assert.equal(experiments[0]!.ref, "tool.read.whole-stream.v2");
@@ -111,20 +114,20 @@ async function harness(t: { after: (fn: () => Promise<void>) => void }, initiall
     return { strategy, topics, system, intake, offered, read, ordinary, admitQuestion };
   }
 
-  const state = () => readStrategyBoard(boardRoot);
+  const state = () => storage.readBoard();
 
   return { root, boardRoot, compose, state, setEnabled: (value: boolean) => { enabled = value; },
     reads: () => reads, trials: () => trials, actualTrials: () => actualTrials.slice() };
 }
 
-function claims(state: Awaited<ReturnType<typeof readStrategyBoard>>) {
+function claims(state: BoardState) {
   return (state.rewardV2Facts ?? []).flatMap(fact => {
     const claim = readPoolClaim(JSON.parse(fact.payloadJson));
     return claim === undefined ? [] : [claim];
   });
 }
 
-function measurements(state: Awaited<ReturnType<typeof readStrategyBoard>>) {
+function measurements(state: BoardState) {
   return topicMeasurements(state.rewardV2Facts ?? [], SCOPE);
 }
 

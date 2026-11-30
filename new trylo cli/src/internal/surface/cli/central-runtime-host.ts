@@ -1,3 +1,4 @@
+import { compactArtifactHistory } from "../../integration/user-learning/ledger-maintenance.js";
 import type { CentralRuntimeDriver } from "../../adapters/central-learning-runtime/index.js";
 import type { CentralLearningConfiguration, CentralRuntimeExecutionPort } from "../../learning/central/runtime/contracts.js";
 import { contentHashOf } from "../../learning/control/hash.js";
@@ -11,7 +12,7 @@ import { createCentralRuntimeOrganization } from "../../integration/central-lear
 import { createCentralRuntimeSource } from "../../integration/central-learning/runtime-source.js";
 import { createCentralAccountingFundingAtRoot } from "../../integration/learning-content/central-accounting-funding.js";
 import { createUserPeerRuntimeAdapter } from "../../integration/user-learning/index.js";
-import { createUserLearningPeerFor } from "./user-learning-config.js";
+import { createUserLearningPeerFor, userLearningRoot } from "./user-learning-config.js";
 import { createCentralRuntimeDomains } from "./central-runtime-domains.js";
 import { createCentralRuntimeMaterials } from "./central-runtime-materials.js";
 import { centralRuntimeSources } from "./central-runtime-sources.js";
@@ -130,8 +131,15 @@ export async function createCentralRuntimeHost(ctx: CliContext, supplied: unknow
     authorizationRef, allowance, rootRef: ready.rootRef,
     ...(configuration.thoughtMaxTokens === undefined ? {} : { thoughtMaxTokens: configuration.thoughtMaxTokens }) };
   let publishedProviderWait = false;
+  let nextUserMaintenanceAt = 0;
   const driver: CentralRuntimeDriver = {
     drive: async input => {
+      const now = ctx.now();
+      if (user !== undefined && enabled() && !input.signal.aborted && now >= nextUserMaintenanceAt) {
+        const result = compactArtifactHistory(userLearningRoot(ctx.homeDir, ctx.env), now);
+        nextUserMaintenanceAt = now + (result.ok ? 86_400_000 : 60_000);
+        if (!result.ok) ctx.stderr(`warning: user_learning_maintenance:${result.reason}\n`);
+      }
       readAccess.observeSourceWorkspaceRoots(input.wake.sourceWorkspaceRoots ?? []);
       const result = await core.drive({ scope: input.scope.workspaceRoot, configuration: semantic, wake: input.wake,
         signal: input.signal, publish: progress => input.publish({ message: progress.reason, state: progress.state,

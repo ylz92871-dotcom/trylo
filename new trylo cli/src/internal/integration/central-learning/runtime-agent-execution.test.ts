@@ -299,7 +299,7 @@ test("a source-confirmed free dependency return completes on its original held r
   await fx.act({ kind: "reserve_budget_usage", budgetId: root.budgetId, scope: root.scope, expectedSequence: state.sequence,
     owner: accountingOwner, reservationId: "runtime-accounting:overrun", maxTokens: 1 });
   await fx.act({ kind: "settle_budget_usage", budgetId: root.budgetId, scope: root.scope, owner: accountingOwner,
-    reservationId: "runtime-accounting:overrun", usage: { kind: "reported", totalTokens: 2 } });
+    reservationId: "runtime-accounting:overrun", usage: { kind: "reported", totalTokens: root.limits.tokens + 1 } });
   assert.equal(centralBudgetProjection(await fx.load(), root.budgetId)!.status, "held");
   const managed = { ...configuration, rootRef: { budgetId: root.budgetId, scope: root.scope,
     openedSequence: root.openedSequence, authorizationRef: root.authorizationRef } };

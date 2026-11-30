@@ -4,6 +4,7 @@ import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createReadStrategyRuntime } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
+import { createFileReadStrategyStorage } from "../../integration/tool-learning/read-strategy-storage.js";
 import { createBoardReader } from "../../adapters/learning-store/file-event-store.js";
 import type { ReadRoutingRecord } from "../../ports/read-routing.js";
 import type { TurnHostInput } from "./host.js";
@@ -30,7 +31,7 @@ test("two concurrent completed read executions retain both factual feedback reco
   const root = await mkdtemp(path.join(tmpdir(), "tool-read-concurrent-")), boardRoot = path.join(root, "board");
 
   t.after(() => rm(root, { recursive: true, force: true }));
-  const runtime = createReadStrategyRuntime({ boardRoot, scope: "review", sessionId: "session", turnId: "turn", enabled: true, nowMs: () => 100 });
+  const runtime = createReadStrategyRuntime({ storage: createFileReadStrategyStorage(boardRoot), scope: "review", sessionId: "session", turnId: "turn", enabled: true, nowMs: () => 100 });
   const signal = new AbortController().signal;
   const written = await Promise.allSettled([runtime.record(execution("first"), signal), runtime.record(execution("second"), signal)]);
   const loaded = await createBoardReader(boardRoot).load();
@@ -89,7 +90,7 @@ for (const stop of ["disabled", "cancelled"] as const) {
     t.after(() => rm(root, { recursive: true, force: true }));
     let enabled = true;
     const controller = new AbortController();
-    const runtime = createReadStrategyRuntime({ boardRoot: path.join(root, "absent-board"), scope: "review", sessionId: "s", turnId: "t",
+    const runtime = createReadStrategyRuntime({ storage: createFileReadStrategyStorage(path.join(root, "absent-board")), scope: "review", sessionId: "s", turnId: "t",
       enabled: () => enabled });
     const pending = runtime.choose({ executionId: "pending-choice", conditions: execution("pending-choice").conditions, signal: controller.signal });
 

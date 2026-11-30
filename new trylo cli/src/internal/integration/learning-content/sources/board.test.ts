@@ -39,7 +39,12 @@ test("next task with no issue retrieves prior public knowledge from the real Boa
     assert.ok(read.ok);
     assert.equal(read.value.coverage.selectedCandidates[0], fact.id);
     assert.ok(read.value.batch.answers.some(row => row.answer === "Confirm the owner directory before the scoped source search."));
-    assert.ok(read.value.batch.records.some(row => row.ref === "original-request" && row.runId === "old-session"));
+    const manifest = read.value.batch.records.find(row => row.ref.startsWith("content-recall-manifest:"));
+    assert.ok(manifest);
+    assert.ok(JSON.parse(manifest.text).listedOriginalRecords.some((row: { ref: string; runId: string }) => row.ref === "original-request" && row.runId === "old-session"));
+    const original = await source.readMaterial("original-request", new AbortController().signal, 0, 4096);
+    assert.ok(original.ok);
+    assert.equal(original.value.text, packet.value.records[0]!.text);
     const retrieved = await source.retrieve({ scope: "repo:a", domain: "tool", boardSequence: persisted.state.sequence,
       issueIds: [], topicIds: [], artifactRefs: [], sourceRefs: [] }, new AbortController().signal);
     assert.ok(retrieved.ok);

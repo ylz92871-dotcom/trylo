@@ -68,7 +68,7 @@ test("the same real PA first request uses independent guidance and schema while 
           assert.ok(instructions.includes(INDEPENDENT_CENTRAL_LEARNING_INSTRUCTION));
           assert.ok(!instructions.includes(CENTRAL_LEARNING_INSTRUCTION));
           assert.doesNotMatch(instructions, /complete the returned apply_known|host combines current content|PA content analysis remains/i);
-          assert.deepEqual(operations, ["inspect", "read_response", "resume"]);
+          assert.deepEqual(operations, ["inspect", "read_response", "resume", "read_advisory", "report_advisory_use"]);
           assert.equal(Object.hasOwn(properties, "stageRef"), false);
           assert.match(central.description, /separate bounded public checkpoint/);
         } else {

@@ -60,6 +60,8 @@ const WRITER_FORBIDDEN_ROOTS = [
 
 /** 唯一允许看到写侧的目录：测试支撑需要一个真实持久 registry（组合根尚未存在）。 */
 const WRITER_ALLOWED_PREFIXES = [join(srcInternal, "integration", "testing")];
+// This CLI composition root creates the existing registry; the trial receives only its typed port.
+const WRITER_ALLOWED_FILES = new Set([join(srcInternal, "surface", "cli", "skill-daily-host.ts")]);
 
 const CONTRACT_ROOT = join(srcInternal, "learning", "verification-authority");
 const STORE_ROOT = join(srcInternal, "adapters", "verification-authority-store");
@@ -92,7 +94,7 @@ test("writer surface is unreachable from integration, board reducer and tooling"
 
   for (const root of WRITER_FORBIDDEN_ROOTS) {
     for (const file of await productionTs(root)) {
-      if (WRITER_ALLOWED_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+      if (WRITER_ALLOWED_FILES.has(file) || WRITER_ALLOWED_PREFIXES.some((prefix) => file.startsWith(prefix))) {
         continue;
       }
 
@@ -163,7 +165,7 @@ test("only the composition root and test support may construct a file registry",
       continue;
     }
 
-    if (WRITER_ALLOWED_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    if (WRITER_ALLOWED_FILES.has(file) || WRITER_ALLOWED_PREFIXES.some((prefix) => file.startsWith(prefix))) {
       continue;
     }
 
@@ -172,7 +174,7 @@ test("only the composition root and test support may construct a file registry",
     // 未解析（外审 R3 §3 P3-4：旧扫描器只截获 `"../../adapters/" + "..."` 的前半段）。
     const source = await readFile(file, "utf8");
 
-    for (const specifier of importSpecifiers(source, file)) {
+    for (const specifier of importSpecifiers(source, file, true)) {
       if (!specifier.literal) {
         violations.push(`${rel(file)} has an unresolvable import specifier: ${specifier.text}`);
         continue;
@@ -228,6 +230,9 @@ test("the scan is not fooled by literal-concatenation aliases", () => {
   assert.equal(named[0]?.literal, true);
   assert.equal(named[0]?.text, "./x.js");
 
+  assert.deepEqual(importSpecifiers('import type { FileVerificationRegistry } from "./registry.js";', "port.ts", true), []);
+  assert.equal(importSpecifiers('import { createFileVerificationRegistry } from "./registry.js";', "factory.ts", true).length, 1);
+
   // 注释与字符串里的 `from` / `import(` 不得被当成说明符（正则版做不到这一点）。
   const prose = importSpecifiers(
     '// 这条注释从 from "not/a/specifier.js" 里抄来的，还提到 import("x")\nconst label = "from \\"y\\"";\n',
@@ -262,10 +267,14 @@ function membersOf(source: string, typeName: string): string[] {
  * 完全不可见。改用 TypeScript 的解析器后，说明符就是语法树上的实参表达式：
  * **不是一个普通字符串字面量**（拼接 / 模板字面量 / 变量 / 空实参）就报未解析。
  */
-function importSpecifiers(source: string, fileName: string): ImportSpecifier[] {
+function importSpecifiers(source: string, fileName: string, runtimeOnly = false): ImportSpecifier[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const found: ImportSpecifier[] = [];
   const visit = (node: ts.Node): void => {
+    if (runtimeOnly && (ts.isImportDeclaration(node) && (node.importClause?.isTypeOnly
+      || node.importClause?.name === undefined && node.importClause?.namedBindings !== undefined
+        && ts.isNamedImports(node.importClause.namedBindings) && node.importClause.namedBindings.elements.every(item => item.isTypeOnly))
+      || ts.isExportDeclaration(node) && node.isTypeOnly)) return;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier;
       if (specifier !== undefined && ts.isStringLiteral(specifier)) {

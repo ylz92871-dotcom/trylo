@@ -5,7 +5,7 @@ import type { OrganizationFeedback, OrganizationKnowledge } from "../../learning
 import { buildOrganizationRecord } from "../../learning/central/organization/records.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
 import { createCentralChangeView, type CentralChangeInput } from "./change-input.js";
-import { C18_CENTRAL_CHANGE_INPUT_VERSION, LEGACY_CENTRAL_CHANGE_INPUT_VERSION,
+import { C18_CENTRAL_CHANGE_INPUT_VERSION, C34_CENTRAL_CHANGE_INPUT_VERSION, LEGACY_CENTRAL_CHANGE_INPUT_VERSION,
   PREVIOUS_CENTRAL_CHANGE_INPUT_VERSION } from "./change-input-contract.js";
 import { compileCentralLearningChange } from "./change-compile.js";
 import { CentralInputDictionaryError, createCentralInputDictionary, resolveCentralInputHandle, type CentralInputKind } from "./deliberation-input-dictionary.js";
@@ -89,10 +89,10 @@ function rejected(action: () => unknown, expected: Pick<CentralChangeReferenceRe
 }
 
 test("v4 selects short typed references through one bound code and rejects the first invalid slot without leaking caller values while legacy encodings remain frozen", () => {
-  const input = request(), before = structuredClone(input), delivered = createCentralChangeView(input);
+  const input = request(), before = structuredClone(input), delivered = createCentralChangeView(input, C34_CENTRAL_CHANGE_INPUT_VERSION);
 
   assert.equal(delivered.dictionary.entries.find(row => row.kind === "source")?.handle, "b1",
-    "the actual default v4 renderer uses short per-kind decimal handles");
+    "the explicitly selected historical v4 renderer uses short per-kind decimal handles");
   assert.equal(delivered.version, "central-learning-change-input-v4");
   const prefixes: Readonly<Record<CentralInputKind, string>> = { source: "b", read: "r", intent: "i", operation: "o", opportunity: "p",
     organization_recall: "c", organization_feedback: "f", organization_knowledge: "k", organization_revision: "v", reference: "e", span: "s" };

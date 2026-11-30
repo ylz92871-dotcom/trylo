@@ -9,7 +9,7 @@ import type { ToolEvolutionRequest } from "../../domain/evolution/contracts.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { runNpmSnapshot } from "./npm-snapshot.js";
-import { localNodeContract } from "../../testing/local-node-contract.js";
+import { localNodeContract } from "../../../../../../testing/agent-learning/tool/local-node-contract.js";
 
 function fixture(source: string, oldSha256: string) {
   const data = npmTreeTestData();

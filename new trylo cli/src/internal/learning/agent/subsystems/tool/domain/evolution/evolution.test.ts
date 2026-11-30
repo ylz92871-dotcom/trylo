@@ -252,7 +252,9 @@ test("prompt withholds variation and counterexample inputs, oracle values and sa
 test("prompt carries prior code and bounded failure feedback as data", () => {
   const prior = { versionId: "old-v1", source: "module.exports = () => 42;" };
   const prompt = evolutionPrompt({ ...REQUEST, operation: "improve", prior }, "unexpected result");
-  assert.equal(prompt.includes(JSON.stringify(prior)), true);
+  const data = JSON.parse(prompt.split("\n")[4]!) as { prior: typeof prior & { sourceHash: string } };
+  assert.deepEqual({ versionId: data.prior.versionId, source: data.prior.source }, prior);
+  assert.match(data.prior.sourceHash, /^[a-f0-9]{64}$/);
   assert.equal(prompt.includes("unexpected result"), true);
   const marker = "outside-the-budget";
   assert.equal(evolutionPrompt(REQUEST, "x".repeat(TOOL_EVOLUTION_MAX_PREVIOUS_FAILURE_CHARS) + marker).includes(marker), false);

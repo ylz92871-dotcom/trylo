@@ -7,6 +7,7 @@ import { createBoardReader, withBoardWriter } from "../../../../../../adapters/l
 import { canonicalJson, contentHashOf, sha256Hex } from "../../../../../control/hash.js";
 import { object } from "../../../../../reward/validate.js";
 import { createReadStrategyRuntime, READ_STRATEGY_DECISION_POINT } from "../index.js";
+import { createFileReadStrategyStorage } from "../../../../../../integration/tool-learning/read-strategy-storage.js";
 
 test("same-request replay refuses a stored strategy with a mismatched asset hash without publishing again", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "tool-read-replay-corrupt-")), boardRoot = path.join(root, "board");
@@ -30,7 +31,7 @@ test("same-request replay refuses a stored strategy with a mismatched asset hash
     assert.ok(loaded.ok);
     assert.equal((await store.snapshot(loaded.generation)).ok, true);
   });
-  const runtime = createReadStrategyRuntime({ boardRoot, scope, sessionId: "session", turnId: "turn", enabled: true });
+  const runtime = createReadStrategyRuntime({ storage: createFileReadStrategyStorage(boardRoot), scope, sessionId: "session", turnId: "turn", enabled: true });
   const request = { domain: "tool", scope, requestId, issuedAt, budget: { maxObservations: 100 } };
   const validReplay = await runtime.learn(request);
 

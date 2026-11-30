@@ -24,11 +24,11 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
     if (!read.ok || read.unreadable > 0) return { ok: false as const, reason: read.ok ? "user_ledger_unreadable" : read.reason };
 
     const allEvidence = read.records.filter(item => item.record === "evidence")
-      .map(item => item.evidence).filter(item => item.source.workspaceId === deps.workspaceId);
+      .map(item => item.evidence).filter(item => item.source.workspaceId === deps.workspaceId && item.source.artifactEdit === undefined);
     // This is a local semantic update, not an instruction to rewrite all stored knowledge.
     // Old policy provenance remains in its immutable version and is carried forward below.
     const versions = read.records.filter(item => item.record === "learning_version").map(item => item.version)
-      .filter(item => item.scopeFingerprint === scopeFingerprint);
+      .filter(item => item.scopeFingerprint === scopeFingerprint && item.editContext === undefined);
     const progress = read.records.filter(item => item.record === "learning_progress").map(item => item.progress)
       .filter(item => item.questionRef === questionRef).at(-1);
     const hasScopeHistory = versions.length > 0 || progress !== undefined || read.records.some(item =>
@@ -38,7 +38,7 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
     const pending = allEvidence.filter(item => !consumed.has(item.id));
     const evidence = pending.length === 0 ? allEvidence.slice(-32) : pending.slice(0, 32);
 
-    return { ok: true as const, records: read.records, evidence, pendingCount: pending.length, previous: versions.at(-1), progress, hasScopeHistory,
+    return { ok: true as const, records: read.records, generation: read.generation, evidence, pendingCount: pending.length, previous: versions.at(-1), progress, hasScopeHistory,
       sourcePrefixRef: userSourcePrefix(read.records, deps.workspaceId) };
   }
 
@@ -134,7 +134,7 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
       const beforeCommit = source();
       if (!beforeCommit.ok) return output("unavailable", beforeCommit.reason, current.sourcePrefixRef);
 
-      if (beforeCommit.sourcePrefixRef !== current.sourcePrefixRef) {
+      if (beforeCommit.generation !== current.generation || beforeCommit.sourcePrefixRef !== current.sourcePrefixRef) {
         return output("progress", "user_source_changed_before_commit", beforeCommit.sourcePrefixRef, beforeCommit.progress);
       }
 
@@ -158,7 +158,7 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
       const records: UserLearningRecord[] = [
         ...(current.previous?.versionId === version.versionId ? [] : [{ record: "learning_version" as const, version }]),
         { record: "learning_progress", progress }];
-      const written = deps.ledger.append(records);
+      const written = deps.ledger.append(records, current.generation);
       if (!written.ok) return output("unavailable", written.reason, current.sourcePrefixRef);
 
       const loaded = source();
@@ -193,10 +193,10 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
     if (progress === undefined) return undefined;
 
     const beforeCommit = source();
-    if (!beforeCommit.ok || beforeCommit.sourcePrefixRef !== current.sourcePrefixRef
+    if (!beforeCommit.ok || beforeCommit.generation !== current.generation || beforeCommit.sourcePrefixRef !== current.sourcePrefixRef
       || beforeCommit.progress?.step !== current.progress?.step) return undefined;
 
-    const written = deps.ledger.append([{ record: "learning_progress", progress }]);
+    const written = deps.ledger.append([{ record: "learning_progress", progress }], current.generation);
     if (!written.ok) return output("unavailable", written.reason, current.sourcePrefixRef);
 
     const loaded = source();

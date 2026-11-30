@@ -47,18 +47,22 @@ test("production spawn carries project rules without inheriting unrelated conver
   assert.ok(requests[0]?.messages.some(message => message.role === "system" && message.content === "PROJECT_RULE_66: metric units only"));
 });
 
-test("fork prefix participates in the child context ceiling before any provider request", async () => {
+test("a byte forecast cannot reject or truncate the inherited child user constraint", async () => {
   let requests = 0;
-  const provider: ProviderPort = { async *stream() {
+  const captured: ProviderRequest[] = [];
+  const provider: ProviderPort = { async *stream(request) {
     requests += 1;
-    yield* reply("should not send");
+    captured.push(request);
+    yield* reply("done");
   } };
   const worker = createInteractiveChildWorker({ provider, permission, message: "short instruction", budget: { contextTokenLimit: 128 },
     forkMessages: [{ role: "user", content: "PINNED_USER_CONSTRAINT_" + "x".repeat(80000) }] });
 
-  await assert.rejects(worker({ subagentId: "large-prefix", name: "fork", lineage: { parentAgentId: "parent", rootAttemptId: "root" },
-    signal: new AbortController().signal, tools, recordUsage() {}, reportProgress() {} }), /context_limit/);
-  assert.equal(requests, 0, "the adapter must not receive a prompt over the hard ceiling");
+  await worker({ subagentId: "large-prefix", name: "fork", lineage: { parentAgentId: "parent", rootAttemptId: "root" },
+    signal: new AbortController().signal, tools, recordUsage() {}, reportProgress() {} });
+  assert.equal(requests, 1);
+  assert.ok(captured[0]?.messages.some(message => message.role === "user" && message.content === "PINNED_USER_CONSTRAINT_" + "x".repeat(80000)),
+    "delegation preserves the complete original user constraint");
 });
 
 function nativeProvider(wire: JsonObject[]): ProviderPort {

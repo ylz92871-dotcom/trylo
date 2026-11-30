@@ -19,6 +19,7 @@ import {
   readJournalRaw,
   releaseLock,
   rewriteJournal,
+  seedJournalPosition,
   stillHoldingLock,
   type JournalIo,
   type NdjsonStoreConfig,
@@ -183,6 +184,10 @@ async function readSessionRecords(io: JournalIo): Promise<SessionRecordViewOutco
   const decoded = decodeJournal(readJournalRaw(io));
   if (!decoded.ok) {
     return decoded;
+  }
+
+  if (io.held) {
+    seedJournalPosition(io, decoded.records.length, decoded.tornTail);
   }
 
   return { ok: true, view: { records: decoded.records, tornTail: decoded.tornTail } };

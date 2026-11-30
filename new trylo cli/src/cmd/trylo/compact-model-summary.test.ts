@@ -29,7 +29,7 @@ const cli = fileURLToPath(new URL("./main.js", import.meta.url));
 
 /** Input remains verbatim after compaction; provider usage drives the gap. */
 const LONG_TEXT = "x".repeat(2000);
-const CEILING = 4096;
+const CEILING = 12000;
 
 /** 模型摘要的固定回声；通过 validateSummary（无路径、无凭据形状、短）。 */
 const MODEL_SUMMARY = "The session was compacting a long request about package metadata.";
@@ -55,7 +55,7 @@ function sse(res: ServerResponse, frames: readonly unknown[]): void {
 
 const USAGE = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
 
-function toolCallFrames(): ReadonlyArray<unknown> {
+function toolCallFrames(path: string, id: string, pressured = false): ReadonlyArray<unknown> {
   return [
     {
       choices: [
@@ -64,8 +64,8 @@ function toolCallFrames(): ReadonlyArray<unknown> {
             tool_calls: [
               {
                 index: 0,
-                id: "call-1",
-                function: { name: "read_file", arguments: '{"path":"package.json"}' },
+                id,
+                function: { name: "read_file", arguments: JSON.stringify({ path }) },
               },
             ],
           },
@@ -73,7 +73,7 @@ function toolCallFrames(): ReadonlyArray<unknown> {
         },
       ],
     },
-    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { ...USAGE, prompt_tokens: CEILING + 1000, total_tokens: CEILING + 1005 } },
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: pressured ? { ...USAGE, prompt_tokens: CEILING + 1000, total_tokens: CEILING + 1005 } : USAGE },
   ];
 }
 
@@ -131,7 +131,12 @@ function startEndpoint(): Promise<Endpoint> {
       mainHits += 1;
 
       if (mainHits === 1) {
-        sse(res, toolCallFrames());
+        sse(res, toolCallFrames("history.txt", "history"));
+        return;
+      }
+
+      if (mainHits === 2) {
+        sse(res, toolCallFrames("package.json", "latest", true));
         return;
       }
 
@@ -170,6 +175,8 @@ function fixture(prefix: string): Fixture {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(home, { recursive: true });
   mkdirSync(join(workspace, ".trylo"), { recursive: true });
+  // Only older settled evidence is reducible; the latest exchange and user stay exact.
+  writeFileSync(join(workspace, "history.txt"), "historical package context ".repeat(150));
   writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "compact-fixture" }), "utf8");
   writeFileSync(
     join(workspace, ".trylo", "config.json"),

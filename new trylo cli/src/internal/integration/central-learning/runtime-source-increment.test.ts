@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { emptyBoardState, type BoardState } from "../../learning/control/state.js";
 import type { BoardCommand } from "../../learning/control/commands.js";
 import { createBoardReader, withBoardWriter } from "../../adapters/learning-store/file-event-store.js";
-import type { CentralLearningIntentDraft, CentralRuntimeSourcePort } from "../../learning/central/runtime/contracts.js";
+import type { CentralLearningIntentDraft, CentralRuntimeSourcePort, CentralRuntimeSnapshot } from "../../learning/central/runtime/contracts.js";
 import { createCentralRuntimeSource } from "./runtime-source.js";
 import { methodResearchRecord } from "../../learning/agent/subsystems/method/adapters/central-research-records.js";
 import { buildCentralRuntimeRecord, emptyCentralRuntimeState, initialCentralRuntimeRef } from "../../learning/central/runtime/records.js";
@@ -22,14 +22,16 @@ import { projectOrganizationDomainFeedback } from "./organization-feedback-sourc
 import { experienceOwnerFingerprint } from "../../learning/agent/subsystems/collaboration/experience/policy.js";
 import { createCentralRuntimeStore } from "./runtime-store.js";
 import { readCentralOpenPurposeBindings } from "./runtime-purpose-memory.js";
+import { centralRuntimeEnvironmentCondition } from "./runtime-environment-condition.js";
 import { nativeChangeReadRef } from "./runtime-source-changes.js";
 
 const scope = "workspace:source-increment", signal = new AbortController().signal;
+const environmentRef = centralRuntimeEnvironmentCondition([], []).ref;
 
 type Query = NonNullable<Parameters<CentralRuntimeSourcePort["snapshot"]>[2]>;
 
 const subject = { plane: "central", questionRef: "question:original" } as const;
-const query: Query = { subjects: [subject], sourceRefs: [], purposes: [
+const query: Query = { subjects: [subject], sourceRefs: [environmentRef], purposes: [
   { subject, sourceRefs: ["source:original-session", "derivation:public-result"] },
 ] };
 
@@ -78,7 +80,7 @@ test("source increment forwards purpose associations and advances only consumed 
 
   assert.deepEqual(seen, query);
   assert.equal(first.hasMore, true);
-  assert.deepEqual(first.sourceRefs, [notices[0]]);
+  assert.deepEqual(first.sourceRefs, [environmentRef, notices[0]]);
   assert.deepEqual(first.reconsider?.[0]?.subject, subject);
   sequence = 500;
   assert.deepEqual((await source.snapshot(scope, signal, query)).sourceRefs, first.sourceRefs);
@@ -86,15 +88,15 @@ test("source increment forwards purpose associations and advances only consumed 
   const second = await source.snapshot(scope, signal, nextQuery);
 
   assert.equal(second.hasMore, true);
-  assert.deepEqual(second.sourceRefs, [notices[1]]);
+  assert.deepEqual(second.sourceRefs, [environmentRef, notices[1]]);
   const third = await source.snapshot(scope, signal, { ...query, sourceRefs: [...first.sourceRefs, ...second.sourceRefs] });
 
   assert.equal(third.hasMore, false);
-  assert.deepEqual(third.sourceRefs, [notices[2]]);
-  const exhausted = await source.snapshot(scope, signal, { ...query, sourceRefs: notices });
+  assert.deepEqual(third.sourceRefs, [environmentRef, notices[2]]);
+  const exhausted = await source.snapshot(scope, signal, { ...query, sourceRefs: [centralRuntimeEnvironmentCondition([], []).ref, ...notices] });
 
   assert.equal(exhausted.hasMore, false);
-  assert.deepEqual(exhausted.sourceRefs, []);
+  assert.deepEqual(exhausted.sourceRefs, [environmentRef]);
 });
 
 test("source increment keeps capacity-omitted notices pending until their actual material is exposed", async () => {
@@ -107,16 +109,16 @@ test("source increment keeps capacity-omitted notices pending until their actual
         reconsider: remaining.map(ref => ({ subject, sourceRefs: [ref], reason: "Actual original notice" })) };
     }, async read() { return []; },
   };
-  const source = createCentralRuntimeSource({ scope, boardRoot: "unused", enabled: () => true, ports: [], maximumSnapshotChars: 2048,
+  const source = createCentralRuntimeSource({ scope, boardRoot: "unused", enabled: () => true, ports: [], maximumSnapshotChars: 4096,
     board: { async load() { return { ok: true, state: emptyBoardState(), generation: 1 }; } }, peerSources: [peer] });
   const first = await source.snapshot(scope, signal, query);
 
-  assert.deepEqual(first.sourceRefs, [notices[0]]);
+  assert.deepEqual(first.sourceRefs, [environmentRef, notices[0]]);
   assert.equal(first.hasMore, true);
   assert.deepEqual(first.reconsider?.map(item => item.sourceRefs[0]), [notices[0]]);
   const second = await source.snapshot(scope, signal, { ...query, sourceRefs: first.sourceRefs });
 
-  assert.deepEqual(second.sourceRefs, [notices[1]]);
+  assert.deepEqual(second.sourceRefs, [environmentRef, notices[1]]);
   assert.equal(second.hasMore, false);
 });
 
@@ -202,14 +204,14 @@ test("source increment supplies purpose navigation as context from original memo
     board: { async load() { return { ok: true, state: { ...emptyBoardState(), sequence: 2, rewardV2Facts: [
       { ...first, sequence: 1 }, { ...compact, sequence: 2 },
     ] }, generation: 1 }; } } });
-  const snapshot = await source.snapshot(scope, signal, { subjects: [], sourceRefs: [], purposes: [] });
+  const snapshot = await source.snapshot(scope, signal, { subjects: [], sourceRefs: [environmentRef], purposes: [] });
   const navigation = snapshot.materials.find(material => material.ref.startsWith("central-runtime-purpose-navigation:"));
   assert.ok(navigation);
   const row = JSON.parse(navigation.text).entries[0] as { intentId: string; readRef: string; goalState: string };
 
   assert.equal(row.intentId, ended.intentId);
   assert.equal(row.goalState, "open");
-  assert.deepEqual(snapshot.sourceRefs, ["notice:business-later"]);
+  assert.deepEqual(snapshot.sourceRefs, [environmentRef, "notice:business-later"]);
   const body = await source.read(scope, [row.readRef], 12000, signal);
 
   assert.equal(JSON.parse(body[0]!.text).value.goal, ended.goal);
@@ -225,8 +227,17 @@ test("source increment keeps its original native handoff quiet and routes later 
   const options = { scope, boardRoot, enabled: () => true, ports: [], domainFeedback: async (board: BoardState, selectedIssue: string) =>
     projectOrganizationDomainFeedback(board, { scope, workspaceId: scope, issueId: selectedIssue,
       nativeChanges: projectOrganizationNativeFeedbackChanges(board, { scope, workspaceId: scope }) }) };
+  // Host environment and PA decisions are explicit control inputs, never native post-use evidence.
+  const nativeRefs = (snapshot: CentralRuntimeSnapshot) => snapshot.sourceRefs.filter(ref => {
+    const material = snapshot.materials.find(item => item.ref === ref);
+    if (material === undefined || !ref.startsWith("central-runtime-constraint:")) return true;
+    const body = JSON.parse(material.text);
+    assert.ok(["host_runtime_environment_condition_not_business_evidence", "PA_current_constraint_not_business_evidence"].includes(body.role));
+    assert.equal(ref, `central-runtime-constraint:${contentHashOf(material.text)}`);
+    return false;
+  });
   let source = createCentralRuntimeSource(options);
-  const handoffQuery: Query = { subjects: [subject], sourceRefs: [], purposes: [{ subject, sourceRefs: ["source:business"] }] };
+  const handoffQuery: Query = { subjects: [subject], sourceRefs: [environmentRef], purposes: [{ subject, sourceRefs: ["source:business"] }] };
   const header = projectCollaborationCentralFeedback(state, { scope, issueId });
   assert.ok(header);
   assert.equal(header.records.length, 1);
@@ -234,14 +245,14 @@ test("source increment keeps its original native handoff quiet and routes later 
   const quiet = await source.snapshot(scope, signal, handoffQuery);
 
   assert.deepEqual(quiet.opportunities, []);
-  assert.deepEqual(quiet.sourceRefs, []);
+  assert.deepEqual(nativeRefs(quiet), []);
   assert.deepEqual(quiet.reconsider, []);
   assert.equal(quiet.hasMore, false);
   assert.ok(quiet.materials.some(row => row.text.includes("known_learning_handoff_not_new_business")));
   state = await apply({ type: "submit_proposal", commandId: "command:unrelated-proposal", issuedAt: at, proposal: {
     proposalId: "proposal:unrelated", domain: "tool", scope, assetKind: "tool_package", candidateRef: "candidate:unrelated",
     hypothesis: "Unrelated metadata", observationRefs: [], risk: "low", requiredVerifiers: [], requestedAuthorities: [], source: "inferred" } });
-  assert.deepEqual((await source.snapshot(scope, signal, handoffQuery)).sourceRefs, []);
+  assert.deepEqual((await source.snapshot(scope, signal, handoffQuery)).sourceRefs, [environmentRef]);
 
   const originalPurpose: CentralLearningIntentDraft = { intentId: subject.questionRef, subject,
     goal: "Keep the original handoff premise open until ordinary use is observed", rationale: "A computation is not business adoption",
@@ -266,11 +277,11 @@ test("source increment keeps its original native handoff quiet and routes later 
     .entries.some(row => row.intentId === subject.questionRef), "the original purpose is beyond the first metadata page");
   source = createCentralRuntimeSource({ ...options,
     nativeFeedbackChanges: board => projectOrganizationNativeFeedbackChanges(board, { scope, workspaceId: scope }) });
-  const noActive: Query = { subjects: [], sourceRefs: [], purposes: [] };
+  const noActive: Query = { subjects: [], sourceRefs: [environmentRef], purposes: [] };
   const archivedQuiet = await source.snapshot(scope, signal, noActive);
 
   assert.deepEqual(archivedQuiet.opportunities, []);
-  assert.deepEqual(archivedQuiet.sourceRefs, []);
+  assert.deepEqual(nativeRefs(archivedQuiet), []);
   assert.deepEqual(archivedQuiet.reconsider, []);
   assert.equal(archivedQuiet.hasMore, false);
 
@@ -292,7 +303,7 @@ test("source increment keeps its original native handoff quiet and routes later 
     requiredVerifiers: [], requestedAuthorities: [], source: "inferred" } });
   state = await apply({ type: "commit_asset", commandId: "command:experience-commit", issuedAt: at,
     proposalId: "proposal:experience", versionId: "experience:original", schemaVersion: 1, content });
-  assert.deepEqual((await source.snapshot(scope, signal, noActive)).sourceRefs, [], "publishing research is not native post-use feedback");
+  assert.deepEqual(nativeRefs(await source.snapshot(scope, signal, noActive)), [], "publishing research is not native post-use feedback");
   await apply({ type: "record_collaboration_runtime", commandId: "collaboration-runtime:dispatch:later-use", issuedAt: at,
     receipt: { schemaVersion: 1, receiptId: "dispatch:later-use", phase: "dispatched", scope, owner,
       ownerFingerprint: experienceOwnerFingerprint(owner), versionIds: ["experience:original"], recordedAt: at,
@@ -313,7 +324,7 @@ test("source increment keeps its original native handoff quiet and routes later 
   const later = await source.snapshot(scope, signal, noActive);
 
   assert.deepEqual(later.opportunities, []);
-  assert.deepEqual(new Set(later.sourceRefs), new Set(["dispatch:later-use", "feedback:later-use"]));
+  assert.deepEqual(new Set(nativeRefs(later)), new Set(["dispatch:later-use", "feedback:later-use"]));
   assert.ok(later.reconsider?.length);
   assert.ok(later.reconsider.every(row => canonicalJson(row.subject) === canonicalJson(subject)));
   const originalBody = later.materials.find(row => row.ref.startsWith("central-runtime-purpose-record:"));
@@ -350,7 +361,7 @@ test("source increment keeps its original native handoff quiet and routes later 
         requestId: "request:ordinary-round2", configurationRef: "configuration:ordinary" } } });
   const repeated = await source.snapshot(scope, signal, known);
 
-  assert.deepEqual(repeated.sourceRefs, []);
+  assert.deepEqual(nativeRefs(repeated), []);
   assert.deepEqual(repeated.reconsider, []);
   assert.equal(repeated.hasMore, false);
   const repeatedChange = projectOrganizationNativeFeedbackChanges(state, { scope, workspaceId: scope })
@@ -373,7 +384,7 @@ test("source increment keeps its original native handoff quiet and routes later 
   assert.ok(chain.text.includes("dispatch:later-use-round2"));
   const broadlyKnown = await source.snapshot(scope, signal, { ...known, sourceRefs: [...known.sourceRefs, chainRef] });
 
-  assert.deepEqual(broadlyKnown.sourceRefs, []);
+  assert.deepEqual(nativeRefs(broadlyKnown), []);
   assert.deepEqual(broadlyKnown.reconsider, []);
   const watch = { plane: "central", questionRef: "question:explicit-phase-watch" } as const;
   const listening = await source.snapshot(scope, signal, { ...known, subjects: [watch], purposes: [{ subject: watch, sourceRefs: [chainRef] }] });
@@ -388,7 +399,7 @@ test("source increment keeps its original native handoff quiet and routes later 
     kind: "finish", jobId, claimId: "claim:original", result: { kind: "waiting_dependency", dependencies: [{
       dependencyId: "dependency:original", owner: "tool", requestId: "request:approval", correlationRef: "correlation:original",
       state: { kind: "waiting", reason: "Await an original external approval" } }] } } });
-  assert.deepEqual((await source.snapshot(scope, signal, known)).sourceRefs, [], "an initial research wait is not an external feedback event");
+  assert.deepEqual(nativeRefs(await source.snapshot(scope, signal, known)), [], "an initial research wait is not an external feedback event");
   state = await apply({ type: "coordinate_learning", commandId: "command:authorized-original", issuedAt: at, action: {
     kind: "dependency", dependencyId: "dependency:original", expectedRevision: 1,
     state: { kind: "authorized", authorizationRef: "approval:actual" } } });

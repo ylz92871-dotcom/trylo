@@ -147,12 +147,12 @@ test("SA-S-1 真实执行器：工具边界拦截，未授权工具在子任务�
 
   const res = await handle.wait();
 
-  assert.equal(res.status, "failed");
-  assert.equal(res.error?.code, "subagent_permission_denied");
+  assert.equal(res.status, "completed", "a blocked tool is returned to the child for explanation");
+  assert.equal(res.output?.status, "completed");
   // Underlying tool was never executed because boundary blocked it
   assert.equal(executedCalls.length, 0);
-  assert.ok(envelopes.some(envelope => envelope.kind === "permission_denied"),
-    "the refusal is recorded before dispatch, rather than presented as successful delegated work");
+  assert.ok(envelopes.some(envelope => envelope.kind === "tool_result" && envelope.payload.status === "failed" && String(envelope.payload.message).startsWith("unknown_tool:read_file")),
+    JSON.stringify(envelopes.filter(envelope => envelope.kind === "tool_result")));
 });
 
 test("SA-S-1 真实执行器：Token 预算硬顶，超额消耗中止子 turn", async () => {

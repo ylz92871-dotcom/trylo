@@ -3,7 +3,7 @@ import test from "node:test";
 import { withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { centralLearningSpent } from "../../../../control/coordination-contract.js";
 import { npmInstallId } from "../../../../../tooling/contract/npm-install.js";
-import { acquisitionRecoveryFixture } from "../testing/acquisition-recovery-fixture.js";
+import { acquisitionRecoveryFixture } from "../../../../../testing/agent-learning/tool/acquisition-recovery-fixture.js";
 import { toolLearningFundingIdentity } from "../domain/evolution/funding-identity.js";
 import { reviewAcquisitionAdaptationRecovery, acquisitionRecoveryFromBoard, acquisitionRecoveryFenceId } from "./acquisition-adaptation-recovery-review.js";
 import { recoverExpiredAcquisitionAdaptation } from "./acquisition-adaptation-operator-recovery.js";

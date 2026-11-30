@@ -55,7 +55,9 @@ for (const durable of [true, false]) test(`fallback retains bootstrap as prior c
 
   for (const request of requests) {
     assert.deepEqual(request.messages.filter(message => message.content === "BOOTSTRAP-PRIOR"), context.messages);
-    assert.equal(request.messages.at(-1)?.content, "CURRENT-HUMAN");
+    assert.equal([...request.messages].reverse().find(message => message.role === "user")?.content, "CURRENT-HUMAN");
+    assert.equal(request.messages.filter(message => message.role === "system"
+      && message.content.startsWith("You are the user's Personal Agent throughout this task")).length, 1);
   }
 
   if (durable) {

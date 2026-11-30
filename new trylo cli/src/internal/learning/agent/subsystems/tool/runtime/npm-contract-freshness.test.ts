@@ -5,7 +5,7 @@ import { createBoardReader } from "../../../../../adapters/learning-store/file-e
 import { npmInstallId } from "../../../../../tooling/contract/npm-install.js";
 import type { NpmAdaptationInput } from "./npm-adaptation-types.js";
 import type { ToolEvolutionRequest } from "../domain/evolution/contracts.js";
-import { npmLearningFixture, npmLearningAdapter, npmLearningTime } from "../testing/npm-learning-fixture.js";
+import { npmLearningFixture, npmLearningAdapter, npmLearningTime } from "../../../../../testing/agent-learning/tool/npm-learning-fixture.js";
 import { createToolEvolutionArchive } from "./evolution-archive.js";
 import { npmLearningSource } from "../adapters/acquisition/npm-learning-source.js";
 import { prepareNpmLearningContract } from "./npm-adaptation-contract.js";

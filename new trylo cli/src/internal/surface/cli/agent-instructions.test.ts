@@ -73,6 +73,33 @@ test("multi-step requests carry public progress guidance before tools and after 
   }
 });
 
+test("follow-up requests gate public updates on new information and combine routine progress", async () => {
+  for (const request of await requestsFor(INPUT, 3)) {
+    const seed = request.messages.find(message => message.content.startsWith("You are Trylo, a coding agent"))!.content;
+
+    assert.match(seed, /only when you have new information/i);
+    assert.match(seed, /compare.*last public update/i);
+    assert.match(seed, /combine closely related results/i);
+    assert.match(seed, /routine reads.*tool calls.*retries.*exports.*final checks.*do not each warrant/i);
+    assert.match(seed, /nothing materially changed.*continue working without a public update/i);
+    assert.match(seed, /do not use elapsed time or tool-call count as an update quota/i);
+    assert.match(seed, /ordinary multi-step tasks.*opening and final result alone/i);
+    assert.match(seed, /materially changes.*expected result.*direction.*risk.*decision/i);
+    assert.match(seed, /minor findings.*successful checks.*checklist items.*save.*final/i);
+  }
+});
+
+test("quieter public updates preserve important findings, urgent requests and caller cadence", async () => {
+  const [request] = await requestsFor({ ...INPUT, systemPromptAppend: "Report every completed milestone." });
+  const instructions = request!.messages.filter(message => message.role === "system");
+  const seed = instructions.find(message => message.content.startsWith("You are Trylo, a coding agent"))!.content;
+
+  assert.match(seed, /concrete finding.*material plan change.*verified milestone.*blocker.*decision/i);
+  assert.match(seed, /failures requiring user action.*permission or missing-input requests immediately/i);
+  assert.match(seed, /follow the user's explicit reporting preference/i);
+  assert.ok(instructions.some(message => message.content === "Report every completed milestone."));
+});
+
 test("multi-deliverable CLI requests carry the requirements checklist and final delivery audit on follow-up requests", async () => {
   const text = "Repair a calculation, generate its output, write a change report, then run the validator.";
   for (const request of await requestsFor({ ...INPUT, text }, 2)) {

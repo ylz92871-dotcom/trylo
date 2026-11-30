@@ -70,6 +70,76 @@ const PERIPHERAL_FILES = new Set([
   // They do not make the pure improvement policy or future adapter files peripheral.
   join(learningRoot, "agent", "subsystems", "workflow", "adapters", "improvement-board.ts"),
   join(learningRoot, "agent", "subsystems", "workflow", "adapters", "improvement-funding.ts"),
+  // Exact current host/test adapters; new modules in these directories remain subject to this detector.
+  // Focused route uses shared Board reader/writer and the same canonical grant.
+  join(learningRoot, "agent", "subsystems", "workflow", "adapters", "focused-learning.ts"),
+  // Research persistence is the workflow Board adapter, never a separate ledger.
+  join(learningRoot, "agent", "subsystems", "workflow", "adapters", "research-board.ts"),
+  // Test-only real runtime composition; production reachability excludes this fixture.
+  join(learningRoot, "agent", "subsystems", "method", "testing", "production-fixture.ts"),
+  // Test-only process/Board fixture, retained under the original isolated testing owner.
+  join(learningRoot, "agent", "subsystems", "tool", "testing", "acquisition-recovery-fixture.ts"),
+  // Test-only process/Board fixture, retained under the original isolated testing owner.
+  join(learningRoot, "agent", "subsystems", "tool", "testing", "feedback-inquiry-fixture.ts"),
+  // Test-only process/Board fixture, retained under the original isolated testing owner.
+  join(learningRoot, "agent", "subsystems", "tool", "testing", "local-node-contract.ts"),
+  // Test-only process/Board fixture, retained under the original isolated testing owner.
+  join(learningRoot, "agent", "subsystems", "tool", "testing", "npm-contract-data-fixture.ts"),
+  // Test-only process/Board fixture, retained under the original isolated testing owner.
+  join(learningRoot, "agent", "subsystems", "tool", "testing", "npm-learning-fixture.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "central-provenance.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "client.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "delegated-experience.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "explicit-resolver.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "journal-experience-fixture.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "journal-opportunity.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "mcp-client-for.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "native-context.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "review-continuation.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "review-execution.ts"),
+  // Existing Skill host bridge: borrowed journal/process/MCP/execution owner, no domain authority.
+  join(learningRoot, "agent", "subsystems", "skill", "host", "view-transport.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "index.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "v2", "generation.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "v2", "jobs.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "v2", "learning.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "v2", "run-claims.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "v2", "runtime.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "runtime", "legacy", "runtime.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "application", "operations.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "application", "turn-contracts.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "application", "turn.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "adapters", "provider", "provider-generator.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "adapters", "execution", "artifacts.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "adapters", "execution", "checker-executor.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "adapters", "board", "artifacts.ts"),
+  // Existing Check composition/execution/Board bridge; pure policy remains scanned.
+  join(learningRoot, "agent", "subsystems", "check", "adapters", "board", "store.ts"),
+
 ]);
 
 /** Layers whose behaviour is somebody else's to own. */

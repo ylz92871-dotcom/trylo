@@ -109,6 +109,7 @@ export function unansweredFiveQuestions(): EvidenceFiveQuestions {
 
 export type EvidenceSourceFacts = {
   readonly sessionId: string;
+  readonly artifactEdit?: import("./artifact-edit.js").ArtifactEditSource;
   readonly taskId?: string;
   readonly turnId?: string;
   readonly actionId?: string;

@@ -5,7 +5,7 @@ import { rewardRecordsOf } from "../../../../../control/reward-records.js";
 import { READ_STRATEGY_COST_METRIC, READ_STRATEGY_DECISION_POINT, readStrategyEnvironment } from "../domain/index.js";
 import { readStrategyInputs } from "../domain/observations.js";
 import { identity, sequence } from "../../../../../../validation/json-shape.js";
-import { readStrategyBoard } from "../runtime/archive.js";
+import type { ReadStrategyBoardReader } from "../runtime/archive.js";
 import { readStrategyConditions } from "../runtime/sensor.js";
 
 export type ReadTopicDemandInput = { readonly boardSequence: number; readonly signal: AbortSignal };
@@ -17,7 +17,7 @@ export type ReadTopicDemandResult =
 export type ReadTopicDemandPolicy = (input: ReadTopicDemandInput) => Promise<ReadTopicDemandResult>;
 
 export type ReadTopicDemandOptions = {
-  readonly boardRoot: string; readonly scope: string; readonly enabled: () => boolean;
+  readonly readBoard: ReadStrategyBoardReader; readonly scope: string; readonly enabled: () => boolean;
   readonly conditions: () => ReadRoutingConditions | undefined;
   readonly horizon: number; readonly windowSize: number; readonly prior: { readonly alpha: number; readonly beta: number };
 };
@@ -73,10 +73,10 @@ function recentOrdinary(inputs: readonly Input[], unclassified: readonly RewardE
 
 /** Finite-horizon occurrence frequency from ordinary executions only, never from this learner's own trials. */
 export function createReadTopicDemandPolicy(options: ReadTopicDemandOptions): ReadTopicDemandPolicy {
-  const { boardRoot, scope, horizon, windowSize } = options, prior = Object.freeze({ ...options.prior });
+  const { scope, horizon, windowSize } = options, prior = Object.freeze({ ...options.prior });
   const enabled = options.enabled.bind(options), conditions = options.conditions.bind(options);
 
-  if (!identity(scope) || typeof boardRoot !== "string" || !boardRoot.trim()
+  if (!identity(scope) || typeof options.readBoard !== "function"
     || !sequence(horizon) || horizon < 1 || horizon > 1000000 || !sequence(windowSize) || windowSize < 1 || windowSize > 512
     || !Number.isFinite(prior.alpha) || prior.alpha <= 0 || !Number.isFinite(prior.beta) || prior.beta <= 0
     || !Number.isFinite(prior.alpha + prior.beta)) throw new Error("read_topic_demand_configuration");
@@ -93,7 +93,7 @@ export function createReadTopicDemandPolicy(options: ReadTopicDemandOptions): Re
       if (captured === undefined) return unavailable("read_topic_demand_condition");
 
       const niche = readStrategyEnvironment(readStrategyConditions(captured));
-      const state = await readStrategyBoard(boardRoot);
+      const state = await options.readBoard();
 
       if (!enabled() || input.signal.aborted) return unavailable("read_topic_demand_stopped");
 

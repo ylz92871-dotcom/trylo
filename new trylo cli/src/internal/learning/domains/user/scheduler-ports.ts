@@ -109,6 +109,7 @@ export type LedgerReadResult =
   | {
       readonly ok: true;
       readonly records: readonly UserLearningRecord[];
+      readonly generation?: string;
       /** 读到但读不懂的行数。非零即一次降级，由调用方上报。 */
       readonly unreadable: number;
     }
@@ -121,13 +122,14 @@ export type LedgerWriteResult =
 /**
  * 账本口：观察与证据的存取。
  *
- * 两个动词之外没有第三个——没有 `delete`、没有 `rewrite`。删除是分域协调操作
- * （V0.3 规格 §治理），不是一次本地文件写；一个没有删除口的账本就是「不做删除」
- * 在接口层面的样子。写入失败 **不抛**：账写不进不该让用户的任务失败。
+ * 后台读取原账，在线读取可选投影。支持私密删除的宿主把读取代次绑定到后续写入。
+ * 删除仍由用户学习宿主协调。写入失败通过结果传达，以便用户任务继续。
  */
 export type LedgerPort = {
   readonly read: () => LedgerReadResult;
-  readonly append: (records: readonly UserLearningRecord[]) => LedgerWriteResult;
+  readonly readOnline?: () => LedgerReadResult;
+  readonly isCurrent?: (generation: string) => boolean;
+  readonly append: (records: readonly UserLearningRecord[], generation?: string) => LedgerWriteResult;
 };
 
 export type UserLearningPorts = {

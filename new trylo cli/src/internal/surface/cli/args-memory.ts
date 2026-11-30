@@ -42,6 +42,8 @@ export function parseMemory(argv: ReadonlyArray<string>): ParsedCommand {
 
   if (sub === "delete") return parseDelete(argv.slice(1));
 
+  if (sub === "artifact-edit" && argv.length === 2 && argv[1] === "--json") return { kind: "memory_policy" };
+
   if (sub === "update" || sub === "retract") {
     if (argv.slice(1).some((token) => token !== "--json")) return usageError("memory update/retract reads one JSON request from stdin", "try `trylo memory update|retract --json`");
     return { kind: "memory_mutate", action: sub === "update" ? "correct" : "retract" };

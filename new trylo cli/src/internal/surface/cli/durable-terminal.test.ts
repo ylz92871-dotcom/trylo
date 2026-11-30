@@ -9,7 +9,7 @@ import { createFakePermission, createFakeProvider, createFakeTools, echoBinding,
 import { createTurnRecorder } from "./turn-recorder.js";
 import { createSubagentJournalSink } from "./subagent-sink.js";
 
-test("a durable unknown result stops the live turn and remains available for reconciliation", async () => {
+test("a durable unknown result reaches the model and remains available without replaying the action", async () => {
   const root = mkdtempSync(join(os.tmpdir(), "trylo-unknown-"));
   const session = createNdjsonSessionStore({ path: join(root, "s.ndjson") });
 
@@ -26,13 +26,14 @@ test("a durable unknown result stops the live turn and remains available for rec
         { type: "tool_call", toolCallId: "c", name: "echo", arguments: {} },
         { type: "finish", reason: "tool_calls", rawReason: "tool_calls", requiresFollowUp: true },
       ], [
-        { type: "text_delta", blockId: "explanation", text: "The action's result is uncertain; further actions stopped and the work is unfinished." },
+        { type: "text_delta", blockId: "explanation", text: "The action's result is uncertain; I cannot claim that it succeeded." },
         { type: "finish", reason: "stop", rawReason: "stop", requiresFollowUp: false },
       ]]),
       tools: createFakeTools([{ outcome: "unknown", code: "lost_ack", message: "uncertain" }], [echoBinding({ needsApproval: false })]),
     }, { sessionId: "s", turnId: "t", correlationId: "c", text: "work" });
-    assert.equal(result.state.terminalReason, "failed");
-    assert.equal(result.iterations, 2, "the explanation uses the same loop with no execution tools");
+    assert.equal(result.state.terminalReason, "completed");
+    assert.deepEqual(result.transcript.filter(item => item.kind === "tool_call").map(item => item.toolCallId), ["c"], "the uncertain action is never replayed");
+    assert.equal(result.iterations, 2, "the explanation uses the same loop and preserves the unknown fact");
     const recovered = await session.read();
 
     assert.equal(recovered.ok, true);

@@ -3,7 +3,7 @@ import type { BoardState } from "../../../../control/state.js";
 import test from "node:test";
 import { createBoardReader, withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { contentHashOf } from "../../../../control/hash.js";
-import { npmLearningFixture, npmLearningAdapter, npmLearningTime } from "../testing/npm-learning-fixture.js";
+import { npmLearningFixture, npmLearningAdapter, npmLearningTime } from "../../../../../testing/agent-learning/tool/npm-learning-fixture.js";
 import type { ToolEvolutionArtifact } from "../domain/evolution/artifact.js";
 import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { resultVersionId } from "../domain/evolution/pipeline.js";

@@ -1,39 +1,21 @@
 import { shortId } from "../../../../domains/shared/hash.js";
-import { canonicalObservations, type MethodObservation } from "./inference-observations.js";
+import { canonicalObservations } from "./inference-observations.js";
 import { METHOD_INFERENCE_POLICY, posteriorOf, recentPosteriorOf } from "./inference.js";
-import { matchesScope, scopeEvidenceOf, scopePosteriorOf, scopePredicateKey, type ScopeHypothesis, type ScopePredicate } from "./scope-learning.js";
+import { matchesScope, scopeEvidenceOf, scopePosteriorOf, scopePredicateKey, type ScopeHypothesis } from "./scope-learning.js";
 import { MAX_METHOD_EXPERIENCE_FACTS, type MethodExperienceFact } from "./experience-facts.js";
 import { canonicalCardJson } from "./contracts.js";
 import { MAX_HINT_CHARS } from "./contracts.js";
 import { scanForbiddenText } from "../../../../domains/shared/forbidden-scan.js";
-import type { ExperienceExposureBinding } from "./exposure-binding.js";
-import { procedureEvidenceError, procedureTextFields } from "./procedure.js";
-import { compilationRepairRequired, compilationRevisionError } from "./recompile-policy.js";
 import { compilationEvidenceOf, observationRevisionKey } from "./compilation-evidence.js";
 import { isCompilationApplied, isCompilationReview } from "./compilation-review.js";
-import { compilationDeliveryError } from "./experience-render.js";
-import { knownCounterexamplesOf, reentryQualificationOf } from "./review-progress.js";
-import { executionAdoptionFor } from "./execution-trace.js";
+import { knownCounterexamplesOf } from "./review-progress.js";
 import { newReviewError } from "./review-admission.js";
 import { adoptionWindowClosed, adoptionWindowFactError } from "./adoption-window.js";
 import { archived, effectivePredicate, epochOf, scopeEnabled, scopePermanentlyClosed, scopesOf } from "./scope-state.js";
+import { type ExperienceSource, type ScopeFact, type ReviewFact, type MaturityPolicy, type MaturityProjection, type MaturityContext, compilationSemanticError, executionFactError, restricts } from "./experience-validation.js";
+export type { ExperienceSource, ScopeFact, ReviewFact, MaturityProjection } from "./experience-validation.js";
 
 export { archived, effectivePredicate, epochOf, hasScopeHistory, scopeEnabled, scopesOf } from "./scope-state.js";
-
-export type ExperienceSource = {
-  readonly fieldings?: readonly { readonly exposureId?: string; readonly versionId: string; readonly turnId: string;
-    readonly scope: string; readonly beat?: number; readonly useSequence?: number; readonly binding?: ExperienceExposureBinding }[];
-  readonly sequence: number;
-  readonly facts: readonly MethodExperienceFact[];
-  readonly observations: readonly MethodObservation[];
-  readonly versions: readonly { readonly versionId: string; readonly hint: string; readonly researchDerived?: true }[];
-};
-
-export type ScopeFact = Extract<MethodExperienceFact, { kind: "scope" }>;
-
-export type ReviewFact = Extract<MethodExperienceFact, { kind: "review" }>;
-
-type MaturityPolicy = "current" | "legacy_compact";
 
 export function expendableScope(source: ExperienceSource, versionId: string): ScopeFact | undefined {
   return scopesOf(source, versionId).find(scope => scopePermanentlyClosed(source, scope.hypothesis)) ??
@@ -83,13 +65,6 @@ export function snapshotOf(source: ExperienceSource, scope: ScopeHypothesis) {
 export function matureReview(source: ExperienceSource, scope: ScopeHypothesis): ReviewFact | undefined {
   return maturityUnder(source, scope, "current");
 }
-
-export type MaturityProjection = (scope: ScopeHypothesis) => ReviewFact | undefined;
-
-type MaturityContext = {
-  readonly policy: MaturityPolicy; readonly visiting: Set<string>;
-  readonly memo: Map<string, ReviewFact | undefined>; readonly revisions: ReadonlySet<string>;
-};
 
 /** A request-local read projection over one immutable Board generation. Shared
  * dependencies and observation revisions are resolved once, never persisted. */
@@ -231,27 +206,7 @@ export function experienceFactError(source: ExperienceSource, fact: MethodExperi
     return restricts(effectivePredicate(source, scope), fact.predicate) ? undefined : "restriction_cannot_expand_scope";
   }
 
-  if (fact.kind === "decision") {
-    if (fact.decision.action === "adopt" && adoptionWindowClosed(source.facts, { versionId: fact.versionId,
-      taskId: fact.context.taskId, ...(fact.decision.compilationId === undefined ? {} : { compilationId: fact.decision.compilationId }) }, fact.sequence)) {
-      return "method_adoption_window_closed";
-    }
-
-    const compilation = fact.decision.compilationId === undefined ? undefined : source.facts.find((item): item is ReviewFact =>
-      item.kind === "review" && item.factId === fact.decision.compilationId && item.versionId === fact.versionId && item.scopeId === scope.scopeId);
-    if (fact.decision.step !== undefined && compilation?.review.procedure !== undefined &&
-      !compilation.review.procedure.steps.some(step => step.id === fact.decision.step)) return "method_decision_unknown_step";
-
-    if (!matchesScope(effectivePredicate(source, scope), fact.context.features)) return "context_outside_scope";
-
-    if (fact.decision.action === "adopt" && !source.fieldings?.some(item => item.versionId === fact.versionId &&
-      item.turnId === fact.context.taskId && item.scope === scope.scopeId && item.useSequence !== undefined &&
-      item.useSequence < fact.sequence && (item.binding === undefined ? fact.decision.compilationId === undefined :
-        item.binding.compilationId === fact.decision.compilationId &&
-        canonicalCardJson(item.binding.context) === canonicalCardJson(fact.context)))) return "adoption_before_delivery";
-
-    return undefined;
-  }
+  if (fact.kind === "decision") return decisionFactError(source, fact, scope);
 
   return reviewFactError(source, fact, scope);
 }
@@ -294,20 +249,8 @@ function reviewFactError(source: ExperienceSource, fact: ReviewFact, scope: Scop
     if (!priorCompilation) return "expression_requires_mature_source";
   }
 
-  if (fact.reconsideration !== undefined) {
-    const parent = source.facts.find((item): item is ReviewFact => item.kind === "review" &&
-      item.factId === fact.reconsideration!.compilationId && item.versionId === fact.versionId && item.scopeId === fact.scopeId);
-    if (parent === undefined) return "invalid_reconsideration_binding";
-
-    const observed = compilationEvidenceOf(source.observations, { scope, compilationId: parent.factId, compiledSequence: parent.sequence });
-    const markers = observed.evidence.observations.map(observationRevisionKey);
-    if (canonicalCardJson(markers) !== canonicalCardJson(fact.reconsideration.evidenceRevisions)) return "invalid_reconsideration_binding";
-
-    if (fact.reconsideration.semanticRevisions !== undefined && canonicalCardJson(fact.reconsideration.semanticRevisions) !==
-      canonicalCardJson((observed.semanticObservations ?? observed.evidence.observations).map(observationRevisionKey))) {
-      return "invalid_reconsideration_semantic_binding";
-    }
-  }
+  const reconsidered = reconsiderationError(source, fact, scope);
+  if (reconsidered !== undefined) return reconsidered;
 
   // A synthesis may link mature sources; it cannot borrow evidence or maturity from an active one.
   for (const id of fact.review.sources.filter(id => id !== fact.versionId)) {
@@ -393,61 +336,44 @@ function reviewSemanticError(source: ExperienceSource, fact: ReviewFact, scope: 
   return undefined;
 }
 
-function compilationSemanticError(source: ExperienceSource, fact: ReviewFact, scope: ScopeHypothesis): string | undefined {
-  const review = fact.review;
-  if ((review.decision === "promote" || review.decision === "expression") && review.compact === undefined) return "invalid_compilation";
+function decisionFactError(source: ExperienceSource, fact: Extract<MethodExperienceFact, { readonly kind: "decision" }>,
+  scope: ScopeHypothesis): string | undefined {
+    if (fact.decision.action === "adopt" && adoptionWindowClosed(source.facts, { versionId: fact.versionId,
+      taskId: fact.context.taskId, ...(fact.decision.compilationId === undefined ? {} : { compilationId: fact.decision.compilationId }) }, fact.sequence)) {
+      return "method_adoption_window_closed";
+    }
 
-  if (review.decision === "narrow" && ((review.compact === undefined) !== (review.procedure === undefined))) return "invalid_narrow_compilation";
+    const compilation = fact.decision.compilationId === undefined ? undefined : source.facts.find((item): item is ReviewFact =>
+      item.kind === "review" && item.factId === fact.decision.compilationId && item.versionId === fact.versionId && item.scopeId === scope.scopeId);
+    if (fact.decision.step !== undefined && compilation?.review.procedure !== undefined &&
+      !compilation.review.procedure.steps.some(step => step.id === fact.decision.step)) return "method_decision_unknown_step";
 
-  if (isCompilationReview(review) &&
-    scanForbiddenText([review.compact.when, review.compact.action, review.compact.exceptions]).length > 0) return "invalid_compilation";
+    if (!matchesScope(effectivePredicate(source, scope), fact.context.features)) return "context_outside_scope";
 
-  if (isCompilationReview(review)) {
-    const deliveryError = compilationDeliveryError({ compact: review.compact,
-      ...(review.procedure === undefined ? {} : { procedure: review.procedure }) });
-    if (deliveryError !== undefined) return deliveryError;
+    if (fact.decision.action === "adopt" && !source.fieldings?.some(item => item.versionId === fact.versionId &&
+      item.turnId === fact.context.taskId && item.scope === scope.scopeId && item.useSequence !== undefined &&
+      item.useSequence < fact.sequence && (item.binding === undefined ? fact.decision.compilationId === undefined :
+        item.binding.compilationId === fact.decision.compilationId &&
+        canonicalCardJson(item.binding.context) === canonicalCardJson(fact.context)))) return "adoption_before_delivery";
+
+    return undefined;
+}
+
+/** Reconsideration binds the exact independent observations of its original compilation. */
+function reconsiderationError(source: ExperienceSource, fact: ReviewFact, scope: ScopeHypothesis): string | undefined {
+  if (fact.reconsideration !== undefined) {
+    const parent = source.facts.find((item): item is ReviewFact => item.kind === "review" &&
+      item.factId === fact.reconsideration!.compilationId && item.versionId === fact.versionId && item.scopeId === fact.scopeId);
+    if (parent === undefined) return "invalid_reconsideration_binding";
+
+    const observed = compilationEvidenceOf(source.observations, { scope, compilationId: parent.factId, compiledSequence: parent.sequence });
+    const markers = observed.evidence.observations.map(observationRevisionKey);
+    if (canonicalCardJson(markers) !== canonicalCardJson(fact.reconsideration.evidenceRevisions)) return "invalid_reconsideration_binding";
+
+    if (fact.reconsideration.semanticRevisions !== undefined && canonicalCardJson(fact.reconsideration.semanticRevisions) !==
+      canonicalCardJson((observed.semanticObservations ?? observed.evidence.observations).map(observationRevisionKey))) {
+      return "invalid_reconsideration_semantic_binding";
+    }
   }
-
-  if (review.procedure !== undefined) {
-    const available = scopeEvidenceOf(scope, source.observations,
-      { sinceSequence: epochOf(source, fact.versionId, fact.scopeId) }).observations;
-    const procedureError = procedureEvidenceError(review.procedure, available);
-    if (procedureError !== undefined || scanForbiddenText(procedureTextFields(review.procedure)).length > 0) return procedureError ?? "invalid_procedure_text";
-  }
-
-  const currentCompilation = [...source.facts].reverse().find((item): item is ReviewFact => item.kind === "review" &&
-    item.versionId === fact.versionId && item.scopeId === fact.scopeId && isCompilationReview(item.review));
-  if (currentCompilation?.review.compact !== undefined && review.procedure !== undefined) {
-    const repair = compilationRepairRequired(source, scope, currentCompilation);
-    const reentry = reentryQualificationOf(source, scope, currentCompilation);
-    const mode = reentry !== undefined && reentry.confidence >= METHOD_INFERENCE_POLICY.algorithmThreshold ? "requalified" : repair ? "repair" : "ordinary";
-    const revisionError = compilationRevisionError({ compact: currentCompilation.review.compact,
-      ...(currentCompilation.review.procedure === undefined ? {} : { procedure: currentCompilation.review.procedure }) }, review, mode);
-    if (revisionError !== undefined) return revisionError;
-  }
-
   return undefined;
-}
-
-function executionFactError(source: ExperienceSource, fact: Extract<MethodExperienceFact, { kind: "execution" }>): string | undefined {
-  const trace = fact.trace;
-  const fielding = source.fieldings?.find(item => item.exposureId === trace.exposureId && item.versionId === fact.versionId &&
-    item.turnId === trace.taskId && item.scope === trace.scopeId && item.beat === trace.beat &&
-    item.binding?.context.opportunityId === trace.opportunityId && item.binding?.compilationId === trace.compilationId &&
-    item.useSequence !== undefined && item.useSequence < fact.sequence);
-  if (fielding?.binding === undefined) return "execution_without_bound_delivery";
-
-  const boundary = fielding.binding.requestBoundarySequence;
-  if (boundary !== undefined && (trace.firstSequence === undefined || trace.lastSequence === undefined ||
-    trace.firstSequence <= boundary) || boundary === undefined && trace.firstSequence !== undefined) return "execution_without_fresh_request_span";
-
-  return executionAdoptionFor(source.facts, fielding, fact.sequence) === undefined ? "execution_without_prior_adoption" : undefined;
-}
-
-function restricts(before: ScopePredicate, after: ScopePredicate): boolean {
-  const allKey = (all: ScopePredicate["all"]) => scopePredicateKey({ all, exclude: [] });
-  const beforeExclude = before.exclude.map(item => canonicalCardJson(item));
-  const afterExclude = new Set(after.exclude.map(item => canonicalCardJson(item)));
-  return allKey(before.all) === allKey(after.all) && beforeExclude.every(item => afterExclude.has(item)) &&
-    after.exclude.length > before.exclude.length;
 }

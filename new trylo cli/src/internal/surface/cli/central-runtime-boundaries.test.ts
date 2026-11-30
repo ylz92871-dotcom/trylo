@@ -139,14 +139,17 @@ test("the actual PA provider boundary receives private User clarification only w
       sourceRefs: ["user:original"], instruction: "Ask only at a relevant handoff; silence and generic yes are not confirmation." }; } });
   const request = { attemptId: "actual-pa-request", model: "controlled", messages: [], tools: [] };
 
-  for await (const _event of parent.stream(request, new AbortController().signal)) { /* Consume the real wrapper boundary. */ }
+  const signal = new AbortController().signal;
+  const prepared = await parent.prepareRequest!(request, signal);
+  for await (const _event of parent.stream(prepared.apply(request), signal)) { /* Consume the real wrapper boundary. */ }
 
   assert.match(shown, /Which project scope/);
   assert.match(shown, /not confirmation/);
   assert.equal(reads, 1);
   enabled = false;
 
-  for await (const _event of parent.stream(request, new AbortController().signal)) { /* The disabled consumer still forwards business. */ }
+  const disabled = await parent.prepareRequest!(request, signal);
+  for await (const _event of parent.stream(disabled.apply(request), signal)) { /* The disabled consumer still forwards business. */ }
 
   assert.doesNotMatch(shown, /Which project scope/);
   assert.equal(reads, 1);

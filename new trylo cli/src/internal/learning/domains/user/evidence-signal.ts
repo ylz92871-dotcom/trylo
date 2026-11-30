@@ -25,6 +25,7 @@ import type { StrongSignalKind } from "./scheduler-ports.js";
 export type JournalEvent = {
   readonly kind: string;
   readonly eventId: string;
+  readonly attemptId?: string;
   readonly sessionId?: string;
   readonly turnId?: string;
   readonly payload: Readonly<Record<string, unknown>>;

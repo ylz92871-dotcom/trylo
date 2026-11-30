@@ -162,17 +162,18 @@ export function memoryForTurn(input: MemoryTurnInput): {
   readonly read?: MemoryReadPort;
   readonly write?: UserMemoryService;
 } {
-  const write = input.userLearning === undefined ? undefined : createUserMemoryFor(input.userLearning, {
+  const memory = input.userLearning === undefined ? undefined : createUserMemoryFor(input.userLearning, {
     switchValue: input.switchValue,
     turn: input.turn,
   });
   const read = memoryPortFor({
     ...(input.learning === undefined ? {} : { learning: input.learning }),
     ...(input.projectContext === undefined ? {} : { projectContext: input.projectContext }),
-    ...(write === undefined ? {} : { facts: () => write.visible() }),
+    ...(memory === undefined ? {} : { facts: () => memory.visible() }),
   });
 
-  return { ...(read === undefined ? {} : { read }), ...(write === undefined || input.userSourceAvailable === false ? {} : { write }) };
+  const write = input.userSourceAvailable === false ? undefined : memory;
+  return { ...(read === undefined ? {} : { read }), ...(write === undefined ? {} : { write }) };
 }
 
 /**

@@ -39,7 +39,11 @@ test("standalone workflow learn commits its native version before waking only th
         const state = await createBoardReader(workflowBoardRoot(ctx)).load();
         assert.ok(state.ok);
         const envelope = JSON.parse(body);
-        requests.push(envelope);
+        assert.ok(envelope && typeof envelope === "object" && "requestId" in envelope);
+        assert.match(String(envelope.requestId), /^[a-f0-9]{8}-[a-f0-9-]{27}$/);
+        const { requestId: correlation, ...payload } = envelope;
+        assert.ok(correlation);
+        requests.push(payload);
         committedAtWake = state.state.assets.some(asset => asset.versionId === envelope.wake.sourceRefs[0]);
         response.end(JSON.stringify({ ok: true, snapshot: { schemaVersion: 1, scopeKey: paths.scopeKey, ownerId: locator.ownerId,
           revision: 1, wakeSequence: 1, consumedSequence: 0, state: "running" } }));

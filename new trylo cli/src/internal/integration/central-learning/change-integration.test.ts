@@ -55,12 +55,21 @@ async function fixture(fetchImpl: typeof fetch) {
         }
         return { status: "written" as const, revision: written.state.sequence, idempotent: written.idempotent };
       } } });
+  let fixtureAssertion: unknown;
+  const captureFetch: typeof fetch = async (...args) => {
+    try { return await fetchImpl(...args); }
+    catch (error) { fixtureAssertion = error; throw error; }
+  };
   const provider = createOpenAiCompatibleProvider({ endpoint: "https://change-contract.invalid/v1/chat/completions", model: "configured-model",
-    apiKey: "test-local-only", fetchImpl, maxAttemptsBeforeHeaders: 1 });
+    apiKey: "test-local-only", fetchImpl: captureFetch, maxAttemptsBeforeHeaders: 1 });
 
   assert.throws(() => createCentralModelDeliberation({ provider, model: "configured-model", funding, receipts, outputMode: "structured" }), /central_deliberation_options_invalid/);
 
-  return { funding, receipts, model: createCentralModelDeliberation({ provider, model: "configured-model", funding, receipts }) };
+  const model = createCentralModelDeliberation({ provider, model: "configured-model", funding, receipts, outputMode: "tool" });
+  return { funding, receipts, model: { ...model, async deliberate(...args: Parameters<typeof model.deliberate>) {
+    try { return await model.deliberate(...args); }
+    catch (error) { throw fixtureAssertion ?? error; }
+  } } };
 }
 
 function response(argumentsValue: unknown): Response {
@@ -84,7 +93,7 @@ test("normal advertised change tool grounds one new purpose and next read, accou
     assert.equal(schema.properties.organizationKnowledge, undefined);
     assert.equal(schema.properties.organizationUse, undefined);
     assert.equal(schema.properties.changes.items.anyOf.length, 1);
-    assert.deepEqual(schema.required, ["changes", "explanation"]);
+    assert.deepEqual(schema.required, ["checkpoint", "changes", "explanation"]);
     const data = wire.messages.map((row: { content: string }) => { try { return JSON.parse(row.content); } catch { return undefined; } })
       .find((row: { role?: string } | undefined) => row?.role === "central_learning_public_input");
     const body = data.materials.find((row: { delivery: string; text: string }) => row.delivery === "body" && row.text === quote);
@@ -92,7 +101,7 @@ test("normal advertised change tool grounds one new purpose and next read, accou
     assert.ok(body);
     assert.notEqual(body.handle, source);
 
-    return response({ changes: [{ kind: "create", key: "contract-question", subject: "central", goal: "Learn when representation must change",
+    return response({ checkpoint: data.checkpoint, changes: [{ kind: "create", key: "contract-question", subject: "central", goal: "Learn when representation must change",
       why: "The actual receiver condition distinguishes preservation from conversion.", grounding: { relation: "The contract controls the representation choice.",
         whenRelevant: "A future handoff with a different receiver contract.", parents: [body.handle], citations: [{ source: body.handle, quote }] },
       next: { kind: "read", purpose: "Inspect the original receiver conditions", expectedChange: "Bound when the conditional rule applies",
@@ -147,7 +156,7 @@ test("a navigation-only call can explicitly inspect the original without inventi
 
     assert.ok(read);
 
-    return response({ changes: [], explanation: "Inspect the original before forming an evidence-bound purpose.", inspect: {
+    return response({ checkpoint: data.checkpoint, changes: [], explanation: "Inspect the original before forming an evidence-bound purpose.", inspect: {
       purpose: "Read the receiver representation before learning a rule", expectedChange: "Separate preserved units from required conversion",
       refs: [read.handle], maximumChars: 2048, sources: [navigation.handle] } });
   });
@@ -178,9 +187,10 @@ test("an original native opportunity can continue without manufacturing a centra
         expectedChange: "Choose whether a specific original is still needed", sources: [opportunity.handle] } };
 
     assert.equal(isCentralLearningChange({ changes: [{ ...creation, subject: "central" }], explanation: "Central goals still need grounding" }), false);
-    assert.deepEqual(wire.tools[0].function.parameters.properties.changes.items.anyOf[0].properties.subject.enum, [opportunity.handle]);
+    assert.deepEqual(wire.tools[0].function.parameters.properties.changes.items.anyOf[0].properties.subject, { $ref: "#/$defs/opportunityHandle" });
+    assert.deepEqual(wire.tools[0].function.parameters.$defs.opportunityHandle.enum, [opportunity.handle]);
 
-    return response({ changes: [creation], explanation: "Continue the original nomination without claiming unread evidence." });
+    return response({ checkpoint: data.checkpoint, changes: [creation], explanation: "Continue the original nomination without claiming unread evidence." });
   });
   const output = await f.model.deliberate(nominated, new AbortController().signal);
 
@@ -216,7 +226,7 @@ test("a complete delivered archived open purpose is revised under its original i
     assert.ok(body);
     assert.ok(wire.tools[0].function.parameters.properties.changes.items.anyOf.some((row: { properties: { kind: { enum: string[] } } }) => row.properties.kind.enum.includes("revise")));
 
-    return response({ changes: [{ kind: "revise", target: archive.intents[0].handle,
+    return response({ checkpoint: data.checkpoint, changes: [{ kind: "revise", target: archive.intents[0].handle,
       why: "The newly delivered original makes the same residual worth bounded continuation.",
       set: { next: { kind: "read", purpose: "Compare the new original receiver condition", expectedChange: "Resolve the original uncertainty",
         sources: [body.handle], refs: [body.reads[0].handle], maximumChars: 2048 } } }], explanation: "Continue the original purpose, retaining its identity and question." });

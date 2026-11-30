@@ -106,7 +106,7 @@ test("a live owner retains every exact alias hint without cancelling work or rec
     await tick();
     assert.deepEqual(received[1]!.sourceWorkspaceRoots, roots.slice(0, 24));
     assert.deepEqual(received[0]!.sourceWorkspaceRoots, roots.slice(0, 12), "an in-flight input is never mutated by later hints");
-    assert.deepEqual(received[1]!.sourceRefs, ["source:alias"]);
+    assert.deepEqual(received[1]!.sourceRefs, ["source:original", "source:alias"], "unacknowledged original evidence survives the coalesced wake");
   } finally {
     release();
     await owner.close("restart");

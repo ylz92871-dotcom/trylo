@@ -116,7 +116,7 @@ function expectState(result: WorkflowLearningResult<unknown>, status: string) {
 
 test("research reads source material, repairs a rejected candidate and publishes through the original worker with three paid checkpoints", async t => {
   const fx = await fixture(t);
-  const invalidProposal = { ...fx.source.proposal, procedure: { ...fx.source.proposal.procedure, requiredConditions: {} } };
+  const invalidProposal = { ...fx.source.proposal, changes: fx.source.proposal.changes.map(change => ({ ...change, kind: "replace" as const })), procedure: { ...fx.source.proposal.procedure, requiredConditions: {} } };
   const model = scriptedModel(fx.source.proposal, [
     { action: { kind: "read_material", evidenceRefs: [fx.source.evidence[0]!.ref] }, check: async () => {
       const state = await fx.read();

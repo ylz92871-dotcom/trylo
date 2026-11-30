@@ -60,9 +60,9 @@ async function fixture(t: TestContext) {
   await act({ kind: "decide", issueId: identity.issueId, expectedRevision: 1, decision: "focused_learning",
     reason: "TEST ONLY PA selected the actual source", sourceRefs: ["task:source"] });
   await act({ kind: "open_budget", expectedSequence: (await load()).sequence, budget: { schemaVersion: 1, budgetId: "root:stage", scope: centralScope,
-    unit: "total_model_tokens", limits: { tokens: 20000, calls: 8, steps: 8 }, authorizationRef: "host:test-root" } });
+    unit: "total_model_tokens", limits: { tokens: 128000, calls: 8, steps: 8 }, authorizationRef: "host:test-root" } });
   await act({ kind: "fund", issueId: identity.issueId, expectedRevision: 2, grantId: identity.grantId, domain: "tool",
-    allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 10000, maxCalls: 3, maxSteps: 3, maxPromptChars: 10000 },
+    allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 64000, maxCalls: 3, maxSteps: 3, maxPromptChars: 60000 },
     budgetId: "root:stage", expectedSequence: (await load()).sequence, authorizationRef: "host:test-original", planRef: "plan:test-original" });
   await command({ type: "start_job", commandId: "stage-funding:start-original", jobId: queued.jobId, issuedAt: at });
   const state = await load();
@@ -155,9 +155,9 @@ for (const billing of ["reported", "unknown", "retry_reported_truncation", "retr
             }, evolve: async () => { throw new Error("no construction authorized"); } } });
       } });
     const allowance = { schemaVersion: 2 as const, unit: "total_model_tokens" as const,
-      maxTokens: 10000, maxCalls: 3, maxSteps: 3, maxPromptChars: 10000 };
+      maxTokens: 64000, maxCalls: 3, maxSteps: 3, maxPromptChars: 60000 };
     const stage = await owner.prepare({ issueId: f.binding.issueId, authorizedAllowance: allowance,
-      operationAllowance: { ...allowance, maxTokens: 1000, maxCalls: 1, maxSteps: 1 } }, signal);
+      operationAllowance: { ...allowance, maxTokens: 32000, maxCalls: 1, maxSteps: 1 } }, signal);
 
     if (billing === "unknown" || billing === "schema_unknown" || billing === "library_unknown") {
       assert.notEqual(stage.status, "ready");

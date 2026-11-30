@@ -12,7 +12,7 @@ import { enqueueToolLearningPlan, waitingToolJobReady } from "./pipeline-queue.j
 import { nominateToolLearningSource } from "./learning-funding.js";
 import { savePipelineAsset } from "./pipeline-assets.js";
 import { createToolCentralLearning } from "./central-learning.js";
-import { acquisitionRecoveryFixture } from "../testing/acquisition-recovery-fixture.js";
+import { acquisitionRecoveryFixture } from "../../../../../testing/agent-learning/tool/acquisition-recovery-fixture.js";
 import { acquisitionAdaptationResultId } from "../domain/evolution/acquisition-identity.js";
 import { toolInternalRecipeVersionId, toolLearningDecisionVersionId } from "../domain/evolution/decision-identity.js";
 import type { ToolLearningDecision } from "../domain/evolution/learning-plan.js";

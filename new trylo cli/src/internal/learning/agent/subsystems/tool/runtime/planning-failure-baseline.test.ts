@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feedbackInquiryFixture } from "../testing/feedback-inquiry-fixture.js";
+import { feedbackInquiryFixture } from "../../../../../testing/agent-learning/tool/feedback-inquiry-fixture.js";
 import { createToolLearningFunding } from "./learning-funding.js";
 import { workToolLearningPipeline, type ToolPipelineServices } from "./pipeline-worker.js";
 import { nextToolLearningDispatch, resultForJob } from "./pipeline-queue.js";

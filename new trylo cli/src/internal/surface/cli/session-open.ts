@@ -1,5 +1,5 @@
 import { createCompactionService } from "../../compaction/service.js";
-import { createNdjsonSessionStore } from "../../adapters/session-store/ndjson.js";
+import { createNdjsonSessionStore, recoverSessionRecordView } from "../../adapters/session-store/ndjson.js";
 import {
   loadSessionMeta,
   saveSessionMeta,
@@ -178,7 +178,22 @@ async function openExistingSession(
     };
   }
 
-  const recovered = await store.read();
+  // Decode and checksum-verify the journal ONCE under the writer lock, then derive
+  // both recovery state and prompt projection from that single snapshot.
+  const records = await store.readRecords();
+  if (!records.ok) {
+    await store.release();
+    return {
+      kind: "failed",
+      failure: fail(
+        EXIT_CODES.CONFIG,
+        `session ${sessionId} is not recoverable: ${records.code}`,
+        "start a new session; a session that cannot be proven intact is never partially replayed",
+      ),
+    };
+  }
+
+  const recovered = recoverSessionRecordView(records.view);
   if (!recovered.ok) {
     await store.release();
     return {
@@ -232,13 +247,6 @@ async function openExistingSession(
         ),
       };
     }
-  }
-
-  const records = await store.readRecords();
-  if (!records.ok) {
-    await store.release();
-    return { kind: "failed", failure: fail(EXIT_CODES.CONFIG,
-      `session ${sessionId} records cannot be read: ${records.code}`, "start a new session; unreadable records are never treated as empty history") };
   }
 
   const stored = records.view.records;

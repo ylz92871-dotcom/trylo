@@ -1,3 +1,7 @@
+import { artifactPolicyFor } from "../../integration/user-learning/artifact-runtime.js";
+import { selectExplicitPolicy } from "../../integration/user-learning/runtime-explicit-policy.js";
+import type { EditSurface } from "../../learning/domains/user/artifact-edit.js";
+import { readEditArtifact } from "../../integration/user-learning/artifact-edit-files.js";
 import path from "node:path";
 import {
   createFileFactStore,
@@ -12,7 +16,8 @@ import {
   type UserMemoryTurn,
 } from "../../integration/user-learning/index.js";
 import { DEFAULT_METHOD_GRANT } from "../../learning/method/contracts.js";
-import { decideScopeV2 } from "../../learning/domains/user/scope-v2.js";
+import type { PolicyDimension } from "../../learning/domains/user/contracts.js";
+import { decideScopeV2, fingerprintScopeV2 } from "../../learning/domains/user/scope-v2.js";
 import {
   createCeilingBudgetPort,
   createFlagCollectionPort,
@@ -49,6 +54,21 @@ export function userLearningRoot(
 export const USER_POLICY_CEILING_CHARS = DEFAULT_METHOD_GRANT.slotChars;
 
 /** 宿主交给组合根的那半个用户学习开关。 */
+/** A Desktop request can narrow this turn without changing central/Agent authorization. */
+export function userLearningTurnMode(env: Readonly<Record<string, string | undefined>>): "off" | "collect_only" | "active" {
+  const value = env["TRYLO_USER_LEARNING_TURN"];
+  return value === "off" || value === "collect_only" ? value : "active";
+}
+
+function userLearningDimensionFilter(env: Readonly<Record<string, string | undefined>>): (dimension: PolicyDimension) => boolean {
+  const value = env["TRYLO_USER_LEARNING_TURN"];
+  const filter = value === undefined ? null : /^(allow|deny):(.+)$/u.exec(value);
+  if (!filter) return () => true;
+
+  const dimensions = new Set(filter[2]?.split(","));
+  return (dimension) => filter[1] === "allow" ? dimensions.has(dimension) : !dimensions.has(dimension);
+}
+
 export type UserLearningHost = {
   readonly homeDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -66,11 +86,13 @@ export type UserLearningHost = {
  * 以后实现这四份接口即接管——`UserLearningHost` 里没有一处能表达「谁来管」，那个
  * 问题的答案在调用方（测试用 stub，生产用这份默认）。
  */
-export function createUserLearningRuntimeFor(host: UserLearningHost): UserLearningRuntime {
+export function createUserLearningRuntimeFor(host: UserLearningHost,
+  artifact?: { readonly workspaceRoot: string; readonly taskId?: string }): UserLearningRuntime {
+  const conversationId = host.env["TRYLO_DESKTOP_CONVERSATION_ID"];
   return createUserLearningRuntime({
     ports: {
       collection: createFlagCollectionPort(true),
-      budget: createCeilingBudgetPort(USER_POLICY_CEILING_CHARS),
+      budget: createCeilingBudgetPort(userLearningTurnMode(host.env) === "collect_only" ? 0 : USER_POLICY_CEILING_CHARS),
       workOrder: createLocalWorkOrderPort(true, USER_POLICY_CEILING_CHARS),
       ledger: createFileLedgerPort(userLearningRoot(host.homeDir, host.env)),
     },
@@ -79,7 +101,32 @@ export function createUserLearningRuntimeFor(host: UserLearningHost): UserLearni
     now: host.now,
     warn: host.warn,
     policyMode: "learned",
+    ...(artifact === undefined ? {} : { artifactHost: {
+      surface: host.env["TRYLO_TEAM_SURFACE"] === "work" ? "work" as const : "code" as const,
+      ...(conversationId ? { conversationId } : {}),
+      ...(artifact.taskId === undefined ? {} : { taskId: artifact.taskId }),
+      readArtifact: relative => readEditArtifact(artifact.workspaceRoot, relative),
+    } }),
+    mayApply: userLearningDimensionFilter(host.env),
   });
+}
+
+/** Project the same scoped advisory through the frozen Team member translation. */
+export function teamUserStandardFor(host: UserLearningHost, surface: EditSurface, task: string): string | undefined {
+  if (userLearningTurnMode(host.env) !== "active") return undefined;
+  const read = createFileLedgerPort(userLearningRoot(host.homeDir, host.env)).readOnline?.();
+  if (!read?.ok || read.unreadable > 0) return undefined;
+  const identity = decideScopeV2({ workspaceId: host.workspaceId }).identity;
+  const scopeFingerprint = fingerprintScopeV2(identity);
+  const at = host.now();
+  const explicit = selectExplicitPolicy({ records: read.records, userId: identity.userId, workspaceId: host.workspaceId,
+    at, scopeFingerprint, taskText: task });
+  if (explicit.state !== "uncovered") return undefined;
+  const policy = artifactPolicyFor({ records: read.records, scope: scopeFingerprint, surface, task, at });
+  const allowed = userLearningDimensionFilter(host.env);
+  const instruction = policy?.policies.find(value => allowed(value.rule.domain))?.rule.instruction;
+  return instruction === undefined ? undefined
+    : `Advisory deliverable standard for this task: ${instruction} Follow explicit instructions and run all required validation.`;
 }
 
 /** Independent central composition uses the same private ledger as normal task capture. */

@@ -117,10 +117,7 @@ export function canonicalObservations(input: ReadonlyArray<MethodObservation>): 
 }
 
 export function evidenceOf(input: ReadonlyArray<MethodObservation>, selection: EvidenceSelection): EvidenceSummary {
-  const selected = canonicalObservations(input).filter(item => item.versionId === selection.versionId &&
-    (selection.scopeId === undefined || item.scopeId === selection.scopeId) &&
-    item.sequence > (selection.sinceSequence ?? -1) && item.source === (selection.source ?? "self_report") &&
-    matchesExecutionBasis(item, selection.executionBasis ?? { kind: "source" }));
+  const selected = selectedEvidence(input, selection);
   const observations: MethodObservation[] = [];
   const correlations = new Set<string>();
   let unknown = 0;
@@ -206,4 +203,11 @@ function boundedText(value: unknown, cap: number): value is string {
 
 function nonnegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function selectedEvidence(input: readonly MethodObservation[], selection: EvidenceSelection): MethodObservation[] {
+  return canonicalObservations(input).filter(item => item.versionId === selection.versionId &&
+    (selection.scopeId === undefined || item.scopeId === selection.scopeId) &&
+    item.sequence > (selection.sinceSequence ?? -1) && item.source === (selection.source ?? "self_report") &&
+    matchesExecutionBasis(item, selection.executionBasis ?? { kind: "source" }));
 }

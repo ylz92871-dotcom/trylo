@@ -9,7 +9,7 @@ import { toolLearningDecisionVersionId } from "../domain/evolution/decision-iden
 import { toolLearningFundingIdentity } from "../domain/evolution/funding-identity.js";
 import type { ToolLearningDecision } from "../domain/evolution/learning-plan.js";
 import { toolLearningJobId, type ToolLearningPlan } from "../domain/evolution/pipeline.js";
-import { acquisitionRecoveryFixture } from "../testing/acquisition-recovery-fixture.js";
+import { acquisitionRecoveryFixture } from "../../../../../testing/agent-learning/tool/acquisition-recovery-fixture.js";
 import { recordToolAcquisitionFailure } from "./acquisition-failure.js";
 import { createToolLearningFunding } from "./learning-funding.js";
 import { savePipelineAsset } from "./pipeline-assets.js";

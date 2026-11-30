@@ -61,7 +61,10 @@ test("actual workflow and skill producer addresses recover original cross-sessio
     const recovered = await retrieveContentPacket({ ...source.value.batch, scope: "repo:a", domain: "workflow", boardSequence: 0, focus: workflowIssue }, source.value.source, new AbortController().signal);
     assert.ok(recovered.ok);
     assert.ok(recovered.value.requirements.some(row => row.requirement.includes("original snapshot")));
-    assert.equal(sessionSourceAddressesForIssue(workflowIssue).length, 0, "workflow budget IDs are never treated as turns");
+    const workflowCatalog = sessionSourceAddressCatalogForIssue(workflowIssue);
+    assert.ok(workflowCatalog.entries.length > 0, "actual producer evidence retains its explicit journal addresses");
+    assert.ok(!workflowCatalog.entries.some(entry => entry.ref === sessionTaskAddress("workflow-learning-budget-opaque")), "workflow budget identifiers never become journal turns");
+    assert.ok(workflowCatalog.entries.every(entry => entry.role === "original_report_explicit_session_address"), "workflow budget IDs never become fallback turns");
     const toolRef = projected.value.evidence.find(row => row.kind !== "user_input")!.ref;
     const toolPage = await source.value.source.readMaterial(toolRef, new AbortController().signal);
     assert.ok(toolPage.ok);

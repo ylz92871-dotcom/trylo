@@ -2,10 +2,10 @@ import { shortId } from "../../../../domains/shared/hash.js";
 import { parentVersionFor, variantOf, withVariant } from "../assets/archive.js";
 import { familiesOf } from "./board-ledger.js";
 import type { BoardState } from "./board.js";
-import type { MethodRelease } from "../domain/contracts.js";
+import type { MethodRelease, MethodCard } from "../domain/contracts.js";
 import type { GateVerdict } from "../domain/gate.js";
 import { nicheOf } from "../domain/niche.js";
-import type { MethodBeatReport, MethodFeedbackNotice, MethodFieldingNotice } from "../port.js";
+import type { ArchiveWriteResult, MethodBeatReport, MethodFeedbackNotice, MethodFieldingNotice } from "../port.js";
 import { vocabularyOf } from "../domain/vocabulary.js";
 
 /**
@@ -64,14 +64,7 @@ export async function commitAdmitted(
     return;
   }
 
-  if (written.variants !== undefined) {
-    state.archive = written.variants;
-  } else if (!written.duplicate) {
-    state.archive = withVariant(
-      state.archive,
-      variantOf({ versionId, proposalId, card, accounting: [] }),
-    );
-  }
+  adoptCommittedVariant(state, card, versionId, proposalId, written);
 
   // 追加就在这一刻进词表：卡进不去，词也进不去，所以不需要第二条写入路径。
   state.vocabulary = vocabularyOf(state.archive);
@@ -92,6 +85,20 @@ export async function commitAdmitted(
     additions: verdict.additions.map((addition) => addition.id).join("+"),
     duplicate: written.duplicate,
   });
+}
+
+/** Adopt the canonical writer's post-commit projection; duplicate admission never creates a second card. */
+function adoptCommittedVariant(state: BoardState, card: MethodCard, versionId: string, proposalId: string,
+  written: Extract<ArchiveWriteResult, { readonly ok: true }>): void {
+  if (written.variants !== undefined) {
+    state.archive = written.variants;
+  } else if (!written.duplicate) {
+    state.archive = withVariant(
+      state.archive,
+      variantOf({ versionId, proposalId, card, accounting: [] }),
+    );
+  }
+
 }
 
 /**

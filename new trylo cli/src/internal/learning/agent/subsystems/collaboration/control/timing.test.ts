@@ -95,7 +95,7 @@ test("model local wait ceiling is 540s while unified work, lease and PA metadata
   assert.equal(result.result?.kind, "failed");
   assert.equal(result.result?.kind === "failed" ? result.result.reason : undefined, "learning_model_timeout");
   assert.equal(slow.calls(), 1);
-  assert.deepEqual(centralLearningSpent(h.state().centralLearningGrants![0]!), { tokens: 120, calls: 1, steps: 1 });
+  assert.deepEqual(centralLearningSpent(h.state().centralLearningGrants![0]!), { tokens: allowance.maxTokens, calls: 1, steps: 1 });
   assert.ok(step.entries.every(timer => timer.cancelled));
   assert.ok(work.entries.every(timer => timer.cancelled));
   const service = createPersonalAgentCollaboration({ control, scope, turnId: "turn", allowance, currentResources: async () => ({ view: {}, revision: "r1" }) });
@@ -133,7 +133,7 @@ test("actual work deadline aborts the original worker signal then settles known 
   assert.equal(h.state().centralLearningGrants!.length, 1);
   assert.deepEqual(h.state().centralLearningGrants![0]!.allowance, allowance);
   assert.equal(h.state().centralLearningGrants![0]!.status, "closed");
-  assert.deepEqual(centralLearningSpent(h.state().centralLearningGrants![0]!), { tokens: 120, calls: 1, steps: 1 });
+  assert.deepEqual(centralLearningSpent(h.state().centralLearningGrants![0]!), { tokens: allowance.maxTokens, calls: 1, steps: 1 });
   assert.equal((await control.dispatch({ scope })).ok, true);
   assert.equal(slow.calls(), 1);
   assert.ok(step.entries.every(timer => timer.cancelled));

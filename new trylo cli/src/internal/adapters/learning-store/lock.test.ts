@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +60,38 @@ test("live, unknown and failed probes never reclaim the owner or change lock byt
     assert.equal(readFileSync(file, "utf8"), before);
     assertBusy(file, { probe: () => { throw Object.assign(new Error("denied"), { code: "EPERM" }); } });
     assert.equal(readFileSync(file, "utf8"), before);
+  }
+});
+
+test("a competing intent open denial is contention while a main-lock IO denial remains unavailable", t => {
+  for (const actor of ["intent", "writer"] as const) {
+    const file = fixture(), target = actor === "intent" ? `${file}.intent-other-owner-token` : file;
+    const bytes = JSON.stringify({ formatVersion: 1, role: actor, pid: 42, token: "other-owner-token" });
+    writeFileSync(target, bytes);
+    const originalOpen = fs.openSync;
+    let reached = 0;
+    const mocked = t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
+      if (String(args[0]) === target && args[1] === "r") {
+        reached++;
+        throw Object.assign(new Error("injected intent/delete-pending open denial"), { code: "EPERM" });
+      }
+      return originalOpen(...args);
+    });
+    syncBuiltinESMExports();
+
+    try {
+      const result = createFileBoardStore(path.dirname(file));
+      assert.equal("apply" in result, false, "unreadable lock evidence cannot authorize a writer");
+      assert.equal(!("apply" in result) && result.reason, actor === "intent" ? "multi_writer" : "board_unavailable");
+      assert.ok(reached > 0, "inject the same open operation observed in the real four-process failure");
+      assert.equal(existsSync(path.join(path.dirname(file), "board-events.ndjson")), false);
+      if (actor === "intent") assert.equal(existsSync(file), false);
+    } finally {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    }
+
+    assert.equal(readFileSync(target, "utf8"), bytes, "unknown owner facts must remain byte-for-byte intact");
   }
 });
 

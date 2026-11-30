@@ -99,7 +99,9 @@ test("considered opportunity addresses leave room for the next original issue wh
     [originals[32]!.issueId], "the first 32 considered but unread notices must not hide the 33rd new issue");
   assert.equal(next.hasMore, false, "the source directory must not count old considered addresses as unread discovery backlog");
   assert.deepEqual(query.sourceRefs, [], "discovery fairness must not advance the read cursor");
-  assert.ok(initial.sourceRefs.every(ref => !next.sourceRefs.includes(ref)), "old notice identities remain unacknowledged rather than being delivered again");
+  const initialIssueNotices = initial.sourceRefs.filter(ref => !ref.startsWith("central-runtime-constraint:"));
+  assert.ok(initialIssueNotices.every(ref => !next.sourceRefs.includes(ref)), "old issue notice identities remain unacknowledged rather than being delivered again");
+  assert.ok(next.sourceRefs.some(ref => ref.startsWith("central-runtime-constraint:")), "standing scope constraints remain available independently of opportunity consideration");
 
   const originalBodyRef = consideredSourceRefs[0]!;
   const originalBody = await source.read(scope, [originalBodyRef], 12000, signal);

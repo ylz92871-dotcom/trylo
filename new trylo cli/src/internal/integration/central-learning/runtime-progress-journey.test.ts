@@ -11,6 +11,7 @@ import { createCentralLearningDriver } from "./runtime-driver.js";
 import { createCentralOrganizationService } from "./organization-service.js";
 import { createCentralRuntimeOrganization } from "./runtime-organization.js";
 import { createCentralRuntimeStore } from "./runtime-store.js";
+import { createCentralDeliberationReceiptsAtRoot } from "./deliberation-receipts.js";
 import { readOrganizationFeedbackMaterial } from "./organization-feedback-material.js";
 
 const scope = "workspace:runtime-progress-journey", now = () => "2026-11-05T00:00:00.000Z";
@@ -42,7 +43,6 @@ test("an actual prerequisite read repairs both publication gaps, supports knowle
     const configuration = { schemaVersion: 1, configurationRef: "configuration:explicit", authorizationRef: "authorization:explicit", allowance } as const;
     const input = { scope, configuration, signal, wake: { reason: "original-source", sourceRefs: [] }, publish() {} };
     let calls = 0, prior: CentralLearningIntentDraft | undefined;
-    const receipts = new Map<string, { request: CentralDeliberationRequest; output: CentralDeliberationOutput }>();
     const model = {
       async deliberate(request: CentralDeliberationRequest): Promise<CentralDeliberationOutput> {
         calls++;
@@ -95,14 +95,14 @@ test("an actual prerequisite read repairs both publication gaps, supports knowle
               after: "Read the unknown declared schema prerequisite first", reason: "The unknown-premise condition holds; the verified-schema exception does not" }] } };
         }
 
-        receipts.set(request.operation.operationId, { request, output });
+        await createCentralDeliberationReceiptsAtRoot({ ...options, budgetId: request.budgetId }).save({ request, output }, signal);
         return output;
       },
 
-      async inspect(query: { operationId: string }) {
-        const receipt = receipts.get(query.operationId);
+      async inspect(query: { operationId: string; budgetId: string }) {
+        const receipt = await createCentralDeliberationReceiptsAtRoot({ ...options, budgetId: query.budgetId }).read(query.operationId, signal);
         return receipt === undefined ? { status: "not_sent" as const, sourceRefs: [] }
-          : { status: "returned" as const, ...receipt, deliveryRef: `scripted-transport-delivery:${query.operationId}`, sourceRefs: [] };
+          : { status: "returned" as const, ...receipt };
       },
     };
     const make = () => {

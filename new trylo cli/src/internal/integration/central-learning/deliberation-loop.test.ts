@@ -221,7 +221,7 @@ test("real central driver reads an original later page, resumes on the same root
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const blocked = await noRoom.drive(input);
     assert.equal(blocked.state, "waiting");
-    assert.equal(blocked.reason, "central_deliberation_new_source_context_capacity");
+    assert.equal(blocked.reason, "central_deliberation_source_progress_capacity");
   }
 
   assert.equal(wires.length, 2, "no source notice delivered means no paid automatic agenda, including repeated wakes");

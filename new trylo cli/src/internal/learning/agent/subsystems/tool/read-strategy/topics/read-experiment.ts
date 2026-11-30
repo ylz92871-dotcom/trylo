@@ -8,6 +8,7 @@ import { createReadTopicDemandPolicy } from "./read-demand.js";
 import { fields, identity, sequence } from "../../../../../../validation/json-shape.js";
 import { boundedOperation } from "../../../../../../integration/shared/bounded-operation.js";
 import type { createReadStrategyRuntime } from "../runtime/runtime.js";
+import type { ReadStrategyBoardReader } from "../runtime/archive.js";
 import { readStrategyConditions } from "../runtime/sensor.js";
 import { topicProbeExpectationKeys, matchesPairedTopicExperiment, type TopicProbeExpectation, type TopicCalibrationExpectation,
   type TopicPairedOutcome, type TopicPairedProbe, type TopicExperimentRegistration, type TopicLearningConfiguration }
@@ -24,7 +25,7 @@ type ReadFeedbackRuntime = Pick<ReturnType<typeof createReadStrategyRuntime>, "r
 /** A central host's explicit pool configuration, never an automatic budget renewal. */
 export type ReadTopicPoolConfiguration = Pick<TopicLearningConfiguration["policy"], "poolId" | "totalQuota">;
 
-type Options = { readonly boardRoot: string; readonly scope: string; readonly collect: () => boolean; readonly nowMs?: () => number;
+type Options = { readonly readBoard: ReadStrategyBoardReader; readonly scope: string; readonly collect: () => boolean; readonly nowMs?: () => number;
   readonly pool?: ReadTopicPoolConfiguration };
 
 type Captured = Pick<ReadRoutingOpportunity, "executionId" | "conditions" | "requiredBytes" | "trial">;
@@ -90,10 +91,10 @@ export function createDefaultReadTopicConfiguration(options: Options): {
   const calls = new Map<string, { readonly expected: string; readonly promise: Promise<string> }>();
   const cache = new Map<string, { readonly expected: string; readonly outcome: TopicPairedOutcome }>();
   const conditions = () => queue.values().next().value?.conditions;
-  const decision = createReadTopicDecisionPolicy({ boardRoot: options.boardRoot, scope, policy, enabled: collect,
+  const decision = createReadTopicDecisionPolicy({ readBoard: options.readBoard, scope, policy, enabled: collect,
     conditionHash: conditionHashOf,
     conditions });
-  const demandPolicy = createReadTopicDemandPolicy({ boardRoot: options.boardRoot, scope, enabled: collect, conditions,
+  const demandPolicy = createReadTopicDemandPolicy({ readBoard: options.readBoard, scope, enabled: collect, conditions,
     horizon: DEMAND_HORIZON, windowSize: DEMAND_WINDOW, prior: { alpha: 1, beta: 1 } });
   const stopped = (signal: AbortSignal) => signal.aborted || !collect();
 
@@ -349,11 +350,11 @@ export function createDefaultReadTopicConfiguration(options: Options): {
       return saved?.expected === canonicalJson(expected) ? saved.outcome : undefined;
     },
     readFeedback(ref: string, signal: AbortSignal) {
-      return readReadTopicFeedback({ boardRoot: options.boardRoot, scope, experimentRef: descriptor.ref,
+      return readReadTopicFeedback({ readBoard: options.readBoard, scope, experimentRef: descriptor.ref,
         experimentVersion: descriptor.version, utilityUnit: UTILITY_UNIT, enabled: collect }, ref, signal);
     },
     readFeedbackBatch(refs: readonly string[], signal: AbortSignal) {
-      return readReadTopicFeedbackBatch({ boardRoot: options.boardRoot, scope, experimentRef: descriptor.ref,
+      return readReadTopicFeedbackBatch({ readBoard: options.readBoard, scope, experimentRef: descriptor.ref,
         experimentVersion: descriptor.version, utilityUnit: UTILITY_UNIT, enabled: collect }, refs, signal);
     },
   });

@@ -3,7 +3,7 @@ import test from "node:test";
 import { contentHashOf } from "../../../../control/hash.js";
 import { decodeToolLearningResult } from "../domain/evolution/pipeline.js";
 import { recordOf } from "../domain/evolution/parse.js";
-import { feedbackInquiryFixture } from "../testing/feedback-inquiry-fixture.js";
+import { feedbackInquiryFixture } from "../../../../../testing/agent-learning/tool/feedback-inquiry-fixture.js";
 import { planForJob, resultForJob, waitingToolJobReady } from "./pipeline-queue.js";
 
 test("new fingerprint policy wakes for real host facts while legacy hash differences require explicit manual work", async t => {

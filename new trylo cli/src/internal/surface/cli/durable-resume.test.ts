@@ -33,6 +33,18 @@ for (const type of ["effect_issued", "compact"] as const) {
       });
       await store.release();
       const opened = await openSession(ctx, { resume: "s", message: [], readStdin: false }, fingerprint);
+      if (type === "effect_issued") {
+        assert.equal(opened.kind, "resume", "an uncertain historical action must not lock the conversation");
+        if (opened.kind !== "resume") return;
+        assert.match(opened.continuationNotice ?? "", /unknown|uncertain|tool:c/i);
+        const original = await opened.session.read();
+        assert.ok(original.ok);
+        assert.deepEqual(original.session.reconcileRequired, ["tool:c"]);
+        assert.equal(original.session.transcript.some(item => item.kind === "tool_result" && item.outcome === "succeeded"), false);
+        await opened.session.release();
+        assert.equal(existsSync(path + ".lock"), false);
+        return;
+      }
       if (opened.kind === "resume") await opened.session.release();
 
       assert.equal(opened.kind, "failed");

@@ -70,8 +70,10 @@ for (const [name, wire] of cases) {
 
     assert.equal(executions, 0, "tentative tools cannot produce effects before an accepted response");
     assert.equal(approvals, 0, "a failed response must not ask the user to approve its tools");
-    assert.equal(requests, 1, "a failed response must not start a follow-up");
-    assert.notEqual(result.state.terminalReason, "completed");
+    const recoverable = name.startsWith("incomplete");
+    assert.equal(requests, recoverable ? 2 : 1, "explicit truncation can continue without executing tentative calls");
+    if (recoverable) assert.equal(result.state.terminalReason, "completed");
+    else assert.notEqual(result.state.terminalReason, "completed");
     assert.equal(result.envelopes.filter(event => event.kind === "terminal").length, 1);
     const resumed = await exercise(text("RESUMED") + completed, "responses", result.transcript);
 
@@ -90,8 +92,9 @@ for (const reason of [undefined, "length", "content_filter", "error", "unrecogni
 
     assert.equal(executions, 0);
     assert.equal(approvals, 0);
-    assert.equal(requests, 1);
-    assert.notEqual(result.state.terminalReason, "completed");
+    assert.equal(requests, reason === undefined ? 1 : 2);
+    if (reason === undefined) assert.notEqual(result.state.terminalReason, "completed");
+    else assert.equal(result.state.terminalReason, "completed", "an explicit rejected finish can be corrected by the next response");
   });
 }
 

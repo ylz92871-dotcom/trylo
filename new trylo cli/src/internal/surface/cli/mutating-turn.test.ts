@@ -144,11 +144,13 @@ test("a non-interactive run denies the write and leaves no file", async () => {
   try {
     const scenario = scenarioFor(root, [{ resolution: "denied", scope: "once" }]);
     const result = await runTurn(
-      { ...scenario.ports, provider: createFakeProvider([writeCall("call-1", "never.txt", "x")]) },
+      { ...scenario.ports, provider: createFakeProvider([writeCall("call-1", "never.txt", "x"), finalStage("The write was refused; the file was not created.")]) },
       { sessionId: "s", turnId: "t", correlationId: "c", text: "write a file" },
     );
 
-    assert.equal(result.state.terminalReason, "failed");
+    assert.equal(result.state.terminalReason, "completed");
+    assert.equal(scenario.executed(), 0);
+    assert.equal(result.iterations, 2, "the refusal returns to the model");
     assert.equal(existsSync(join(root, "never.txt")), false);
     const kinds = kindsOf(result.envelopes);
 
@@ -184,10 +186,10 @@ test("a call the sandbox refuses never reaches the permission port", async () =>
 });
 
 /**
- * The third identical call goes back for approval, and when the answer is no it
- * does not run: two side effects, one more prompt.
+ * A session grant remains authoritative across repeated calls. Repetition alone
+ * cannot silently revoke it or impose another approval prompt.
  */
-test("a model repeating itself is stopped on the third call", async () => {
+test("repeated calls retain the user session grant without an invented retry cap", async () => {
   const root = tempRoot();
   try {
     const scenario = scenarioFor(root, [
@@ -209,9 +211,9 @@ test("a model repeating itself is stopped on the third call", async () => {
       { sessionId: "s", turnId: "t", correlationId: "c", text: "loop" },
     );
 
-    assert.equal(scenario.executed(), 2);
-    assert.equal(scenario.asked(), 2);
-    assert.equal(result.state.terminalReason, "failed");
+    assert.equal(scenario.executed(), 3);
+    assert.equal(scenario.asked(), 1);
+    assert.equal(result.state.terminalReason, "completed");
     assert.equal(readFileSync(join(root, "loop.txt"), "utf8"), "same");
   } finally {
     rmSync(root, { recursive: true, force: true });

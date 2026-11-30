@@ -1,15 +1,8 @@
 import { EXIT_CODES, type ExitCode } from "../../protocol/cli-stream.js";
-import type { LearningSwitch, RunCommandOptions } from "./args.js";
+import type { LearningSwitch } from "./args.js";
 import type { CliContext } from "./context.js";
 import type { CliSink } from "./render.js";
-import {
-  isRunFailure,
-  prepareRun,
-  reportFailure,
-  runOneTurn,
-  type RunFailure,
-  type RunScaffold,
-} from "./run-command.js";
+import { isRunFailure, reportFailure, runOneTurn, type RunFailure, type RunScaffold } from "./run-command.js";
 import { parseSlash, slashHelpText, type SlashInvocation } from "./slash.js";
 import { expandSkillSlash } from "./skill-slash.js";
 import { sessionLearningOptions, replSessionOptions, type SessionLearningOptions } from "./session-learning-options.js";
@@ -19,65 +12,15 @@ import { compactNote, compactSession } from "./compact-session.js";
 import { doctorText, runDoctor } from "./doctor-run.js";
 import { prepareInput } from "./mention.js";
 import { journalRecordsOf, statusLines, usageLines } from "./session-info.js";
-import type { TurnOutcome } from "./host.js";
 import { scaffoldAfterTurn } from "./turn-threading.js";
 import { answerQuestionInput } from "./question-input.js";
 import { switchRunConnection } from "./connection-switch.js";
-import { lineIoOf, type TuiIo } from "./tui/io.js";
+import { lineIoOf } from "./tui/io.js";
 import { runConnectForm } from "./tui/connection-ui.js";
 import { runModelMenu } from "./tui/model-menu.js";
 import { settingsText } from "./settings-view.js";
-import {
-  runPermissionAllow,
-  runPermissionDeny,
-  runPermissionGrants,
-  runPermissionMode,
-  runPermissionRevoke,
-} from "./tui/permission-ui.js";
-
-
-/**
- * Interactive REPL.
- *
- * It owns no loop of its own: every turn goes through the same run host as
- * `trylo run`, and the conversation history advances by feeding the previous
- * turn's transcript back in. The REPL always persists, so `/resume` and
- * `trylo session list` have something real to point at.
- */
-
-type Mode = "interactive" | "non_interactive";
-
-function isTurnOutcome(value: TurnOutcome | RunFailure): value is TurnOutcome {
-  return "result" in value;
-}
-
-async function openReplSession(
-  ctx: CliContext,
-  sink: CliSink,
-  mode: Mode,
-  options: RunCommandOptions,
-): Promise<RunScaffold | RunFailure> {
-  // The warm layer rides on the scaffold (`prepareRun` builds one), so every
-  // turn in this shell shares one provider — and a run that makes one turn is
-  // untouched by the layer existing.
-  return prepareRun(ctx, { options, sink, permissionMode: mode });
-}
-
-/** Slash outcomes distinguish a failed new session from a failed resume. */
-type SlashResult =
-  | { readonly kind: "continue" }
-  | { readonly kind: "exit" }
-  | { readonly kind: "replaced"; readonly scaffold: RunScaffold; readonly note: string }
-  | { readonly kind: "fatal"; readonly failure: RunFailure }
-  | { readonly kind: "soft_failure"; readonly failure: RunFailure };
-
-type SlashDeps = {
-  readonly ctx: CliContext;
-  readonly sink: CliSink;
-  readonly mode: Mode;
-  readonly scaffold: RunScaffold;
-  readonly io: TuiIo;
-};
+import { runPermissionAllow, runPermissionDeny, runPermissionGrants, runPermissionMode, runPermissionRevoke } from "./tui/permission-ui.js";
+import { type Mode, isTurnOutcome, openReplSession, type SlashResult, type SlashDeps } from "./repl-session.js";
 
 /**
  * Run one table-driven slash command.

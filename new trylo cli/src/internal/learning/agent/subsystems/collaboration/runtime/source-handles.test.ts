@@ -82,10 +82,10 @@ async function scenario(invalid: boolean) {
     }, publishExperience: store.publishExperience });
   const result = await control.dispatch({ scope });
   assert.ok(result.ok);
-  assert.equal(calls, 1);
+  assert.equal(calls, invalid ? 2 : 1, "invalid aliases are returned as repair feedback under the same original allowance");
   assert.equal(state.centralLearningGrants!.length, 1);
   assert.deepEqual(state.centralLearningGrants![0]!.allowance, allowance);
-  assert.deepEqual(centralLearningSpent(state.centralLearningGrants![0]!), { tokens: 120, calls: 1, steps: 1 });
+  assert.deepEqual(centralLearningSpent(state.centralLearningGrants![0]!), { tokens: 120 * calls, calls, steps: calls });
 
   return { state, result, initial, supplied, expectedHandles };
 }

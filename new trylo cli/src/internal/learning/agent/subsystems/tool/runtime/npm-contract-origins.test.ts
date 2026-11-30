@@ -3,7 +3,7 @@ import test from "node:test";
 import { contentHashOf } from "../../../../control/hash.js";
 import type { ToolEvolutionRequest } from "../domain/evolution/contracts.js";
 import { decodeNpmLearningContract } from "../domain/evolution/npm-learning.js";
-import { npmContractDataFixture, npmObservedFacts, npmFrozenDataFixture, npmApprovedOracleData } from "../testing/npm-contract-data-fixture.js";
+import { npmContractDataFixture, npmObservedFacts, npmFrozenDataFixture, npmApprovedOracleData } from "../../../../../testing/agent-learning/tool/npm-contract-data-fixture.js";
 import { npmContractGrounding } from "./npm-contract-grounding.js";
 import { canonicalNpmContractOrigins } from "./npm-contract-origins.js";
 

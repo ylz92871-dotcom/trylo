@@ -224,14 +224,15 @@ test("the normal central command route accepts budget JSON while a stopped owner
 });
 
 function commandProcess(workspace: string, home: string, input: unknown): Promise<Record<string, unknown>> {
-  const main = new URL("../../../cmd/trylo/main.ts", import.meta.url).href;
+  const sourceMode = import.meta.url.endsWith(".ts");
+  const main = new URL(`../../../cmd/trylo/main.${sourceMode ? "ts" : "js"}`, import.meta.url).href;
   const loader = new URL("../../../../scripts/skill-learning/source-loader.mjs", import.meta.url).href;
   // main.ts intentionally auto-starts only the packaged main.js name. Invoke its
   // actual exported entry with real argv/stdin and its default process context.
   const entry = `const { main } = await import(${JSON.stringify(main)}); process.exitCode = await main(process.argv.slice(1));`;
 
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--experimental-transform-types", "--import", loader, "--input-type=module", "--eval", entry,
+    const child = spawn(process.execPath, [...(sourceMode ? ["--experimental-transform-types", "--import", loader] : []), "--input-type=module", "--eval", entry,
       "learn", "central", "runtime", "-"], { cwd: workspace, env: { ...process.env, TRYLO_HOME: home }, windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"], timeout: 20000 });
     let stdout = "", stderr = "";

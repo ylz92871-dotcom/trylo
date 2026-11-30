@@ -6,6 +6,7 @@ import type { MemoryImportOptions } from "./args-memory.js";
 import { createFileFactStore, importLegacyFacts, decodeLegacyDocument, deleteUserMemory } from "../../integration/user-learning/index.js";
 import { USER_FACTS_FILE } from "../../integration/user-learning/facts-file.js";
 import { USER_LEDGER_FILE } from "../../integration/user-learning/ledger-file.js";
+import { compactArtifactHistory } from "../../integration/user-learning/ledger-maintenance.js";
 import { userLearningRoot } from "./user-learning-config.js";
 import { visibleFacts } from "../../learning/domains/user/memory-fact.js";
 import { decideScopeV2 } from "../../learning/domains/user/scope-v2.js";
@@ -26,7 +27,14 @@ function storeFor(ctx: CliContext) {
 
 /** Explicit local maintenance; preserves consumed command IDs and retraction tombstones. */
 export function handleMemoryCompact(ctx: CliContext, options: { readonly json: boolean }): ExitCode {
-  const result = storeFor(ctx).compact();
+  const facts = storeFor(ctx).compact();
+  const edits = facts.ok ? compactArtifactHistory(userLearningRoot(ctx.homeDir, ctx.env), ctx.now()) : undefined;
+  const result = edits?.ok === false ? edits : facts;
+
+  if (options.json && facts.ok && edits?.ok && edits.removed > 0) {
+    ctx.stdout(`${JSON.stringify({ ...facts, artifactRecordsRemoved: edits.removed })}\n`);
+    return EXIT_CODES.OK;
+  }
 
   if (options.json) ctx.stdout(`${JSON.stringify(result)}\n`);
   else if (result.ok) ctx.stdout(`compacted user memory: ${result.before} → ${result.after} records\n`);

@@ -1,7 +1,7 @@
 export * from "./domain/index.js";
 export { createReadStrategyRuntime } from "./runtime/runtime.js";
 export type { ReadStrategyRuntimeOptions } from "./runtime/runtime.js";
-export { readStrategyBoard, latestReadStrategyAsset, readStrategyPolicyOf } from "./runtime/archive.js";
+export { latestReadStrategyAsset, readStrategyPolicyOf } from "./runtime/archive.js";
 export { readStrategyConditions, readStrategyCheck, readStrategyExecution } from "./runtime/sensor.js";
 export { createDefaultReadTopicConfiguration } from "./topics/read-experiment.js";
 export type { ReadTopicPoolConfiguration } from "./topics/read-experiment.js";

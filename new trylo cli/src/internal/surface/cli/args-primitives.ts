@@ -241,6 +241,7 @@ export type ParsedCommand =
   | { readonly kind: "memory_list"; readonly options: { readonly json: boolean } }
   | { readonly kind: "memory_compact"; readonly options: { readonly json: boolean } }
   | { readonly kind: "memory_delete"; readonly options: MemoryDeleteOptions }
+  | { readonly kind: "memory_policy" }
   | { readonly kind: "memory_mutate"; readonly action: "correct" | "retract" }
   | { readonly kind: "workflow_list"; readonly options: WorkflowListOptions }
   | { readonly kind: "workflow_show"; readonly options: WorkflowShowOptions }

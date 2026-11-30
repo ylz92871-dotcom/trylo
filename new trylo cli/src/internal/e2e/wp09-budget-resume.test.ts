@@ -151,7 +151,7 @@ test("a run stopped by its output budget resumes to a real terminal and the task
   }
 });
 
-test("a context ceiling that cannot be cleared ends the run explicitly and resumes under its window", () => {
+test("an uncertain local context forecast does not lock a usable fixture session or its next turn", () => {
   const fx = fixture();
   try {
     const sessionId = "ses-wp09-context";
@@ -161,8 +161,7 @@ test("a context ceiling that cannot be cleared ends the run explicitly and resum
       JSON.stringify({ contextTokenLimit: 8, inputPricePerMTok: 1 }, null, 2),
       "utf8",
     );
-    // A ceiling no window can clear (8 tokens, the tool table alone is larger)
-    // must end the turn with an explicit cause, not a hang and not a success.
+    // This provider accepts the real request. A local byte forecast cannot invent a refusal.
     const stopped = spawnCli(fx.home, fx.workspace, [
       "run",
       "perform write before crash",
@@ -176,16 +175,12 @@ test("a context ceiling that cannot be cleared ends the run explicitly and resum
     ]);
     const stoppedText = stopped.stdout + stopped.stderr;
 
-    assert.notEqual(stopped.status, 0, `the over-limit run must not complete: ${stoppedText}`);
-    assert.equal(stoppedText.includes("context_limit"), true, "the stop names the context ceiling");
+    assert.equal(stopped.status, 0, stoppedText);
+    assert.equal(stoppedText.includes('"status":"completed"'), true);
     const stoppedRows = journalRows(fx.home, sessionId).filter((row) => row.type === "terminal");
 
-    assert.equal(stoppedRows.at(-1)?.payload["reason"], "failed");
-    assert.equal(
-      journalNamesCause(fx.home, sessionId, "context_limit"),
-      true,
-      "the journal names the context ceiling that stopped the run",
-    );
+    assert.equal(stoppedRows.at(-1)?.payload["reason"], "completed");
+    assert.equal(journalNamesCause(fx.home, sessionId, "context_limit"), false);
 
     // The resume raises the ceiling and reaches a real terminal; the window
     // the first turn stored (if any) stays the journal's fact either way.

@@ -232,6 +232,10 @@ export async function dispatch(parsed: ParsedCommand, ctx: CliContext): Promise<
       const { handleMemoryImport } = await import("./commands-memory.js");
       return handleMemoryImport(ctx, parsed.options);
     }
+    case "memory_policy": {
+      const { handleMemoryPolicy } = await import("./commands-memory-policy.js");
+      return handleMemoryPolicy(ctx);
+    }
     case "memory_mutate": {
       const { handleMemoryMutation } = await import("./commands-memory-mutate.js");
       return handleMemoryMutation(ctx, parsed.action);

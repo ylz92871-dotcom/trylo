@@ -14,6 +14,7 @@ import { compileCentralLearningChange } from "./change-compile.js";
 import { createCentralLearningChangeView } from "./change-prompt.js";
 import { createCentralModelDeliberation } from "./deliberation.js";
 import { createCentralDeliberationReceiptsAtRoot } from "./deliberation-receipts.js";
+import { activePurposeReadRef, createActivePurposeOriginal } from "./active-purpose-delivery.js";
 import { createCentralLearningDriver } from "./runtime-driver.js";
 import { createCentralRuntimeSource } from "./runtime-source.js";
 import { createCentralRuntimeStore } from "./runtime-store.js";
@@ -25,7 +26,8 @@ const configuration: CentralLearningConfiguration = { schemaVersion: 1, configur
   allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 200000, maxCalls: 8, maxSteps: 8, maxPromptChars: 25000 } };
 
 function purpose(id: string): CentralLearningIntentDraft {
-  const observations = Array.from({ length: 12 }, (_, index) => ({
+  // Keep one complete purpose admissible while both originals exceed the same 25k wire cap.
+  const observations = Array.from({ length: id === "first" ? 6 : 18 }, (_, index) => ({
     statement: `Case ${id}/${index + 1}: the observed review transferred only when the caller supplied the target contract, the concrete change and an independently recorded result. Keep this condition explicit before reusing that review.`,
     conditions: `Observed case ${index + 1} in this workspace; other tools, missing receipts and a changed contract remain outside this observation.`,
     sourceRefs: ["report:method-transfer"],
@@ -46,7 +48,7 @@ type WireRead = { handle: string; address: string };
 
 type WireMaterial = { text: string; intents?: { handle: string; intentId: string }[] };
 
-type PublicView = { role: string; checkpoint: string; agenda: unknown[]; agendaNavigation?: { entries: { read: WireRead }[] }; materials: WireMaterial[] };
+type PublicView = { role: string; checkpoint: string; agenda: unknown[]; agendaNavigation?: { entries: { intentId: string; read: WireRead }[] }; materials: WireMaterial[] };
 
 function publicInput(wire: { messages: { content?: unknown }[] }): PublicView {
   for (const message of wire.messages) {
@@ -126,7 +128,17 @@ test("normal central quote can inspect one active purpose, end its original ID a
         assert.throws(() => compileCentralLearningChange({ checkpoint: view.checkpoint, changes: [{ kind: "end", target: untouched.intentId,
           goalState: "open", why: "A guessed raw identifier must not authorize changing the unread purpose." }],
         explanation: "Reject the unopened target." }, preparedRequest!, input.dictionary), /central_learning_change_handle_unbound/);
-        selectedRead = view.agendaNavigation.entries[0]!.read;
+        const alreadyDelivered = view.materials.flatMap(material => material.intents ?? []).find(entry => entry.intentId === first.intentId);
+        if (alreadyDelivered !== undefined) {
+          assert.ok(!view.materials.flatMap(material => material.intents ?? []).some(entry => entry.intentId === untouched.intentId));
+          return returnedChange({ checkpoint: view.checkpoint, changes: [{ kind: "end", target: alreadyDelivered.handle, goalState: "open",
+            why: "The complete original is already delivered; end this investment without buying a duplicate read." }],
+          explanation: "Preserve the unopened purpose and its unresolved original conditions." });
+        }
+
+        const selected = view.agendaNavigation.entries.find(entry => entry.intentId === first.intentId);
+        assert.ok(selected, "select the original first purpose by its actual navigation address");
+        selectedRead = selected.read;
 
         return returnedChange({ checkpoint: view.checkpoint, changes: [], explanation: "Read the original first purpose before choosing whether to end its investment.", inspect: {
           purpose: "Inspect the selected original active purpose", expectedChange: "Decide with its actual full conditions in view",
@@ -137,7 +149,7 @@ test("normal central quote can inspect one active purpose, end its original ID a
       const editable = view.materials.flatMap(material => material.intents ?? []);
       const target = editable.find(entry => entry.intentId === first.intentId);
 
-      assert.ok(target, "the complete same-version original grants its original-ID change capability");
+      assert.ok(target, JSON.stringify({ materials: view.materials.map(material => ({ textHead: material.text.slice(0, 100), chars: material.text.length, intents: material.intents })), agenda: view.agenda, navigation: view.agendaNavigation, activePurposeDelivery: preparedRequest?.activePurposeDelivery }));
       assert.ok(!editable.some(entry => entry.intentId === untouched.intentId), "the unopened purpose must have no edit capability");
 
       return returnedChange({ checkpoint: view.checkpoint, changes: [{ kind: "end", target: target.handle, goalState: "open",
@@ -157,9 +169,11 @@ test("normal central quote can inspect one active purpose, end its original ID a
   const create = () => {
     const model = createCentralModelDeliberation({ provider, model: "local-only", funding, receipts, outputMode: "tool" });
     return createCentralLearningDriver({ boardRoot, scope, now, enabled: () => true, source, execution,
-      deliberation: { ...model, async prepareDelivery(...args) {
+      deliberation: { ...model, async deliberate(...args) {
+        // Automatic output selection may change the earlier preflight's public configuration.
+        // Bind assertions to the final quoted request that this actual send uses.
         preparedRequest = await model.prepareDelivery!(...args);
-        return preparedRequest;
+        return model.deliberate(preparedRequest, args[1], args[2]);
       } } });
   };
   const signal = new AbortController().signal;
@@ -174,27 +188,29 @@ test("normal central quote can inspect one active purpose, end its original ID a
   assert.equal(views.length, 1, `navigation must reach the normal provider under the original cap: ${JSON.stringify(firstProgress)}`);
   const afterSelection = await store.read(scope);
 
-  assert.ok(afterSelection.state.agendaRead, "the selection must use the existing durable agenda read");
-  assert.deepEqual(afterSelection.state.intents, [first, untouched]);
-  assert.deepEqual(afterSelection.state.agendaRead.refs, [selectedRead!.address]);
-  const readProgress = await driver.drive(input);
-
-  assert.equal(readProgress.state, "ready");
-  assert.deepEqual(seenReads, [[selectedRead!.address]]);
-  assert.equal(views.length, 1, "reading the original is not another model computation");
-  const reviewed = await driver.drive(input);
-
-  if (providerAssertion !== undefined) throw providerAssertion;
-
-  assert.equal(views.length, 2, `actual original review must fit the same original cap: ${JSON.stringify(reviewed)}`);
+  if (selectedRead !== undefined) {
+    assert.ok(afterSelection.state.agendaRead, "an unread selection uses the original durable read");
+    assert.deepEqual(afterSelection.state.intents, [first, untouched]);
+    assert.deepEqual(afterSelection.state.agendaRead.refs, [selectedRead.address]);
+    assert.equal((await driver.drive(input)).state, "ready");
+    assert.deepEqual(seenReads, [[selectedRead.address]]);
+    assert.equal(views.length, 1, "reading the original is not another model computation");
+    const reviewed = await driver.drive(input);
+    if (providerAssertion !== undefined) throw providerAssertion;
+    assert.equal(views.length, 2, JSON.stringify(reviewed));
+  } else {
+    assert.equal(afterSelection.state.agendaRead, undefined);
+    assert.deepEqual(seenReads, [], "a complete automatic delivery needs no duplicate read");
+  }
+  const expectedCalls = selectedRead === undefined ? 1 : 2;
   const final = await store.read(scope), ended = final.state.intents.find(intent => intent.intentId === first.intentId);
 
   assert.equal(ended?.continuation.kind, "ended");
   assert.equal(canonicalJson(final.state.intents.find(intent => intent.intentId === untouched.intentId)), canonicalJson(untouched));
   const spent = await funding.inspect();
   assert.ok(spent.ok);
-  assert.equal(spent.projection.occupied.tokens, 320);
-  assert.equal(spent.projection.occupied.calls, 2);
+  assert.equal(spent.projection.occupied.tokens, expectedCalls * 160);
+  assert.equal(spent.projection.occupied.calls, expectedCalls);
   const rootIdentity = canonicalJson(spent.projection.budget);
 
   await driver.close?.();
@@ -205,13 +221,14 @@ test("normal central quote can inspect one active purpose, end its original ID a
   assert.deepEqual(recovered.state, final.state);
   const coldSource = createCentralRuntimeSource({ boardRoot, scope, ports: [], enabled: () => true });
 
-  assert.deepEqual(await coldSource.read(scope, [selectedRead!.address], 20000, signal), readBodies[0],
+  assert.deepEqual(await coldSource.read(scope, [activePurposeReadRef(scope, first)], 20000, signal),
+    selectedRead === undefined ? [createActivePurposeOriginal(scope, first)] : readBodies[0],
     "the original same-version purpose remains exactly readable from the original ledger after restart");
   const restartProgress = await restarted.drive(input);
 
   assert.equal(restartProgress.state, "waiting");
   assert.equal(restartProgress.reason, "central_waiting_for_relevant_facts");
-  assert.equal(views.length, 2, "cold restart must not replay the original paid thoughts");
+  assert.equal(views.length, expectedCalls, "cold restart must not replay the original paid thoughts");
   const afterRestart = await funding.inspect();
   assert.ok(afterRestart.ok);
 

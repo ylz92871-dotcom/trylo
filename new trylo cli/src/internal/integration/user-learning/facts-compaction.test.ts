@@ -7,6 +7,7 @@ import { createFileFactStore, USER_FACTS_FILE, USER_FACTS_LOCK } from "./facts-f
 import { createUserMemoryService } from "./memory-service.js";
 import { importLegacyFacts, type LegacyFactEntry } from "./legacy-import.js";
 import { deleteUserMemory } from "./memory-delete.js";
+import { USER_LEDGER_GENERATION_FILE } from "./ledger-generation.js";
 import { activeFacts, foldFacts, type UserFactRecord } from "../../learning/domains/user/memory-fact.js";
 
 function withRoot(body: (root: string) => void): void {
@@ -223,7 +224,10 @@ test("B20 delete-all removes crash-left compact plaintext under the shared lock"
     writeFileSync(path.join(root, temporary), `${JSON.stringify(fact("private"))}\n`);
     writeFileSync(path.join(root, "other-owner"), "keep");
     assert.equal(deleteUserMemory(root).ok, true);
-    assert.deepEqual(readdirSync(root), ["other-owner"]);
+    assert.deepEqual(readdirSync(root).sort(), [USER_LEDGER_GENERATION_FILE, "other-owner"].sort());
+    assert.match(readFileSync(path.join(root, USER_LEDGER_GENERATION_FILE), "utf8"),
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
+    assert.equal(readFileSync(path.join(root, "other-owner"), "utf8"), "keep");
     const read = createFileFactStore(root).read();
 
     assert.deepEqual(read.ok ? read.records : ["failed"], []);

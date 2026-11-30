@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProviderPort, ProviderRequest } from "../ports/provider.js";
-import { compactionWiring } from "../surface/cli/compaction-wiring.js";
+import { compactionWiring, estimatePromptTokens } from "../surface/cli/compaction-wiring.js";
 import { createFakePermission, createFakeTools, emptyProfileLoader } from "../loop/fakes.js";
 import { runTurn, type LoopPorts } from "../loop/runner.js";
 
@@ -25,7 +25,7 @@ function preparedProvider(context: string) {
     },
   };
   const ports: LoopPorts = { provider, tools: createFakeTools([], []), permission: createFakePermission("approved"),
-    profile: emptyProfileLoader(), compaction: compactionWiring({ nowMs: 0 }) };
+    profile: emptyProfileLoader(), compaction: compactionWiring({ nowMs: 0, estimatePromptTokens }) };
 
   return { requests, ports, preparations: () => preparations };
 }
@@ -39,7 +39,7 @@ test("request preparation reaches the sender and the context gate uses that same
   assert.equal(fake.requests[0]!.messages.filter(message => message.content === "HOST_CONTEXT_EXACTLY_ONCE").length, 1);
 });
 
-test("an irreducible prepared context cannot be sent beyond the configured window", async () => {
+test("a controlled exact token basis refuses an irreducible prepared context before sending", async () => {
   const fake = preparedProvider("x".repeat(20_000));
   const result = await runTurn(fake.ports, { ...INPUT, budget: { contextTokenLimit: 1_000 } });
   assert.equal(fake.preparations(), 1);
@@ -70,7 +70,7 @@ test("final schema accounting measures the prepared tool table", async () => {
   } = { ...original, async prepareRequest() {
     return { apply: request => ({ ...request, tools: [{ name: "large_schema", description: "x".repeat(8_000), parameters: {} }] }) };
   } };
-  const compaction = { ...compactionWiring({ nowMs: 0 }),
+  const compaction = { ...compactionWiring({ nowMs: 0, estimatePromptTokens }),
     estimateRequestOverheadTokens: (request: ProviderRequest) => request.tools.reduce((sum, tool) => sum + Math.ceil(tool.description.length / 4), 0) };
   const result = await runTurn({ ...fake.ports, provider, compaction }, { ...INPUT, budget: { contextTokenLimit: 1_000 } });
 

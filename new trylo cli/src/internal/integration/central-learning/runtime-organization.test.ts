@@ -219,8 +219,11 @@ test("multiple ready operations freeze their own purposes before the shared outp
       choice: "program", before: "Compare first", after: "Read prerequisites first", reason: "Same blocking premise" }] },
     organizationKnowledge: [knowledge] };
 
+  const request = { ...f.request, organization };
+  const receipt = await createCentralDeliberationReceiptsAtRoot({ ...f.options, budgetId: request.budgetId })
+    .save({ request, output }, signal);
   for (const decisionRef of ["operation:next", "operation:second"]) await runtime.recordDecision!({
-    request: { ...f.request, organization }, output, decisionRef, deliveryRef: "delivery:two-computations" }, signal);
+    request, output, decisionRef, deliveryRef: receipt.deliveryRef }, signal);
 
   const after = await f.service.read();
   assert.equal(after.status, "ready");

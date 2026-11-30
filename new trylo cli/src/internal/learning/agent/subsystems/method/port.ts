@@ -40,6 +40,7 @@ export type MethodBeatReport = {
 
 /** 一次请求要注入什么，由执行侧提问。 */
 export type MethodRequest = {
+  readonly availableChars?: number;
   readonly previousExecutionSpan?: import("./domain/execution-trace.js").MethodExecutionSpan;
   readonly requestBoundarySequence?: number;
   /** Bounded, ephemeral current-task text for ranking applicability cues. */

@@ -153,7 +153,7 @@ test("native User dispatch destination conflicts stop before funding while User 
   assert.deepEqual(await createBoardReader(boardRoot).load(), before);
 });
 
-test("normal-entry source composition does not deliberate for empty User metadata but permits a real source", async t => {
+test("empty User metadata adds no peer notice while normal scope constraints and a real source remain available", async t => {
   const base = testScratchPath("user-empty-notice-fixtures");
   await mkdir(base, { recursive: true });
   const boardRoot = await mkdtemp(path.join(base, "case-"));
@@ -176,13 +176,16 @@ test("normal-entry source composition does not deliberate for empty User metadat
     schemaVersion: 1 as const, configurationRef: "explicit:all", authorizationRef: "explicit:all", allowance: {
       schemaVersion: 2 as const, unit: "total_model_tokens" as const, maxTokens: 10000, maxCalls: 4, maxSteps: 4, maxPromptChars: 10000 } } };
 
+  assert.deepEqual((await f.source.snapshot(scope, signal)).sourceRefs, [], "empty User metadata is not a source notice");
+  const standing = await original.snapshot(scope, signal);
+  assert.ok(standing.sourceRefs.length > 0 && standing.sourceRefs.every(ref => ref.startsWith("central-runtime-constraint:")), "the normal owner still exposes its standing scope contract");
   await driver.drive(input);
-  assert.equal(deliberations, 0);
+  assert.equal(deliberations, 1, "the scope contract is considered once");
   taskSource = true;
   await driver.drive(input);
-  assert.equal(deliberations, 1);
+  assert.equal(deliberations, 2, "the actual new task source is considered separately");
   await driver.drive(input);
-  assert.equal(deliberations, 1);
+  assert.equal(deliberations, 2);
 });
 
 test("empty User availability corrects only identity-bound open purposes and does not manufacture repeated notices", async () => {

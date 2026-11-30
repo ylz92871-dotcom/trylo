@@ -126,7 +126,7 @@ test("native session fork rebinds verified format 1/2 checkpoints and preserves 
     const actual = await restored(f.records);
 
     assert.equal(sha(actual.native ?? ""), sha(native));
-    assert.equal(actual.overhead, Math.ceil(Buffer.byteLength(native) / 4));
+    assert.equal(actual.overhead, Buffer.byteLength(native));
     const stored = f.records.find(record => record.type === "envelope")?.payload.providerContinuation;
 
     assert.deepEqual(stored, { ...value, scope: providerContinuationScope("child", "first") });

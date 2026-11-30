@@ -1,10 +1,21 @@
-import { createBoardReader, withBoardWriter } from "../../../../../../adapters/learning-store/file-event-store.js";
-import { stat } from "node:fs/promises";
+import type { BoardStore, StoreLoadErr } from "../../../../../control/store-port.js";
+import type { RewardLedgerPort } from "../../../../../reward/ports.js";
 import type { BoardCommand } from "../../../../../control/commands.js";
 import type { LearningAssetVersion } from "../../../../../control/contracts.js";
 import type { BoardState } from "../../../../../control/state.js";
 import { contentHashOf } from "../../../../../control/hash.js";
 import { learnReadStrategy, parseReadStrategyPolicy, type ReadStrategyLearningRequest } from "../domain/index.js";
+
+export type ReadStrategyStorage = {
+  readonly readBoard: () => Promise<BoardState>;
+  readonly writeBoard: <T>(
+    run: (store: Pick<BoardStore, "load" | "apply">) => Promise<T>,
+    canWrite: () => boolean,
+  ) => Promise<T | StoreLoadErr>;
+  readonly rewardLedger: (canWrite: () => boolean) => RewardLedgerPort;
+};
+
+export type ReadStrategyBoardReader = ReadStrategyStorage["readBoard"];
 
 const VERSION_PREFIX = "tool-read-policy:";
 
@@ -20,20 +31,6 @@ export function readStrategyPolicyOf(asset: LearningAssetVersion | undefined) {
   return policy?.scope === asset.scope ? policy : undefined;
 }
 
-export async function readStrategyBoard(root: string): Promise<BoardState> {
-  try {
-    if (!(await stat(root)).isDirectory()) throw new Error("routing_board:not_directory");
-  } catch (error) {
-    // An absent learning directory is an empty archive; other IO faults are unavailable.
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-  }
-
-  const read = await createBoardReader(root).load();
-  if (!read.ok) throw new Error(`routing_board:${read.reason}`);
-
-  return read.state;
-}
-
 function ownedCommit(state: BoardState, asset: LearningAssetVersion, scope: string): boolean {
   return asset.kind === "routing_policy" && asset.scope === scope && asset.versionId.startsWith(VERSION_PREFIX)
     && !state.tombstones.some(item => item.entityType === "asset" && item.entityId === asset.versionId
@@ -47,10 +44,11 @@ export function latestReadStrategyAsset(state: BoardState, scope: string): Learn
   return [...state.assets].reverse().find(asset => ownedCommit(state, asset, scope));
 }
 
-export async function publishReadStrategy(root: string, request: ReadStrategyLearningRequest, canWrite: () => boolean = () => true) {
+export async function publishReadStrategy(storage: Pick<ReadStrategyStorage, "writeBoard">,
+  request: ReadStrategyLearningRequest, canWrite: () => boolean = () => true) {
   if (!canWrite()) return { status: "disabled" as const, reason: "collection_disabled", consumed: { observations: 0 } };
 
-  const written = await withBoardWriter(root, async store => {
+  const written = await storage.writeBoard(async store => {
     if (!canWrite()) return { status: "disabled" as const, reason: "collection_disabled", consumed: { observations: 0 } };
 
     const loaded = await store.load();
@@ -95,7 +93,7 @@ export async function publishReadStrategy(root: string, request: ReadStrategyLea
     }
 
     return { ...result, versionId };
-  }, { commandGuard: canWrite });
+  }, canWrite);
 
   return "status" in written ? written : { status: "disabled" as const, reason: written.reason, consumed: { observations: 0 } };
 }

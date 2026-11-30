@@ -39,7 +39,8 @@ const control = (h: ReturnType<typeof memory>, worker?: CollaborationCentralWork
 test("central prompt context is bounded independently from the unchanged total-token grant", () => {
   assert.equal(isCentralLearningAllowance({ ...allowance, maxPromptChars: 40000 }), true);
   assert.equal(isCentralLearningAllowance({ ...allowance, maxPromptChars: 100000 }), true);
-  assert.equal(isCentralLearningAllowance({ ...allowance, maxPromptChars: 100001 }), false);
+  assert.equal(isCentralLearningAllowance({ ...allowance, maxPromptChars: 100001 }), true);
+  for (const maxPromptChars of [-1, 1.5, Number.POSITIVE_INFINITY]) assert.equal(isCentralLearningAllowance({ ...allowance, maxPromptChars }), false);
   assert.equal(isCentralLearningAllowance({ ...allowance, maxTokens: 0, maxPromptChars: 40000 }), false);
 });
 

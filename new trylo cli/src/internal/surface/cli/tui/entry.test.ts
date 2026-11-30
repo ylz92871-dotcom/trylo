@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -130,7 +130,7 @@ test("non-TTY entry is the line REPL byte for byte, turns included", async () =>
     // That one fact is normalised here, so "byte for byte" still means what it
     // says about everything else.
     const withoutOwnRoot = (lines: ReadonlyArray<string>, root: string): ReadonlyArray<string> =>
-      lines.map((line) => line.split(root).join("<root>"));
+      lines.map((line) => line.split(root).join("<root>").split(realpathSync.native(root)).join("<root>"));
 
     assert.deepEqual(withoutOwnRoot(entered.out, entered.root), withoutOwnRoot(direct.out, direct.root));
     assert.deepEqual(withoutOwnRoot(entered.err, entered.root), withoutOwnRoot(direct.err, direct.root));

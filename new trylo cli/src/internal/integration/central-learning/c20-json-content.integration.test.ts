@@ -29,7 +29,8 @@ const configuration: CentralLearningConfiguration = { schemaVersion: 1, configur
   allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 200000, maxCalls: 8, maxSteps: 8, maxPromptChars: 25000 } };
 
 function purpose(id: string): CentralLearningIntentDraft {
-  const observations = Array.from({ length: 12 }, (_, index) => ({
+  // New v7 fixture: one full purpose fits; two do not. Frozen C19 bytes below remain unchanged.
+  const observations = Array.from({ length: id === "first" ? 6 : 18 }, (_, index) => ({
     statement: `Case ${id}/${index + 1}: the observed review transferred only when the caller supplied the target contract, the concrete change and an independently recorded result. Keep this condition explicit before reusing that review.`,
     conditions: `Observed case ${index + 1} in this workspace; other tools, missing receipts and a changed contract remain outside this observation.`,
     sourceRefs: ["report:method-transfer"],
@@ -51,7 +52,7 @@ type WireRead = { handle: string; address: string };
 type WireMaterial = { text: string; intents?: { handle: string; intentId: string }[] };
 
 type PublicView = { role: string; checkpoint: string; agenda: { intentId: string; goal: string }[];
-  agendaNavigation?: { entries: { read: WireRead }[] }; materials: WireMaterial[] };
+  agendaNavigation?: { entries: { intentId: string; read: WireRead }[] }; materials: WireMaterial[] };
 
 function publicInput(wire: { messages: { content?: unknown }[] }): PublicView {
   for (const message of wire.messages) {
@@ -175,7 +176,17 @@ test("normal provider JSON content preserves the original 25k purpose review, fu
 
         assert.equal(view.agenda.length, 0, "unread current purposes receive no editing handles");
         assert.ok(!input.dictionary.entries.some(entry => entry.kind === "intent" && entry.ref === untouched.intentId));
-        selectedRead = view.agendaNavigation.entries[0]!.read;
+        const alreadyDelivered = view.materials.flatMap(material => material.intents ?? []).find(entry => entry.intentId === first.intentId);
+        if (alreadyDelivered !== undefined) {
+          assert.ok(!view.materials.flatMap(material => material.intents ?? []).some(entry => entry.intentId === untouched.intentId));
+          return returnedContent({ checkpoint: view.checkpoint, changes: [{ kind: "end", target: alreadyDelivered.handle, goalState: "open",
+            why: "The complete original is already delivered; end this investment without buying a duplicate read." }],
+          explanation: "Preserve the unopened purpose and its unresolved original conditions." });
+        }
+
+        const selected = view.agendaNavigation.entries.find(entry => entry.intentId === first.intentId);
+        assert.ok(selected, "select the original first purpose by its actual navigation address");
+        selectedRead = selected.read;
 
         return returnedContent({ checkpoint: view.checkpoint, changes: [], explanation: "Read the original first purpose before choosing whether to end its investment.", inspect: {
           purpose: "Inspect the selected original active purpose", expectedChange: "Decide with its actual full conditions in view",
@@ -186,7 +197,7 @@ test("normal provider JSON content preserves the original 25k purpose review, fu
       const editable = view.materials.flatMap(material => material.intents ?? []);
       const target = editable.find(entry => entry.intentId === first.intentId);
 
-      assert.ok(target, "the complete same-version original grants its original-ID change capability");
+      assert.ok(target, JSON.stringify({ materials: view.materials.map(material => ({ textHead: material.text.slice(0, 100), chars: material.text.length, intents: material.intents })), agenda: view.agenda, navigation: view.agendaNavigation, activePurposeDelivery: preparedRequest?.activePurposeDelivery }));
       assert.ok(!editable.some(entry => entry.intentId === untouched.intentId), "the unopened purpose must have no edit capability");
 
       return returnedContent({ checkpoint: view.checkpoint, changes: [{ kind: "end", target: target.handle, goalState: "open",
@@ -212,11 +223,13 @@ test("normal provider JSON content preserves the original 25k purpose review, fu
     async recover() { return null; },
   };
   const create = () => {
-    const model = createCentralModelDeliberation({ provider, model: modelName, funding, receipts });
+    const model = createCentralModelDeliberation({ provider, model: modelName, funding, receipts, outputMode: "json_object" });
     return createCentralLearningDriver({ boardRoot, scope, now, enabled: () => true, source, execution,
-      deliberation: { ...model, async prepareDelivery(...args) {
+      deliberation: { ...model, async deliberate(...args) {
+        // Automatic output selection may change the earlier preflight's public configuration.
+        // Bind assertions to the final quoted request that this actual send uses.
         preparedRequest = await model.prepareDelivery!(...args);
-        return preparedRequest;
+        return model.deliberate(preparedRequest, args[1], args[2]);
       } } });
   };
   const signal = new AbortController().signal;
@@ -297,7 +310,7 @@ test("normal provider JSON content preserves the original 25k purpose review, fu
     assert.ok(proof);
     assert.equal(proof.schemaVersion, 2);
     assert.equal(proof.format.kind, "json_object");
-    assert.equal(proof.inputVersion, "central-learning-change-input-v4");
+    assert.equal(proof.inputVersion, "central-learning-change-input-v7");
     assert.ok(isCentralDeliberationWireEvidence(proof, delivery.request, delivery.output));
   }
 

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { createBoardReader } from "../../../../../adapters/learning-store/file-event-store.js";
 import { matureReview, scopesOf, snapshotOf } from "../domain/experience-state.js";
-import { fixture, seed, run, source, cleanupFixture, VERSION, ORIGINAL, COMPACT, type Metrics } from "../testing/production-fixture.js";
+import { fixture, seed, run, source, cleanupFixture, VERSION, ORIGINAL, COMPACT, type Metrics } from "../../../../../testing/agent-learning/method/production-fixture.js";
 
 test("normal CLI composition accumulates actual uses, defers, compiles, adopts compact content and reduces scripted exploration", async t => {
   const fx = fixture();

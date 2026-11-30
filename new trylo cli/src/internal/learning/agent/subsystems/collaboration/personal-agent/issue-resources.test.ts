@@ -159,3 +159,17 @@ test("the original inspect tool passes bounded issue/cursor references and rejec
   assert.equal(h.reads.length, reads);
   assert.equal(JSON.stringify(h.state()), before);
 });
+
+
+test("a current shared inspection token remains usable after viewing another issue", async () => {
+  const h = await harness(), chosen = await h.pa.inspect({ issueId: h.chosen.issueId });
+  assert.ok(chosen.ok);
+  const other = await h.pa.inspect({ issueId: h.other.issueId });
+  assert.ok(other.ok);
+  assert.equal(chosen.inspectionId, other.inspectionId);
+  const result = await h.pa.decide({ inspectionId: chosen.inspectionId, issueId: h.chosen.issueId,
+    expectedRevision: h.chosen.revision, decision: "resolved", reason: "The inspected original constraint is resolved.", sourceRefs: [] },
+  new AbortController().signal);
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(h.state().learningIssues!.find(issue => issue.issueId === h.other.issueId)!.revision, h.other.revision);
+});

@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import type { RewardExposureDraft } from "../../learning/reward/contracts.js";
 import { createRewardBoardPort } from "../reward/board-port.js";
-import { createReadTopicDemandPolicy, readStrategyBoard, readStrategyExecution,
+import { createFileReadStrategyStorage } from "../tool-learning/read-strategy-storage.js";
+import { createReadTopicDemandPolicy, readStrategyExecution,
   READ_STRATEGY_COST_METRIC } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
 
 const scope = "tool-demand-ownership", conditions = { fileBytes: 100, range: "bounded" as const, streaming: true };
@@ -21,6 +22,7 @@ test("retired routing history remains on Board without becoming unknown tool dem
 
   t.after(() => rm(root, { recursive: true, force: true }));
   const boardRoot = path.join(root, "board"), ledger = createRewardBoardPort(boardRoot);
+  const { readBoard } = createFileReadStrategyStorage(boardRoot);
   const current = ordinary("current-tool-read", 100), original = ordinary("retired-routing-read", 99);
   const historical: RewardExposureDraft = { ...original, id: "retired-read-history", context: { ...original.context,
     metric: { ...READ_STRATEGY_COST_METRIC, id: "routing.read.cost", version: "1" } },
@@ -28,7 +30,7 @@ test("retired routing history remains on Board without becoming unknown tool dem
 
   assert.ok((await ledger.expose(historical)).ok);
   assert.ok((await ledger.expose(current)).ok);
-  const before = await readStrategyBoard(boardRoot), policy = createReadTopicDemandPolicy({ boardRoot, scope,
+  const before = await readBoard(), policy = createReadTopicDemandPolicy({ readBoard, scope,
     enabled: () => true, conditions: () => conditions, horizon: 16, windowSize: 64, prior: { alpha: 1, beta: 1 } });
   const demand = await policy({ boardSequence: before.sequence, signal: new AbortController().signal });
 
@@ -40,7 +42,7 @@ test("retired routing history remains on Board without becoming unknown tool dem
   assert.equal(basis.n, 1);
   assert.equal(basis.k, 1);
   assert.deepEqual(basis.executions.map((row: { eventId: string }) => row.eventId), ["current-tool-read"]);
-  const after = await readStrategyBoard(boardRoot);
+  const after = await readBoard();
   assert.equal(after.sequence, before.sequence);
   assert.deepEqual(after.rewardExposures, before.rewardExposures);
 });
@@ -50,16 +52,17 @@ test("malformed current tool measurements still stop demand rather than being dr
 
   t.after(() => rm(root, { recursive: true, force: true }));
   const boardRoot = path.join(root, "board"), ledger = createRewardBoardPort(boardRoot), current = ordinary("current-tool-read", 100);
+  const { readBoard } = createFileReadStrategyStorage(boardRoot);
   const other = ordinary("incompatible-current-read", 101);
   const incompatible: RewardExposureDraft = { ...other, context: { ...other.context,
     environment: "unparseable-current-read-conditions" } };
 
   assert.ok((await ledger.expose(current)).ok);
   assert.ok((await ledger.expose(incompatible)).ok);
-  const before = await readStrategyBoard(boardRoot), policy = createReadTopicDemandPolicy({ boardRoot, scope,
+  const before = await readBoard(), policy = createReadTopicDemandPolicy({ readBoard, scope,
     enabled: () => true, conditions: () => conditions, horizon: 16, windowSize: 64, prior: { alpha: 1, beta: 1 } });
   const demand = await policy({ boardSequence: before.sequence, signal: new AbortController().signal });
 
   assert.deepEqual(demand, { status: "unmodelled", reason: "read_topic_demand_unclassified" });
-  assert.equal((await readStrategyBoard(boardRoot)).sequence, before.sequence);
+  assert.equal((await readBoard()).sequence, before.sequence);
 });

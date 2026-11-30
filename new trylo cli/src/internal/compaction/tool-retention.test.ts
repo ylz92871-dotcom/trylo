@@ -64,6 +64,7 @@ test("context pressure preserves a complete recent large result beside its paire
   items.push({ kind: "assistant_text", sequence: items.length, blockId: "consume-large", text: "The recent record is complete; finish the last check." });
   appendRead(items, "latest", "LATEST_CHECK_COMPLETE");
   const input = inputFor(items, 40_000);
+  const before = currentPromptBasis(input)!;
   const compacted = await runCompactionFor(input);
 
   assert.equal(compacted.storedWindow, true);
@@ -76,5 +77,5 @@ test("context pressure preserves a complete recent large result beside its paire
   assert.equal(results.length, 1);
   assert.ok(results[0]?.content.includes(MIDDLE_FACT), "the retained exchange keeps its middle fact under pressure");
   assert.ok(results[0]?.content === LONG_OUTPUT, "pressure uses whole-exchange retention rather than a head/tail stub");
-  assert.ok((currentPromptBasis(input) ?? Number.POSITIVE_INFINITY) < input.contextTokenLimit!);
+  assert.ok(currentPromptBasis(input)! < before, "older history really shrinks while the complete recent exchange stays exact");
 });

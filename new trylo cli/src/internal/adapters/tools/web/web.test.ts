@@ -271,8 +271,12 @@ test("an unreachable host is fetch_failed, not a crash", async () => {
   assert.equal((outcome as { code: string }).code, "fetch_failed");
 });
 
-test("a foreign tool name on the web port answers unknown, never a silent no-op", async () => {
+test("a foreign tool name reports unknown_tool without claiming uncertain execution", async () => {
   const port = createWebTools();
   const outcome = await port.execute(webCall({}, "todo_write"), freshSignal());
-  assert.equal(outcome.outcome, "unknown");
+  assert.equal(outcome.outcome, "error");
+  if (outcome.outcome === "error") {
+    assert.equal(outcome.code, "unknown_tool");
+    assert.match(outcome.message, /todo_write/);
+  }
 });

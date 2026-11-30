@@ -1,4 +1,4 @@
-import type { UserLearningRuntime } from "./runtime.js";
+import type { UserLearningRuntime, UserPolicyInjection } from "./runtime.js";
 import { USER_POLICY_RECEIPT_PREFIX } from "./runtime.js";
 
 /**
@@ -9,9 +9,8 @@ import { USER_POLICY_RECEIPT_PREFIX } from "./runtime.js";
  * 争谁先谁后，而「共享一个总顶」这件事在两个口之间**没法表达**——谁先算都不知道
  * 另一个花了多少。合成之后，次序和额度都是同一个函数里的两行：
  *
- *  1. 先问方法槽（原样、一次不改），它的字符数就是「已花」；
- *  2. 再把「已花」交给用户学习，它自己与总顶相减去算可用额度；
- *  3. 两条都有就拼成一条 `system`（方法在前，用户在后）。
+ * 稳定投放先为本轮用户策略预留实际字符，方法槽使用余量。兼容投放仍按
+ * 每拍方法实际占用计算余量。两者共享原有总预算和发送回执。
  *
  * 三条恒等式是这个形状的承重墙，逐条有测试：
  *
@@ -53,6 +52,7 @@ type LearningSlotRequest = {
   readonly turnId: string;
   readonly beat: number;
   readonly toolNames: readonly string[];
+  readonly availableChars?: number;
 };
 
 /**
@@ -133,7 +133,20 @@ export function composeLearningPorts(input: ComposeLearningInput): LearningPortS
     },
     intentOn: (turnId, beat) => method?.intentOn(turnId, beat) ?? false,
     ...(method?.confirmIntent === undefined ? {} : { confirmIntent: (turnId: string, beat: number) => method.confirmIntent!(turnId, beat) }),
-    requestSlot: async (request) => mergeSlots(await method?.requestSlot(request), user, request, userVersions),
+    requestSlot: async request => {
+      if (user.reservePolicySlot === undefined) {
+        const learned = await method?.requestSlot(request);
+        const spent = learned === undefined ? 0 : learned.message.content.length + 1;
+        return mergeSlots(learned, user.policyFor(spent, request), userVersions, false);
+      }
+      const reserved = user.reservePolicySlot(request);
+      if (reserved === undefined) return await method?.requestSlot(request);
+      const availableChars = Math.max(0, reserved.sharedCeiling - reserved.injection.chars - 1);
+      const learned = await method?.requestSlot({ ...request, availableChars });
+      const withinBudget = learned === undefined || learned.message.content.length <= availableChars ? learned : undefined;
+      // Method preparation can wait for its own state. Recheck the User generation before dispatch.
+      return mergeSlots(withinBudget, user.reservePolicySlot(request)?.injection, userVersions, true);
+    },
 
     // User owns its exposure. Method never receives a peer's opaque receipt.
     recordFielding: async (notice) => {
@@ -168,13 +181,10 @@ export function composeLearningPorts(input: ComposeLearningInput): LearningPortS
  */
 function mergeSlots(
   learned: LearningSlotDelivery | undefined,
-  user: UserLearningRuntime,
-  request: LearningSlotRequest,
+  injected: UserPolicyInjection | undefined,
   userVersions: Set<string>,
+  userFirst: boolean,
 ): LearningSlotDelivery | undefined {
-  // Reserve the separator too; the shared character ceiling covers the final text.
-  const spent = learned === undefined ? 0 : learned.message.content.length + 1;
-  const injected = user.policyFor(spent, request);
   if (injected === undefined) {
     return learned;
   }
@@ -185,7 +195,8 @@ function mergeSlots(
     message: {
       role: "system",
       content:
-        learned === undefined ? injected.text : `${learned.message.content}\n${injected.text}`,
+        learned === undefined ? injected.text
+          : userFirst ? `${injected.text}\n${learned.message.content}` : `${learned.message.content}\n${injected.text}`,
     },
     // A User-only slot still needs an opaque receipt: the execution owner only
     // notifies actual fielding for a nonempty receipt set after stream_start.

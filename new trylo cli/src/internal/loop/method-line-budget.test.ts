@@ -65,6 +65,32 @@ const NEW_FILES: ReadonlyArray<string> = [
     "opportunity-representative", "procedure", "recompile-policy", "review-admission", "review-information", "review-progress",
     "scope-description", "scope-retrieval", "scope-state", "source-trial-policy"]
     .map(name => `src/internal/learning/agent/subsystems/method/domain/${name}.ts`),
+  // Responsibility modules extracted during release repair remain under the same file/function budget.
+  "src/internal/credentials/credential-ledger-views.ts",
+  "src/internal/domain/schedule-settlement.ts",
+  "src/internal/learning/agent/subsystems/method/domain/experience-validation.ts",
+  "src/internal/learning/agent/subsystems/method/domain/failure-families.ts",
+  "src/internal/learning/agent/subsystems/method/orchestration/experience-runtime-contract.ts",
+  "src/internal/learning/agent/subsystems/method/orchestration/experience-runtime-state.ts",
+  "src/internal/loop/execution-state-query.ts",
+  "src/internal/loop/method-feedback-instruction.ts",
+  "src/internal/loop/method-signal-contract.ts",
+  "src/internal/loop/runner-contract.ts",
+  "src/internal/loop/tool-execution-gate.ts",
+  "src/internal/loop/turn-diff-contract.ts",
+  "src/internal/surface/cli/args-permission-options.ts",
+  "src/internal/surface/cli/args-providers-contract.ts",
+  "src/internal/surface/cli/args-watch-contract.ts",
+  "src/internal/surface/cli/central-runtime-session-projection.ts",
+  "src/internal/surface/cli/fallback-turn.ts",
+  "src/internal/surface/cli/provider-declaration.ts",
+  "src/internal/surface/cli/repl-session.ts",
+  "src/internal/surface/cli/schedule-refusal.ts",
+  "src/internal/surface/cli/session-command-failures.ts",
+  "src/internal/surface/cli/terminal-diagnostic.ts",
+  "src/internal/surface/cli/tui/composer-contract.ts",
+  "src/internal/surface/cli/tui/tool-result-details.ts",
+
 ];
 
 /** 冻结面：本包不得成为它们的依赖。 */

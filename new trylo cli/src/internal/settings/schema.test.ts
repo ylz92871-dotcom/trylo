@@ -42,6 +42,7 @@ test("the closed set includes model capacity and the allowed run settings", () =
     "outputPricePerMTok",
     "provider",
     "shell",
+    "toolSelection",
   ]);
 });
 

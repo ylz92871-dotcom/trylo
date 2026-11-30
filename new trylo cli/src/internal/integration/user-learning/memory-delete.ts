@@ -1,7 +1,10 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { acquireFactLock, USER_FACTS_COMPACT_FILE, USER_FACTS_FILE, USER_FACTS_LOCK } from "./facts-file.js";
 import { USER_LEDGER_FILE } from "./ledger-file.js";
+import { USER_LEDGER_COMPACTION } from "./ledger-maintenance.js";
+import { rotateUserLedgerGeneration } from "./ledger-generation.js";
+import { USER_LEDGER_PROJECTION, USER_LEDGER_PROJECTION_TEMP } from "./ledger-projection.js";
 
 /**
  * "删除全部用户学习数据"在 CLI 侧的那一半（B20）。
@@ -13,8 +16,7 @@ import { USER_LEDGER_FILE } from "./ledger-file.js";
  * 在事实 writer 的同一把锁内逐个删除已知数据文件，保留目录与其他所有者的文件。
  * 锁由本次持有者释放，删除操作不能移除其他正在运行的 writer 的锁。
  *
- * 删除**不写墓碑**：删除的语义就是"不存在"。留下删除标记反而会让下一次导入或
- * 备份恢复有东西可复活。
+ * 无用户内容的代次标记使已持有旧账快照的后台写入失效。
  */
 
 export type MemoryDeleteResult =
@@ -22,15 +24,20 @@ export type MemoryDeleteResult =
   | { readonly ok: false; readonly reason: string };
 
 export function deleteUserMemory(root: string): MemoryDeleteResult {
-  const targets = [USER_FACTS_FILE, USER_LEDGER_FILE, USER_FACTS_COMPACT_FILE];
+  const targets = [USER_FACTS_FILE, USER_LEDGER_FILE, USER_FACTS_COMPACT_FILE, USER_LEDGER_PROJECTION, USER_LEDGER_PROJECTION_TEMP, USER_LEDGER_COMPACTION];
   const removed: string[] = [], absent: string[] = [];
 
-  if (!existsSync(root)) return { ok: true, removed, absent: targets };
+  try {
+    mkdirSync(root, { recursive: true });
+  } catch (error) {
+    return { ok: false, reason: `delete_prepare_failed:${messageOf(error)}` };
+  }
 
   const held = acquireFactLock(path.join(root, USER_FACTS_LOCK));
   if (!held.ok) return { ok: false, reason: "facts_locked" };
 
   try {
+    rotateUserLedgerGeneration(root);
     for (const name of targets) {
       const file = path.join(root, name);
       if (!existsSync(file)) {
@@ -46,6 +53,8 @@ export function deleteUserMemory(root: string): MemoryDeleteResult {
       }
     }
     return { ok: true, removed, absent };
+  } catch (error) {
+    return { ok: false, reason: `delete_generation_failed:${messageOf(error)}` };
   } finally { held.release(); }
 }
 

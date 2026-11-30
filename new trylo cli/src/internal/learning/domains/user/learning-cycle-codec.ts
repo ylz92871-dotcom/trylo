@@ -2,6 +2,8 @@ import { POLICY_DIMENSIONS, ELIGIBILITY_CLASSES, ELIGIBILITY_ROUTES } from "./co
 import type { UserCycleRecord, UserLearningVersion } from "./learning-cycle-contract.js";
 import { boundedText as text, objectValue as object, stringList as refs } from "./semantic-draft.js";
 import { sha256Hex } from "../shared/hash.js";
+import { isArtifactOrigin, isEditContext } from "./artifact-edit.js";
+import { isExplicitPolicyChange } from "./explicit-policy.js";
 
 const number = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const optional = (value: unknown): boolean => value === undefined || text(value);
@@ -42,6 +44,7 @@ function policy(value: unknown): boolean {
 export function isUserLearningVersion(value: unknown): value is UserLearningVersion {
   if (!object(value) || value.schemaVersion !== 1 || ![value.versionId, value.questionRef, value.sourcePrefixRef, value.scopeFingerprint, value.bundleChecksum].every(item => text(item))
     || !(value.availability === undefined || value.availability === "candidate" || value.availability === "ready")
+    || (value.editContext !== undefined && !isEditContext(value.editContext))
     || !optional(value.previousVersionId) || !refs(value.evidenceIds, 32768) || !list(value.eligibility, eligibility, 32768)
     || !list(value.conclusions, conclusion, 4096) || !list(value.models, model, 4096) || !list(value.policies, policy, 4096) || !number(value.at)) return false;
 
@@ -60,6 +63,10 @@ export function isUserLearningVersion(value: unknown): value is UserLearningVers
 export function isUserCycleRecord(value: unknown): value is UserCycleRecord {
   if (!object(value)) return false;
 
+  if (value.record === "artifact_origin") return isArtifactOrigin(value.origin);
+
+  if (value.record === "explicit_policy_change") return isExplicitPolicyChange(value.change);
+
   if (value.record === "learning_version") return isUserLearningVersion(value.version);
 
   if (value.record === "learning_progress") {
@@ -75,6 +82,9 @@ export function isUserCycleRecord(value: unknown): value is UserCycleRecord {
   if (value.record === "policy_fielding") {
     const fielding = value.fielding;
     return object(fielding) && [fielding.receiptId, fielding.versionId, fielding.scopeFingerprint, fielding.attemptId, fielding.turnId].every(item => text(item))
+      && (fielding.recipient === undefined || object(fielding.recipient) && text(fielding.recipient.conversationId)
+        && (fielding.recipient.surface === "code" || fielding.recipient.surface === "work"))
+      && (fielding.instructions === undefined || list(fielding.instructions, item => text(item)))
       && refs(fielding.ruleIds) && fielding.ruleIds.length > 0 && number(fielding.beat) && number(fielding.at);
   }
 

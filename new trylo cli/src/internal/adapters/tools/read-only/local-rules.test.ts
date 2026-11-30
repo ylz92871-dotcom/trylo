@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -171,6 +171,9 @@ test("a rule file is read once per turn however many targets need it", async () 
     const probes: string[] = [];
     const inner = createNodeInstructionReader();
     const counting: InstructionReader = {
+      canonicalPath(absolutePath) {
+        return inner.canonicalPath?.(absolutePath) ?? absolutePath;
+      },
       readText(absolutePath) {
         probes.push(absolutePath);
         return inner.readText(absolutePath);
@@ -307,5 +310,26 @@ test("a rule body cut by the budget never ends in half a character", async () =>
     assert.doesNotMatch(kept[1] ?? "", /�/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test("a workspace alias keeps adopted and nested rules inside the same physical root", async () => {
+  const holder = tempRoot();
+  const actual = join(holder, "physical"), alias = join(holder, "alias");
+  try {
+    mkdirSync(actual);
+    symlinkSync(actual, alias, "junction");
+    write(actual, "AGENTS.md", "Adopted root rule.");
+    write(actual, "src/AGENTS.md", "Nested source rule.");
+    write(actual, "src/file.ts", "export const value = 1;\n");
+    const { tools } = toolsFor(alias, { adoptedPaths: ["AGENTS.md"] });
+    const result = resultOf(await tools.execute(call("src/file.ts"), new AbortController().signal));
+    assert.deepEqual(result.localRules?.map(rule => [rule.relativePath, rule.scopePath, rule.scope]),
+      [["src/AGENTS.md", "src", "directory"]]);
+    assert.match(result.output, /Nested source rule/);
+    assert.doesNotMatch(result.output, /Adopted root rule|\.\.\//);
+  } finally {
+    rmSync(holder, { recursive: true, force: true });
   }
 });

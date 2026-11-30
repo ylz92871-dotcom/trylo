@@ -11,6 +11,7 @@ export type LearnedUserRule = {
 export type UserLearningVersion = {
   readonly schemaVersion: 1;
   readonly versionId: string;
+  readonly editContext?: import("./artifact-edit.js").EditContext;
   readonly availability?: "candidate" | "ready";
   readonly previousVersionId?: string;
   readonly questionRef: string;
@@ -48,6 +49,8 @@ export type UserLearningProgress = {
 
 export type UserPolicyFielding = {
   readonly receiptId: string;
+  readonly recipient?: { readonly conversationId: string; readonly surface: "code" | "work" };
+  readonly instructions?: readonly string[];
   readonly versionId: string;
   readonly scopeFingerprint: string;
   readonly ruleIds: readonly string[];
@@ -71,6 +74,8 @@ export type UserPolicyFeedback = {
 };
 
 export type UserCycleRecord =
+  | { readonly record: "artifact_origin"; readonly origin: import("./artifact-edit.js").ArtifactOrigin }
+  | { readonly record: "explicit_policy_change"; readonly change: import("./explicit-policy.js").ExplicitPolicyChange }
   | { readonly record: "learning_version"; readonly version: UserLearningVersion }
   | { readonly record: "learning_progress"; readonly progress: UserLearningProgress }
   | { readonly record: "policy_fielding"; readonly fielding: UserPolicyFielding }

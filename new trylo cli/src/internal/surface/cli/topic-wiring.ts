@@ -5,6 +5,7 @@ import { createMethodLearningWiring, methodBoardRoot } from "./learning-sink.js"
 import { workspaceIdentity } from "./wiring-catalog.js";
 import { createTopicLearningSystem } from "../../integration/learning-topics/system.js";
 import { createDefaultReadTopicConfiguration } from "../../learning/agent/subsystems/tool/read-strategy/index.js";
+import { createFileReadStrategyStorage } from "../../integration/tool-learning/read-strategy-storage.js";
 import { createUserStatementTopicProjector } from "../../integration/learning-topics/semantic-evidence.js";
 import { isLegacyBootstrapText } from "./user-input-source.js";
 import { toolReadStrategyEnabled } from "./tool-read-strategy.js";
@@ -33,7 +34,8 @@ export function topicRuntimeFor(input: TurnHostInput): TopicLearningRuntime | un
     });
     const toolEnabled = toolReadStrategyEnabled(input);
     const local = input.topicLearning === undefined && toolEnabled
-      ? createDefaultReadTopicConfiguration({ boardRoot, scope, collect: () => toolReadStrategyEnabled(input), nowMs: input.now,
+      ? createDefaultReadTopicConfiguration({ readBoard: createFileReadStrategyStorage(boardRoot).readBoard, scope,
+        collect: () => toolReadStrategyEnabled(input), nowMs: input.now,
         ...(input.readTopicPool === undefined ? {} : { pool: input.readTopicPool }) }) : undefined;
     const baseConfiguration = input.topicLearning ?? local?.configuration;
     if (input.topicBindings !== undefined && baseConfiguration?.bindings !== undefined

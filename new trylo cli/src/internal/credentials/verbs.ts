@@ -1,87 +1,12 @@
-import {
-  CREDENTIAL_FORMAT_VERSION,
-  isCredentialAccountId,
-  isCredentialProviderId,
-  isCredentialScope,
-  type CredentialDeleteInput,
-  type CredentialFailure,
-  type CredentialLedgerDocument,
-  type CredentialLoginInput,
-  type CredentialLogoutInput,
-  type CredentialPort,
-  type CredentialProviderId,
-  type CredentialPublicEntry,
-  type CredentialPublicView,
-  type CredentialRecord,
-  type CredentialResult,
-  type CredentialScope,
-  type CredentialSecretsView,
-  type CredentialStatusRow,
-  type CredentialSwitchInput,
-  type CredentialUpdateTokenInput,
-} from "../ports/credentials.js";
+import { isCredentialAccountId, isCredentialProviderId, isCredentialScope, type CredentialDeleteInput, type CredentialLoginInput, type CredentialLogoutInput, type CredentialPort, type CredentialPublicEntry, type CredentialRecord, type CredentialResult, type CredentialScope, type CredentialStatusRow, type CredentialSwitchInput, type CredentialUpdateTokenInput } from "../ports/credentials.js";
 import { generateAccountId } from "./ids.js";
-import { collectEntries, mergePublic } from "./merge.js";
+import { collectEntries } from "./merge.js";
 import { buildRecord, buildUpdatedTokenRecord, failure, validateSecretForWrite } from "./records.js";
-import {
-  rejectEnvShadowedWrite,
-  statusRowFor,
-  withCurrent,
-  withRecord,
-  withoutCurrent,
-  withoutRecord,
-  type ResolveInput,
-} from "./resolve.js";
-import type { LedgerStore } from "./ledger-store.js";
+import { rejectEnvShadowedWrite, statusRowFor, withCurrent, withRecord, withoutCurrent, withoutRecord } from "./resolve.js";
 import { get, getAccount, type ReadDeps } from "./verbs-read.js";
-
-/**
- * The port's verbs, split from the factory so no single function carries the
- * whole surface (WP §0: Flash must not deliver a 200-line closure again, and
- * adversarial #12 makes `compose.ts` over 60 lines a red).
- *
- * Every verb is a small function over three injected inputs — the ledger store,
- * the environment snapshot and the clock — and returns a `Result`. Nothing here
- * touches `process.env`, `Date.now()` or the filesystem directly.
- */
-
-export type PortDeps = {
-  readonly store: LedgerStore;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly now: () => string;
-  readonly crypto: { readonly randomUUID: () => string };
-  /** True when this port resolves the project layer (a projectDir was configured). */
-  readonly hasProject: boolean;
-};
-
-/** Read both scopes once. Every verb that needs resolution starts here. */
-function readLedgers(deps: PortDeps): { user: CredentialLedgerDocument; project: CredentialLedgerDocument } | CredentialFailure {
-  const user = deps.store.read("user");
-  if (!user.ok) {
-    return user;
-  }
-
-  const project = deps.store.read("project");
-  if (!project.ok) {
-    return project;
-  }
-
-  return { user: user.document, project: project.document };
-}
-
-function resolveInput(
-  deps: PortDeps,
-  ledgers: { user: CredentialLedgerDocument; project: CredentialLedgerDocument },
-  providerId: CredentialProviderId,
-): ResolveInput {
-  return {
-    providerId,
-    env: deps.env,
-    project: ledgers.project,
-    hasProject: deps.hasProject,
-    user: ledgers.user,
-  };
-}
+import { type PortDeps, readLedgers, resolveInput, exportPublicView, exportSecretsView } from "./credential-ledger-views.js";
+export type { PortDeps } from "./credential-ledger-views.js";
+export { exportPublicView, exportSecretsView } from "./credential-ledger-views.js";
 
 // ---------------------------------------------------------------------------
 // login
@@ -322,48 +247,6 @@ export function deleteAccount(
   );
 
   return writeFailure ?? { ok: true, value: target };
-}
-
-// ---------------------------------------------------------------------------
-// exports
-// ---------------------------------------------------------------------------
-
-export function exportPublicView(deps: PortDeps): CredentialResult<CredentialPublicView> {
-  const ledgers = readLedgers(deps);
-  if ("ok" in ledgers) {
-    return ledgers;
-  }
-
-  const status = (["openai-compatible", "fixture"] as const).map((providerId) =>
-    statusRowFor(resolveInput(deps, ledgers, providerId)),
-  );
-  const collected = collectEntries(ledgers.user, deps.hasProject ? ledgers.project : undefined);
-
-  return { ok: true, value: mergePublic({ status, ...collected }) };
-}
-
-export function exportSecretsView(
-  deps: PortDeps,
-  options: { readonly confirm: boolean },
-): CredentialResult<CredentialSecretsView> {
-  if (options.confirm !== true) {
-    return failure("confirm_required", "exportSecrets requires { confirm: true }");
-  }
-
-  const ledgers = readLedgers(deps);
-  if ("ok" in ledgers) {
-    return ledgers;
-  }
-
-  const projectRecords = deps.hasProject ? ledgers.project.records : [];
-
-  return {
-    ok: true,
-    value: {
-      formatVersion: CREDENTIAL_FORMAT_VERSION,
-      records: [...ledgers.user.records, ...projectRecords],
-    },
-  };
 }
 
 export function updateToken(

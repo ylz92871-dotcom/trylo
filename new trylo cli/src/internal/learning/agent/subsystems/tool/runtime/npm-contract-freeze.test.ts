@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFilePermissionStore } from "../../../../../adapters/permission-store/file-ledger.js";
 import { createBoardReader } from "../../../../../adapters/learning-store/file-event-store.js";
 import { contentHashOf } from "../../../../control/hash.js";
-import { npmLearningFixture, npmLearningTime } from "../testing/npm-learning-fixture.js";
+import { npmLearningFixture, npmLearningTime } from "../../../../../testing/agent-learning/tool/npm-learning-fixture.js";
 import { npmLearningSource } from "../adapters/acquisition/npm-learning-source.js";
 import { npmImplementationPrompt } from "../domain/evolution/npm-learning-prompt.js";
 import { createToolEvolutionArchive } from "./evolution-archive.js";

@@ -335,9 +335,9 @@ test("with --allow-web but no approval, a non-interactive run denies the fetch b
       "ses-web-unapproved",
     ]);
 
-    // 非交互默认 `ask=never`：审批门直接拒 —— 拒绝让运行失败，这正是
-    // 「external 的闸是人而不是旗标」的形状（与 write_file 被拒同一合同）。
-    assert.equal(result.status, 1, result.stderr);
+    // Refusal belongs to this fetch; the model receives it and can finish its explanation.
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(endpoint.requests.length, 2, "the model receives the refused fetch before finishing");
 
     const first = endpoint.requests[0]!;
 

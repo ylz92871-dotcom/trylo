@@ -5,8 +5,9 @@ type Delta = Extract<
   { type: "text_delta" | "reasoning_delta" | "tool_input_delta" }
 >;
 
+// Preserve burst consolidation; the independent 16ms deadline bounds visible latency.
 const CHUNK_CHARACTERS = 128;
-const FLUSH_DELAY_MS = 40;
+const FLUSH_DELAY_MS = 16;
 
 /** Adapter-local boundary; never leaves the adapter as a public event. */
 export type CoalesceEvent = ProviderEvent | { readonly type: "flush_deltas" };

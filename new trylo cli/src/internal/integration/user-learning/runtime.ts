@@ -1,3 +1,4 @@
+import type { PolicyDimension } from "../../learning/domains/user/contracts.js";
 import { extractEvidence } from "../../learning/domains/user/evidence.js";
 import { classifyUserSignal } from "../../learning/domains/user/evidence-grounding.js";
 import { strongSignalOf, type JournalEvent, type StrongSignal } from "../../learning/domains/user/evidence-signal.js";
@@ -9,7 +10,10 @@ import { fingerprintScopeV2 } from "../../learning/domains/user/scope-v2.js";
 import { sha256Hex } from "../../learning/domains/shared/hash.js";
 import { deriveUserPolicy, type DerivedUserPolicy } from "./chain.js";
 import { createUserFeedbackRecords, createUserFieldingRecords, readLatestScopeFielding,
-  readLearnedUserPolicy, selectLearnedUserPolicy } from "./learned-policy.js";
+  readLearnedUserPolicy, renderLearnedUserPolicies, selectLearnedUserPolicy } from "./learned-policy.js";
+import { artifactPolicyFor, observeArtifactOrigin, relativeEditEventPath, type ArtifactLearningHost } from "./artifact-runtime.js";
+import type { ArtifactOrigin } from "../../learning/domains/user/artifact-edit.js";
+import { captureExplicitPolicy, selectExplicitPolicy } from "./runtime-explicit-policy.js";
 
 export const USER_POLICY_RECEIPT_PREFIX = "user-policy:";
 
@@ -21,6 +25,8 @@ export type UserLearningRuntimeDeps = {
   readonly warn: (message: string) => void;
   /** Explicit compatibility only. Production consumes completed peer-learning versions. */
   readonly policyMode?: "learned" | "legacy";
+  readonly artifactHost?: ArtifactLearningHost;
+  readonly mayApply?: (dimension: PolicyDimension) => boolean;
 };
 
 export type UserPolicySlotReceipt = {
@@ -46,12 +52,18 @@ export type UserPolicyInjection = {
 export type UserLearningRuntime = {
   readonly capture: (event: JournalEvent) => void;
   readonly policyFor: (spentChars: number, request?: { readonly turnId: string; readonly beat: number }) => UserPolicyInjection | undefined;
+  readonly reservePolicySlot?: (request: { readonly turnId: string; readonly beat: number }) =>
+    { readonly injection: UserPolicyInjection; readonly sharedCeiling: number } | undefined;
   /** Only the execution owner's confirmed send callback creates an exposure. */
   readonly recordFielding?: (notice: UserPolicyFieldingNotice) => void;
   readonly finishTurn: () => void;
 };
 
-type FrozenPolicy = { readonly policy: UserLearningVersion; readonly legacy?: DerivedUserPolicy };
+type FrozenPolicy =
+  | { readonly kind: "legacy"; readonly policy: UserLearningVersion; readonly legacy: DerivedUserPolicy }
+  | { readonly kind: "artifact"; readonly policy: UserLearningVersion }
+  | { readonly kind: "explicit"; readonly policy: UserLearningVersion }
+  | { readonly kind: "compiled"; readonly policy: UserLearningVersion };
 
 type PreparedPolicy = { readonly selection: UserPolicySelection; readonly receipt: UserPolicySlotReceipt; readonly beat?: number };
 
@@ -72,11 +84,13 @@ type ActiveTurn = {
   readonly taskText: string;
   readonly collection: "enabled" | "disabled";
   sourceState: "available" | "unavailable";
+  generation?: string | undefined;
   records: readonly UserLearningRecord[];
   frozen: FrozenPolicy | undefined;
   allowance: PolicyAllowance;
   readonly prepared: Map<string, PreparedPolicy>;
   readonly feedback: PendingFeedback[];
+  artifactOrigin?: ArtifactOrigin | "ambiguous" | undefined;
   latestFielding: UserPolicyFielding | undefined;
 };
 
@@ -96,8 +110,11 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
 
   function append(turn: ActiveTurn, records: readonly UserLearningRecord[]): boolean {
     if (records.length === 0) return true;
-    const written = deps.ports.ledger.append(records);
+    if (turn.generation === undefined && deps.ports.ledger.isCurrent !== undefined) return false;
+    const written = deps.ports.ledger.append(records, turn.generation);
     if (!written.ok) {
+      turn.sourceState = "unavailable";
+      turn.frozen = undefined;
       report(written.reason);
       return false;
     }
@@ -112,13 +129,15 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
 
     if (collection === "disabled") return turn;
 
-    const read = deps.ports.ledger.read();
+    const ledger = deps.ports.ledger;
+    const read = deps.policyMode === "legacy" ? ledger.read() : (ledger.readOnline ?? ledger.read)();
     if (!read.ok) {
       report(read.reason);
       return turn;
     }
 
     turn.records = read.records;
+    turn.generation = read.generation;
 
     // An unreadable row may be the policy's withdrawal. Keep collecting human
     // evidence, but do not interpret a partial prefix as a usable policy head.
@@ -131,8 +150,19 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     turn.latestFielding = readLatestScopeFielding(read.records, scopeFingerprint, event.turnId);
 
     if (deps.policyMode !== "legacy") {
-      const learned = readLearnedUserPolicy({ records: read.records, userId: deps.userId, workspaceId: deps.workspaceId, now: deps.now() });
-      if (learned.status === "ready") turn.frozen = { policy: learned.policy };
+      const at = deps.now();
+      const explicit = selectExplicitPolicy({ records: read.records, userId: deps.userId, workspaceId: deps.workspaceId,
+        at, taskText: turn.taskText, scopeFingerprint });
+      if (explicit.state === "apply") turn.frozen = { kind: "explicit", policy: explicit.policy };
+      if (explicit.state === "uncovered" && deps.artifactHost !== undefined) {
+        const policy = artifactPolicyFor({ records: read.records, scope: scopeFingerprint, surface: deps.artifactHost.surface,
+          task: turn.taskText, at });
+        if (policy !== undefined) turn.frozen = { kind: "artifact", policy };
+      }
+      if (explicit.state === "uncovered" && turn.frozen === undefined) {
+        const learned = readLearnedUserPolicy({ records: read.records, userId: deps.userId, workspaceId: deps.workspaceId, now: at });
+        if (learned.status === "ready") turn.frozen = { kind: "compiled", policy: learned.policy };
+      }
     }
 
     return turn;
@@ -144,13 +174,33 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     const turn = active;
     if (turn === undefined || turn.collection === "disabled") return;
 
+    const artifact = deps.artifactHost;
+    if (artifact !== undefined && turn.sourceState === "available") {
+      if (event.kind === "file_write" && turn.artifactOrigin !== "ambiguous") {
+        const previous = turn.artifactOrigin;
+        if (relativeEditEventPath(event) === previous?.path) turn.artifactOrigin = undefined;
+        const origin = observeArtifactOrigin({ host: artifact, event, taskText: turn.taskText,
+          userId: deps.userId, workspaceId: deps.workspaceId, at: deps.now() });
+        if (origin !== undefined) turn.artifactOrigin = previous !== undefined && previous.path !== origin.path ? "ambiguous" : origin;
+      }
+      if (event.kind === "terminal" && event.payload.reason === "completed" && turn.artifactOrigin !== undefined && turn.artifactOrigin !== "ambiguous") {
+        const origin = turn.artifactOrigin;
+        const content = artifact.readArtifact(origin.path);
+        if (content !== undefined && sha256Hex(content) === origin.beforeHash) append(turn, [{ record: "artifact_origin", origin }]);
+        turn.artifactOrigin = undefined;
+      }
+    }
+
     const signal = strongSignalOf(event);
     if (signal === undefined) return;
 
     const at = deps.now();
     const evidence = evidenceRecord(event, signal, at, deps.workspaceId);
 
-    append(turn, [...evidence, signalRecord(event, signal.signal, at)]);
+    const explicit = deps.policyMode === "legacy" ? undefined
+      : captureExplicitPolicy({ records: turn.records, evidence: evidence[0], latestFielding: turn.latestFielding,
+        userId: deps.userId, workspaceId: deps.workspaceId, at });
+    append(turn, [...evidence, signalRecord(event, signal.signal, at), ...(explicit === undefined ? [] : [explicit])]);
 
     if (turn.latestFielding !== undefined && signal.text !== undefined && (signal.signal === "steer" || signal.signal === "correction")) {
       const source = evidence.find(record => record.record === "evidence");
@@ -180,7 +230,7 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
       policies: legacy.rules.map(rule => ({ rule, includeTerms: [], excludeTerms: [], applicability: "legacy dimension match" })),
       bundleChecksum: legacy.bundleChecksum, at: deps.now() };
 
-    turn.frozen = { policy, legacy };
+    turn.frozen = { kind: "legacy", policy, legacy };
 
     return turn.frozen;
   }
@@ -195,10 +245,21 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     const budgetChars = Math.min(allowance.totalChars - Math.max(0, spentChars), allowance.chars);
     if (budgetChars <= 0) return undefined;
 
+    if (turn.generation !== undefined && deps.ports.ledger.isCurrent?.(turn.generation) === false) {
+      report("ledger_generation_changed");
+      return undefined;
+    }
     const frozen = frozenFor(turn);
     if (frozen === undefined) return undefined;
 
-    const selection = frozen.legacy === undefined ? selectLearnedUserPolicy(frozen.policy, turn.taskText, budgetChars)
+    const paused = new Set(turn.records.flatMap(row => row.record === "policy_feedback"
+      && row.feedback.disposition === "pause" && row.feedback.scopeFingerprint === scopeFingerprint ? row.feedback.ruleIds : []));
+    const selected = {
+      ...frozen.policy,
+      policies: frozen.policy.policies.filter(item => !paused.has(item.rule.id) && (deps.mayApply?.(item.rule.domain) ?? true)),
+    };
+    const selection = (frozen.kind === "explicit" || frozen.kind === "artifact") ? renderLearnedUserPolicies(selected.policies, budgetChars)
+      : frozen.kind === "compiled" ? selectLearnedUserPolicy(selected, turn.taskText, budgetChars)
       : prepareUserPolicy({ rules: frozen.legacy.rules, models: frozen.legacy.models, scopeFingerprint, taskText: turn.taskText, budgetChars });
     if (selection.segment === undefined) return undefined;
 
@@ -219,7 +280,10 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
       if (prepared === undefined || prepared.receipt.versionId !== receipt.versionId || prepared.beat !== undefined && prepared.beat !== notice.beat) continue;
 
       const records = createUserFieldingRecords({ policy: turn.frozen.policy, selectedRuleIds: prepared.selection.adoptedRuleIds,
-        turnId: notice.turnId, attemptId: notice.attemptId, beat: notice.beat, at: deps.now() });
+        turnId: notice.turnId, attemptId: notice.attemptId, beat: notice.beat, at: deps.now(),
+        ...(deps.artifactHost?.conversationId === undefined ? {} : { recipient: {
+          conversationId: deps.artifactHost.conversationId, surface: deps.artifactHost.surface,
+        } }) });
       const fielding = records.find(record => record.record === "policy_fielding");
       if (fielding?.record !== "policy_fielding" || turn.records.some(record => record.record === "policy_fielding" && record.fielding.receiptId === fielding.fielding.receiptId)) continue;
 
@@ -237,7 +301,7 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     if (turn !== undefined && turn.collection === "enabled") {
       for (const feedback of turn.feedback) {
         append(turn, createUserFeedbackRecords({ records: turn.records, ...feedback }));
-        const legacy = turn.frozen?.legacy;
+        const legacy = turn.frozen?.kind === "legacy" ? turn.frozen.legacy : undefined;
         if (legacy === undefined || turn.frozen?.policy.versionId !== feedback.fielding.versionId) continue;
 
         const commitmentIds = [...new Set(legacy.rules.filter(rule => feedback.fielding.ruleIds.includes(rule.id)).flatMap(rule => rule.sourceCommitmentIds))];
@@ -251,11 +315,20 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     active = undefined;
   }
 
-  return { capture, policyFor, recordFielding, finishTurn };
+  return {
+    capture, policyFor, recordFielding, finishTurn,
+    ...(deps.policyMode === "legacy" ? {} : {
+      reservePolicySlot(request: { readonly turnId: string; readonly beat: number }) {
+        const injection = policyFor(0, request);
+        return injection !== undefined && active?.allowance.state === "granted"
+          ? { injection, sharedCeiling: active.allowance.totalChars } : undefined;
+      },
+    }),
+  };
 }
 
 function legacyReceiptsFor(frozen: FrozenPolicy, ruleIds: readonly string[], records: readonly UserLearningRecord[]): UserLearningRecord[] {
-  if (frozen.legacy === undefined) return [];
+  if (frozen.kind !== "legacy") return [];
   const commitments = new Set(frozen.legacy.rules.filter(rule => ruleIds.includes(rule.id)).flatMap(rule => rule.sourceCommitmentIds));
   return frozen.legacy.newReceipts.filter(receipt => commitments.has(receipt.commitmentId)
     && !records.some(record => record.record === "receipt" && record.receipt.id === receipt.id))
