@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const cli = fileURLToPath(new URL("./main.js", import.meta.url));
+// Functional process fixture watchdog, including Windows startup and filesystem work.
+// This is not a product latency acceptance threshold.
+const PROCESS_WATCHDOG_MS = 30_000;
 
 async function runDesktop(answer: "allow" | "deny" | "eof"): Promise<{
   code: number | null; frames: Array<Record<string, unknown>>; written: string | undefined; stderr: string;
@@ -48,7 +51,8 @@ async function runDesktop(answer: "allow" | "deny" | "eof"): Promise<{
       }
     }
   });
-  const timer = setTimeout(() => child.kill(), 10_000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; child.kill(); }, PROCESS_WATCHDOG_MS);
 
   try {
     child.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "write a fixture" }] } })}\n`);
@@ -58,7 +62,8 @@ async function runDesktop(answer: "allow" | "deny" | "eof"): Promise<{
     });
     const target = join(workspace, "fixture-output.txt");
 
-    return { code, frames, written: existsSync(target) ? readFileSync(target, "utf8") : undefined, stderr };
+    return { code, frames, written: existsSync(target) ? readFileSync(target, "utf8") : undefined,
+      stderr: timedOut ? `${stderr}\nDesktop stdio fixture watchdog expired after ${PROCESS_WATCHDOG_MS}ms; answer=${answer}; frames=${frames.map(frame => String(frame.type)).join(",")}` : stderr };
   } finally {
     clearTimeout(timer);
     child.stdin.destroy();

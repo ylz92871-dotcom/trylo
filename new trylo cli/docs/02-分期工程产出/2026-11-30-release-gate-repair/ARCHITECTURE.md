@@ -53,3 +53,18 @@ Execution Loop 仍拥有任务执行、工具调度、审批、取消与恢复�
 本轮 7 个架构专项在真实源码 loader 下通过 49 项。随后扩大到 31 个受影响测试文件：286 项中 285 项通过；一个 fallback-turn 用例在源码执行模式下不能读取只在编译产物中存在的 Windows stdin host `.js` 资源。该启动失败完整保留，不能记作产品行为通过；最终应使用正常编译的 dist 重新核验该用例。
 
 全量 typecheck、正常 verify 及最终发布绑定由主任务收口；本记录不以源码 loader 执行替代类型检查，不宣称安装、付费模型或其他平台已验证。原始日志仅保留在开发任务区，不随公共源码分发。
+
+
+## 发布前全量复验（2026-12-01）
+
+本节记录公开 Windows 候选的最终正常 CLI 验证。生产源码对应已推送检查点 `1a3f6e7fd67baee0e5a45c8aff8288a068f8838f`，同时包含本次提交的 Desktop stdio 测试夹具；不能将早期未提交该夹具的源码描述为同一测试快照。后续正式发行标签绑定最终说明提交，生产代码保持该检查点内容。
+
+正常执行 `node scripts/quality/verify.mjs`，退出0，11/11步骤通过，用时1548.35秒。37组原始TAP逐组求和：8,635 tests、8,633 pass、0 fail、0 cancelled、2 skipped。两个跳过项分别是Windows不可观察的POSIX 0600 ledger权限，以及POSIX允许而Windows保留的设备文件名。38项协议合同和转换矩阵另由原门禁执行，不与TAP计数相加。此前源码loader缺失Windows编译资源的局部启动失败，已由本次正常编译执行覆盖。
+
+Desktop stdio夹具的原10秒看门狗曾在正常进程完成前终止子进程。本轮全套中的允许审批用例实际10034毫秒，拒绝9458毫秒、EOF取消9276毫秒，均保留审批前不得写入、拒绝无写入、取消和单一终态断言。本次仅将夹具看门狗改为30秒并增加明确超时诊断，未增加产品运行时限。已验证夹具的LF规范化SHA256为 `054a074c80879ae559f5d12bf510a72a11a134aff53b3ea0826cda2a93acd54e`。
+
+Windows其他writer intent在枚举后进入删除中状态的EPERM按竞争处理；主锁IO错误、未知owner与原写入权威保持。全套中的四个独立恢复进程实际Board写入场景通过。项目规则的物理路径与工作区祖先边界、协作检查凭证覆盖完整状态，以及workflow使用原授权的focus revision修复，也由本轮全套覆盖；Permission和Board仍是既有唯一所有者。
+
+打包前封存6,278个CLI文件，完整全量复验后无新增、缺失或字节变动。5,367个dist非生成清单文件与907个依赖/package文件逐字节匹配。普通verify第8步重新生成的 `dist/sbom.json` 与 `dist/THIRD_PARTY_NOTICES.md` 是原始dist的两处差异：发布清单生成器记11个分发组件，许可证检查生成器记10个包并含时间戳。安装包继续使用已封存的发布清单，不将原始dist整体描述为相同。
+
+原始完整报告、37组TAP和逐文件绑定保留于开发任务区的 `failure-diagnosis/final-cli-verify-result.json`、`final-cli-verify-tests.tap`、`final-cli-verify-binding.json`，不随公开源码分发。此刻Windows安装包仍在独立包装；安装包内容及发行绑定另行收口。未执行原生安装、付费模型或macOS/Linux构建。
