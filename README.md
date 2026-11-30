@@ -10,11 +10,13 @@
 
 中央学习系统 Beta · 全新 Desktop · 独立的新一代 Trylo CLI
 
-[官网下载](https://trylocode.me/download/desktop/) · [GitHub Releases](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.0.0) · [更新说明](docs/release/DESKTOP_2_0_0.md) · [English](README.en.md)
+[官网下载](https://trylocode.me/download/desktop/) · [GitHub Releases](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.2.0) · [更新说明](docs/release/DESKTOP_2_2_0.md) · [English](README.en.md)
 
 </div>
 
 ![Trylo 2.0 全新工作台：项目、任务与 Code / Work 入口](docs/images/v2/desktop-home.png)
+
+最新 Windows 版 **2.2.0** 更新了工作台、思考过程侧栏、软件工作区与用户学习回执。详见[本次更新说明](docs/release/DESKTOP_2_2_0.md)。
 
 ## 这一次，把学习放在中央
 
@@ -72,12 +74,12 @@ Trylo 2.0 是一次大版本更新。全新工作台、预览体验、上下文�
 
 | 平台 | 本次发布 |
 | --- | --- |
-| **Windows x64** | Desktop **2.0.0**，本次主要发布平台。 |
+| **Windows x64** | Desktop **2.2.0**，本次更新平台。 |
 | **macOS Apple Silicon** | **首版 Beta**。目前仅提供 Apple Silicon 构建，平台适配仍早期，预计存在较多问题。 |
 | **Linux x86_64** | **首版 Beta**，Debian 包；以 Ubuntu 24.04 / X11 构建环境为基线，其他发行版及 Wayland 体验尚待验证，预计存在较多问题。 |
 | **Android** | 继续使用现有版本，与在线的 Desktop 配对接续任务。 |
 
-**[前往官网下载](https://trylocode.me/download/desktop/)** · [发布资产与 SHA-256](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.0.0)
+**[前往官网下载](https://trylocode.me/download/desktop/)** · [发布资产与 SHA-256](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.2.0)
 
 Desktop 2.0 仅使用独立研发的新版 Trylo CLI，旧 CLI 已退役，不再提供引擎切换。Windows 安装前请退出 Trylo；首次 macOS/Linux Beta 的签名、系统兼容性与权限体验仍有待完善。
 

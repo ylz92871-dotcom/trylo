@@ -4,6 +4,16 @@ All notable changes to Trylo Desktop are recorded here. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [SemVer](https://semver.org/).
 
+## [2.2.0] — 2026-11-30
+
+- 更新共享工作台、会话侧栏、快速命令、文件搜索与设置入口。
+- 增加思考过程侧栏与关键进度展示，修复已接收文本的延迟显示。
+- 完善独立软件工作区的窗口发现、画面导航、全屏与控制交接。
+- 增加成果编辑反馈和本轮用户学习策略回执。
+- 改善会话读取、发送恢复、工具准备与远程连接反馈。
+
+详见 [2.2.0 发布说明](../docs/release/DESKTOP_2_2_0.md)。
+
 ## [Unreleased]
 
 ### Added — Phase 2 (Trylo Alpha, day 1, 2026-08-18)
