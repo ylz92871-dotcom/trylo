@@ -1,7 +1,6 @@
 import {
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Command, FileText, LoaderCircle, Search, Sparkles } from 'lucide-react';
 import { formatShortcut, isImeComposing } from '../../utils/platform';
-import { prefersReducedMotion, usePresenceTransition } from '../../utils/use-presence-transition';
+import { usePresenceTransition } from '../../utils/use-presence-transition';
 import {
   matchesPaletteQuery,
   type CommandAvailability,
@@ -53,7 +52,7 @@ const GROUP_LABEL: Readonly<Record<PaletteGroup, string>> = {
 
 export function CommandPalette(props: CommandPaletteProps): ReactElement | null {
   const { open, onClose, commands, workspaceRoot, previewFiles, onOpenFile } = props;
-  const presence = usePresenceTransition(open, 130);
+  const presence = usePresenceTransition(open, 0);
   const listId = useId();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -214,21 +213,6 @@ export function CommandPalette(props: CommandPaletteProps): ReactElement | null 
     const activeNode = listRef.current.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(activeId)}"]`);
     activeNode?.scrollIntoView?.({ block: 'nearest' });
   }, [activeId]);
-
-  // Smooth Size Morph height adjustment on step/result transitions when motion is enabled.
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!open || !list || prefersReducedMotion() || typeof list.animate !== 'function') return;
-    const prevHeight = Number(list.dataset.prevHeight ?? '0');
-    const nextHeight = list.getBoundingClientRect().height;
-    list.dataset.prevHeight = String(nextHeight);
-    if (prevHeight > 0 && Math.abs(prevHeight - nextHeight) >= 6) {
-      list.animate(
-        [{ height: `${prevHeight}px` }, { height: `${nextHeight}px` }],
-        { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-      );
-    }
-  }, [open, entries.length, stepSource]);
 
   const originForEntry = (element?: HTMLElement | null): CommandExecutionOrigin | undefined => {
     const target = element ?? dialogRef.current;

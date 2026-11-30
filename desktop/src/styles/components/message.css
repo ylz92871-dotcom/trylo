@@ -77,6 +77,38 @@
   background: transparent;
 }
 
+/* Intermediate inline stage narration (Tier 2): clearly above tool/thinking traces, slightly softer than final answers */
+.message--process-narration {
+  margin-top: 12px;
+  margin-bottom: 3px;
+}
+
+.message--process-narration .message__bubble,
+.message--process-narration .message__text,
+.message--process-narration .message__text--markdown {
+  color: #343631;
+  font-size: 14px;
+  line-height: 1.68;
+}
+
+.message--process-narration .message__text--markdown p {
+  margin: 0.45em 0;
+}
+
+.message--process-narration .message__text--markdown p:first-child {
+  margin-top: 0;
+}
+
+.message--process-narration .message__text--markdown p:last-child {
+  margin-bottom: 0;
+}
+
+:root[data-theme='dark'] .message--process-narration .message__bubble,
+:root[data-theme='dark'] .message--process-narration .message__text,
+:root[data-theme='dark'] .message--process-narration .message__text--markdown {
+  color: #cdd2dc;
+}
+
 .message--user .message__bubble {
   background: var(--bg-elevated);
 }

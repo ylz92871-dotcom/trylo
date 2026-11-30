@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
 import { TryloV1EventAdapter } from './trylo-v1-event-adapter';
+import { deriveConversationRunViewState } from '../components/chat/view-state';
 import { applyEvents } from '../components/chat/events';
 import { latestContextTokens, latestContextWindow, type ChatMessage } from '../components/chat/types';
 
@@ -80,4 +81,16 @@ it('restored totals without request provenance are ignored on v1 until a real re
     turn: 1, depth: 0, agentId: null, status: 'done', usage: { input_tokens: 422000 } }];
   expect(latestContextTokens(legacy)).toBe(422000); // Legacy CLI compatibility.
   expect(latestContextTokens(legacy, { allowLegacyUsage: false })).toBe(0);
+});
+
+it('distinguishes native initialization from waiting for the first model output', () => {
+  const h = harness();
+  expect(deriveConversationRunViewState({ messages: h.messages, running: true })).toBe('waiting_first_output');
+  h.send(start);
+  expect(deriveConversationRunViewState({ messages: h.messages, running: true })).toBe('waiting_model');
+  h.send({ type: 'reasoning_start', redacted: false });
+  h.send({ type: 'reasoning_delta', text: 'Inspect the task' });
+  expect(deriveConversationRunViewState({ messages: h.messages, running: true })).toBe('thinking');
+  h.send(terminal);
+  expect(deriveConversationRunViewState({ messages: h.messages, running: false })).toBe('idle');
 });

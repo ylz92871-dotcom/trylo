@@ -468,6 +468,7 @@
 .preview__office-views { display:flex; padding:2px; gap:2px; border-radius:6px; background:var(--ink-hover); }
 .preview__office-views button { min-height:25px; height:25px; padding:0 9px; font:11px var(--font-body); }
 .preview__office-views button[aria-pressed="true"] { background:var(--bg); color:var(--fg); box-shadow:0 1px 3px #00000012; }
+.preview__office-progress { flex-wrap:wrap; color:var(--fg-muted); font-size:11px; }
 .preview__office-note { flex-shrink:0; padding:5px 12px; border-top:1px solid var(--border-faint); color:var(--fg-muted); font:10px/1.4 var(--font-body); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .preview__converting { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:10px; padding:24px; color:var(--fg-muted); font:12px/1.6 var(--font-body); }
 .preview__converting strong { color:var(--fg); font-weight:500; }

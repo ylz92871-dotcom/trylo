@@ -43,6 +43,8 @@ import { computeFileChanges } from './file-change';
 import { ThinkingCard } from './ThinkingCard';
 import { CompactionCard, compactionNoticePresentation } from './CompactionCard';
 import { ErrorCard } from './ErrorCard';
+import { RuntimeNotice } from './RuntimeNotice';
+import { sendFailureOf } from './send-failure-notice';
 // 2026-08-29 (Work workflow UI refactor, spec §3.1):
 // the WorkWorkflowCard was the hierarchy container for
 // one run; it never falls through to the default
@@ -73,6 +75,8 @@ import { resolveArtifactKind } from './artifact-kind';
 
 export interface MessageProps {
   readonly message: ChatMessage;
+  /** Intermediate stage narration preceding process steps in inline mode. */
+  readonly processNarration?: boolean;
   // v1.16.4: per-turn timer plumbing. MessageList looks
   // up the user message that started this turn (via
   // turnId) and passes its timer fields down. For
@@ -178,6 +182,11 @@ function MessageImpl(props: MessageProps): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.editingMessageId]);
 
+  const sendFailure = sendFailureOf(m);
+  if (sendFailure) {
+    return <div className="message message--notice" role="listitem"><RuntimeNotice {...sendFailure} /></div>;
+  }
+
   switch (m.kind) {
     // 2026-09-10 (applyWorkItem deletion面): `case 'workflow'` deleted with
     // the WorkflowMessage chain — the mapper/reducer were its only producers
@@ -198,7 +207,7 @@ function MessageImpl(props: MessageProps): ReactElement {
     case 'text': {
       return (
         <div
-          className={`message message--${isUser ? 'user' : 'assistant'}`}
+          className={`message message--${isUser ? 'user' : 'assistant'}${!isUser && props.processNarration ? ' message--process-narration' : ''}`}
           role="listitem"
         >
           <div className="message__col">
@@ -299,7 +308,13 @@ function MessageImpl(props: MessageProps): ReactElement {
                   )}
                 </div>
               ) : (
-                <AssistantAnswer text={m.text} onOpenArtifact={props.onOpenArtifact} artifactHost={props.artifactHost} />
+                <AssistantAnswer
+                  id={m.id}
+                  text={m.text}
+                  streaming={m.partial === true}
+                  onOpenArtifact={props.onOpenArtifact}
+                  artifactHost={props.artifactHost}
+                />
               )}
             </div>
 

@@ -34,7 +34,6 @@ it('keeps context configuration out of both composers while retaining model and 
     model: 'fixture',
     configuredModel: 'fixture',
     onSelectPool: vi.fn(),
-    compacting: false,
     attachments: [],
     onAddAttachment: vi.fn(),
     onRemoveAttachment: vi.fn(),

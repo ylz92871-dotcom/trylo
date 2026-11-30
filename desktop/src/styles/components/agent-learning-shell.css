@@ -16,22 +16,23 @@
 }
 .learning-center__layout--agent .agent-learning-nav__label {
   display: block;
-  margin: 16px 0 6px;
-  padding: 0 13px;
+  margin: 14px 0 4px;
+  padding: 0 14px;
   color: var(--lc-muted);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1.8;
 }
 .learning-center__layout--agent .agent-learning-nav__count {
   margin-left: auto;
   color: var(--lc-gold);
-  font-size: 11px;
-  font-weight: 400;
+  font-size: 11.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .learning-center__layout--agent .learning-center__content--agent {
-  max-width: none;
-  padding: 26px 28px 30px;
+  max-width: 980px;
+  padding: 32px 36px 56px;
 }
 .learning-center__layout--agent .agent-learning-library__back {
   display: inline-flex;
@@ -62,17 +63,19 @@
   }
 }
 @media (max-width: 540px) {
-  .learning-center__layout--agent .learning-center__sidebar > div {
+  .learning-center__layout--agent .learning-center__nav-primary > button,
+  .learning-center__layout--agent .learning-center__nav-primary > .agent-learning-nav__label,
+  .learning-center__layout--agent .learning-center__nav-footer {
     display: none;
   }
   .learning-center__layout--agent .agent-learning-nav__mobile {
     display: block;
     width: 100%;
-    padding: 9px 12px;
-    border: 1px solid var(--lc-line);
-    border-radius: 5px;
+    padding: 8px 12px;
+    border: 1px solid var(--lc-line-strong);
+    border-radius: 6px;
     color: var(--lc-ink);
-    background: var(--lc-paper);
-    font-size: 16px;
+    background: var(--lc-card);
+    font-size: 14px;
   }
 }

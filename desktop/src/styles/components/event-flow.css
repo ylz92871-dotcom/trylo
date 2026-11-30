@@ -19,7 +19,9 @@
   color: var(--fg);
   border-radius: 4px;
 }
-.tool--event .tool__head:hover, .fchange--event .fchange__head:hover { background: var(--bg-elevated); }
+.tool--event .tool__head:hover, .fchange--event .fchange__head:hover { background: rgba(0, 0, 0, 0.036); }
+:root[data-theme='dark'] .tool--event .tool__head:hover,
+:root[data-theme='dark'] .fchange--event .fchange__head:hover { background: rgba(255, 255, 255, 0.048); }
 .tool--event .tool__chevron, .fchange--event .fchange__chevron { order: 10; margin-left: 0; color: var(--ink-mute); }
 .tool--event .tool__icon, .fchange--event .fchange__icon {
   width: 14px;
@@ -57,9 +59,9 @@
 .tool--event .tool__body, .fchange--event .fchange__body {
   margin: 3px 0 11px 22px;
   padding: 12px 14px;
-  background: var(--tool-output-bg, var(--bg-panel));
+  background: var(--tool-output-bg, #faf9f5);
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1.75;
   min-width: 0;
@@ -95,7 +97,8 @@
 .code-reasoning .tool__head, .code-reasoning .fchange__head { position: relative; }
 .code-reasoning .tool__head::before, .code-reasoning .fchange__head::before { content: ''; position: absolute; left: -16px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--process-rail); }
 .code-reasoning .tool__name, .code-reasoning .fchange__verb { color: var(--process-title); font-weight: 500; }
-.code-reasoning .tool__icon, .code-reasoning .fchange__icon, .code-reasoning .tool__summary, .code-reasoning .tool__time, .code-reasoning .tool__status, .code-reasoning .tool__chevron, .code-reasoning .fchange__time, .code-reasoning .fchange__status, .code-reasoning .fchange__path, .code-reasoning .fchange__dir, .code-reasoning .fchange__file { color: var(--process-meta); }
+.code-reasoning .tool__summary, .code-reasoning .fchange__path, .code-reasoning .fchange__file { color: var(--inline-target); }
+.code-reasoning .tool__icon, .code-reasoning .fchange__icon, .code-reasoning .tool__time, .code-reasoning .tool__status, .code-reasoning .tool__chevron, .code-reasoning .fchange__time, .code-reasoning .fchange__status, .code-reasoning .fchange__dir { color: var(--process-meta); }
 .code-reasoning .tool--error .tool__status, .code-reasoning .fchange--error .fchange__status { color: var(--danger); }
 .code-reasoning .tool--done .tool__status > svg, .code-reasoning .fchange--done .fchange__status > svg { display: none; }
 .code-reasoning .tool__head:hover, .code-reasoning .fchange__head:hover { background: var(--process-hover); }

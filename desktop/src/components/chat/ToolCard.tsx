@@ -24,6 +24,7 @@ import { useConversationDisclosure } from './conversation-disclosure'
 import { isRoutingReceipt, ROUTING_RECEIPT_SCHEMA } from '../../domain/routing-receipt'
 import { RoutingReceipt } from './RoutingReceipt'
 import { GeneratedMediaPreview, isImageGenerationTool } from './GeneratedMediaPreview'
+import { ViewedImageStrip } from './ViewedImagePreview'
 import {
   ChevronRight,
   Loader2,
@@ -72,6 +73,10 @@ export interface ToolCardProps {
   readonly workspacePath?: string
   readonly message: ToolMessage
   readonly variant?: 'event'
+  /** Start expanded until the user clicks to collapse (used when locking onto a tool in side panel). */
+  readonly defaultExpanded?: boolean
+  /** Suppress inline `view_image` thumbnails when an outer strip already renders them. */
+  readonly hideViewedImages?: boolean
   /** PR-3 遗留收口 (§6.5/§7.3): promote one of the conversation's runtime
    *  artifacts into `.trylo/out`. The HOST supplies the conversation scope
    *  (projectRoot + conversationId); the card only proposes the file name it
@@ -228,8 +233,7 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
   // now derive `open` from status by default, and only
   // remember the user's manual click.
   const [userOverride, setUserOverride] = useConversationDisclosure(m.id, 'tool')
-  const open =
-    userOverride ?? (m.status === 'running' || (props.variant === 'event' && m.status === 'error'))
+  const open = userOverride ?? (props.defaultExpanded === true || m.status === 'running')
   // The body is the expensive part of a card — the full output text
   // lands in the DOM and the result goes through regex/JSON parsing.
   // A scrolling virtualized list mounts collapsed cards in bulk, so the
@@ -237,7 +241,7 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
   // stays mounted so the shared `.disclosure` collapse animation keeps
   // its content (spec §7.4). A card the user never opened costs one
   // header row, nothing more.
-  const everOpenRef = useRef(m.status === 'running')
+  const everOpenRef = useRef(props.defaultExpanded === true || m.status === 'running')
   useEffect(() => {
     if (open) everOpenRef.current = true
   }, [open])
@@ -301,6 +305,9 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
         </span>
       </button>
       <GeneratedMediaPreview message={m} workspacePath={props.workspacePath} />
+      {!props.hideViewedImages && (
+        <ViewedImageStrip tools={[m]} workspacePath={props.workspacePath} compact={eventRow} />
+      )}
       {skillReview ? (
         <button
           type="button"
@@ -315,7 +322,8 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
           shared `.disclosure` grid row animates 0fr→1fr so
           running→expanded and done→collapsed are smooth
           height+opacity transitions, not instant mounts. */}
-      <div className={`disclosure${open ? ' disclosure--open' : ''}`}>
+      <div className={`disclosure${open ? ' disclosure--open' : ''}`} aria-hidden={!open}
+        ref={element => element?.toggleAttribute('inert', !open)}>
         <div className="disclosure__inner">
           {showBody ? <ToolCardBody message={m} card={props} /> : null}
         </div>

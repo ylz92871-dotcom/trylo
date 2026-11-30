@@ -8,11 +8,9 @@
   justify-content: center;
   padding: min(14vh, 110px) 16px 24px;
   background: rgba(0, 0, 0, 0.34);
-  animation: trylo-fade-in var(--duration-modal-in) var(--ease-out) both;
 }
 
 .command-palette__backdrop[data-motion-state='exiting'] {
-  animation: trylo-fade-out var(--duration-modal-out) var(--ease-in) both;
 }
 
 .command-palette {
@@ -26,7 +24,6 @@
   background: var(--bg);
   color: var(--fg);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.08);
-  animation: trylo-spotlight-in var(--duration-modal-in) var(--ease-out) both;
 }
 
 :root[data-platform='macos'] .command-palette {
@@ -38,7 +35,6 @@
 }
 
 .command-palette__backdrop[data-motion-state='exiting'] .command-palette {
-  animation: trylo-spotlight-out var(--duration-modal-out) var(--ease-in) both;
 }
 
 .command-palette__header {
@@ -255,7 +251,6 @@
 }
 
 .command-palette__spinner {
-  animation: command-palette-spin 0.9s linear infinite;
 }
 
 @keyframes command-palette-spin {
@@ -280,7 +275,6 @@
   .command-palette__backdrop,
   .command-palette,
   .command-palette__spinner {
-    animation: none;
   }
 }
 

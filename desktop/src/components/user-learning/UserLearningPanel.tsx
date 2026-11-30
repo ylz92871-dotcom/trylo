@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { Logo } from '../brand/Logo'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
 import {
+  ArrowLeft,
   UserRound,
   BrainCircuit,
   LayoutDashboard,
@@ -14,17 +14,19 @@ import {
   BookOpen,
   ClipboardCheck,
   X,
-  ShieldCheck,
   ChevronRight,
   Wrench,
   Route,
   Workflow,
   UsersRound,
 } from 'lucide-react'
+import { isInteractiveTitlebarTarget, toggleNativeWindowZoom } from '../../host-adapter/native-shell'
+import { isMacPlatform } from '../../utils/platform'
 import '../../styles/components/learning-center.css'
 import '../../styles/components/agent-learning-shell.css'
 import { Virtuoso } from 'react-virtuoso'
 import { CliMemoryRecords, type CliMemoryRecordsProps } from './CliMemoryRecords'
+import { ConversationPolicyPanel, type ConversationPolicy } from './ConversationPolicyPanel'
 import type { ToolLearningRuntime } from '../../tool-learning/cli-status'
 import type { DesktopCollaborationResources } from '../../collaboration-learning/desktop-resources'
 import { DesktopLibrariesPanel } from '../app-shell/DesktopLibrariesPanel'
@@ -78,6 +80,7 @@ export interface UserLearningPanelProps {
   readonly onExport?: () => void
   readonly onDeleteUserData?: () => void
   readonly cliMemory?: CliMemoryRecordsProps
+  readonly conversationPolicy?: ConversationPolicy
   readonly toolLearning?: ToolLearningRuntime
   readonly resources?: DesktopCollaborationResources
   readonly skillLearningSource?: SkillLearningSource
@@ -292,116 +295,103 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
     ['workflow', '工作流学习', Workflow],
     ['collaboration', '协作学习', UsersRound],
   ] as const
+  const agentSectionLabels: Readonly<Record<AgentLearningSection, string>> = {
+    pending: '待审批',
+    approved: '已批准记录',
+    method: '方法学习',
+    skill: '技能学习',
+    tool: '工具学习',
+    workflow: '工作流学习',
+    collaboration: '协作学习',
+    schedule: '学习安排',
+  }
   const title =
     aux === 'data'
       ? '数据管理'
       : aux === 'metrics'
         ? '协作效果'
         : userNav.find(([id]) => id === cognitionTab)?.[1]
+  const sectionLabel =
+    module === 'cognition'
+      ? (title ?? '概览')
+      : activeLibraryFocus !== null
+        ? '工具与专家库'
+        : agentSectionLabels[agentTab]
+  const workspaceLabel = props.resources?.scope
+    ? (props.resources.scope.split(/[\\/]/).filter(Boolean).at(-1) ?? '')
+    : ''
+  const isMac = isMacPlatform()
+  const onTitlebarDoubleClick = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (!isMac || isInteractiveTitlebarTarget(event.target)) return
+    void toggleNativeWindowZoom()
+  }
   const storageIssue =
     props.snapshot.diagnostics?.persistFailed ||
     props.snapshot.persisted === false ||
     props.snapshot.diagnostics?.incompatible ||
     props.snapshot.diagnostics?.readOnly
   return (
-    <>
-      <button
-        type="button"
-        className="learning-inspector-backdrop"
-        aria-label="Close User Learning"
-        onClick={props.onClose}
-      />
-      <aside
-        ref={dialog}
-        tabIndex={-1}
-        className="learning-inspector learning-center"
-        role="dialog"
-        aria-modal="true"
-        aria-label="学习"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') props.onClose()
-          if (event.key === 'Tab') {
-            const controls = Array.from(
-              dialog.current?.querySelectorAll<HTMLElement>(
-                'button:not(:disabled), select, input, a[href], [tabindex="0"]',
-              ) ?? [],
-            ).filter((el) => el.getClientRects().length > 0 && !el.closest('[inert]'))
-            const first = controls[0]
-            const lastControl = controls.at(-1)
-            if (
-              event.shiftKey &&
-              (document.activeElement === first || document.activeElement === dialog.current)
-            ) {
-              event.preventDefault()
-              lastControl?.focus()
-            } else if (
-              !event.shiftKey &&
-              (document.activeElement === lastControl || document.activeElement === dialog.current)
-            ) {
-              event.preventDefault()
-              first?.focus()
-            }
+    <aside
+      ref={dialog}
+      tabIndex={-1}
+      className={`learning-inspector learning-center learning-screen${module === 'agent' ? ' learning-center__layout--agent' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="学习"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') props.onClose()
+        if (event.key === 'Tab') {
+          const controls = Array.from(
+            dialog.current?.querySelectorAll<HTMLElement>(
+              'button:not(:disabled), select, input, a[href], [tabindex="0"]',
+            ) ?? [],
+          ).filter((el) => el.getClientRects().length > 0 && !el.closest('[inert]'))
+          const first = controls[0]
+          const lastControl = controls.at(-1)
+          if (
+            event.shiftKey &&
+            (document.activeElement === first || document.activeElement === dialog.current)
+          ) {
+            event.preventDefault()
+            lastControl?.focus()
+          } else if (
+            !event.shiftKey &&
+            (document.activeElement === lastControl || document.activeElement === dialog.current)
+          ) {
+            event.preventDefault()
+            first?.focus()
           }
-        }}
-      >
-        <header className="learning-center__header">
-          <div>
-            <Logo size={34} withBg tone="cream" variant="solid" decorative />
-            <h1>学习</h1>
-          </div>
-          <div>
-            {module === 'cognition' ? (
-              <button
-                type="button"
-                className="learning-mode-chip"
-                onClick={() => {
-                  setAux(null)
-                  set({ cognitionTab: 'decisions' })
-                }}
-              >
-                <ShieldCheck size={14} />
-                {props.settings.enabled ? MODE_LABELS[props.settings.defaultMode] : '已停用'}
-              </button>
-            ) : (
-              <span className="learning-approval-note">
-                当前工作区
-                {props.resources?.scope
-                  ? ` · ${props.resources.scope.split(/[\\/]/).filter(Boolean).at(-1)}`
-                  : ''}
-              </span>
-            )}
-            {module === 'cognition' ? (
-              <button
-                type="button"
-                className="learning-icon-button"
-                aria-label="数据管理"
-                onClick={() => {
-                  set({ module: 'cognition' })
-                  setAux('data')
-                }}
-              >
-                <Settings2 size={18} />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="learning-icon-button"
-              aria-label="Close"
-              onClick={props.onClose}
-            >
-              <X size={19} />
-            </button>
-          </div>
-        </header>
+        }
+      }}
+    >
+      <div className="learning-screen__rail">
+        <div
+          className="learning-screen__rail-header"
+          data-tauri-drag-region={isMac ? '' : undefined}
+          onDoubleClick={onTitlebarDoubleClick}
+        >
+          <button
+            type="button"
+            className="learning-screen__back"
+            onClick={props.onClose}
+            data-tauri-drag-region={isMac ? 'false' : undefined}
+            title="返回应用 (Esc)"
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+            <span>返回应用</span>
+          </button>
+        </div>
+
+        <div className="learning-screen__rail-title">学习</div>
+
         <nav className="learning-center__modules" aria-label="学习模块">
           <button
             type="button"
             aria-pressed={module === 'cognition'}
             onClick={() => set({ module: 'cognition' })}
           >
-            <UserRound size={18} />
-            <strong>用户学习</strong>
-            <small>理解你的工作方式</small>
+            <UserRound size={14} aria-hidden="true" />
+            <span>用户学习</span>
           </button>
           <button
             type="button"
@@ -411,18 +401,16 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
               set({ module: 'agent' })
             }}
           >
-            <BrainCircuit size={18} />
-            <strong>智能体学习</strong>
-            <small>记忆、技能与任务经验</small>
+            <BrainCircuit size={14} aria-hidden="true" />
+            <span>智能体学习</span>
             {(pendingCount ?? 0) > 0 ? (
               <em aria-label={`${pendingCount} 条待审批`}>{pendingCount}</em>
             ) : null}
           </button>
         </nav>
-        <div
-          className={`learning-center__layout${module === 'agent' ? ' learning-center__layout--agent' : ''}`}
-        >
-          <nav className="learning-center__sidebar" aria-label="学习分区">
+
+        <nav className="learning-center__sidebar" aria-label="学习分区">
+          <div className="learning-center__nav-primary">
             {module === 'agent' ? (
               <select
                 className="agent-learning-nav__mobile"
@@ -443,88 +431,88 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                 <option value="schedule">学习安排</option>
               </select>
             ) : null}
-            <div>
-              {module === 'cognition' ? (
-                userNav.map(([id, label, Icon]) => (
+            {module === 'cognition' ? (
+              userNav.map(([id, label, Icon]) => (
+                <button
+                  type="button"
+                  key={id}
+                  aria-current={!aux && cognitionTab === id ? 'page' : undefined}
+                  onClick={() => {
+                    setAux(null)
+                    set({ cognitionTab: id })
+                  }}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-current={
+                    !activeLibraryFocus && agentTab === 'pending' ? 'page' : undefined
+                  }
+                  onClick={() => {
+                    leaveLibrary()
+                    set({ agentTab: 'pending' })
+                  }}
+                >
+                  <Inbox
+                    className="agent-learning-nav__icon"
+                    size={16}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>待审批</span>
+                  {(pendingCount ?? 0) > 0 ? (
+                    <span className="agent-learning-nav__count">{pendingCount}</span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-current={
+                    !activeLibraryFocus && agentTab === 'approved' ? 'page' : undefined
+                  }
+                  onClick={() => {
+                    leaveLibrary()
+                    set({ agentTab: 'approved' })
+                  }}
+                >
+                  <ClipboardCheck
+                    className="agent-learning-nav__icon"
+                    size={16}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>已批准记录</span>
+                </button>
+                <span className="agent-learning-nav__label">学习子模块</span>
+                {agentNav.map(([id, label, Icon]) => (
                   <button
                     type="button"
                     key={id}
-                    aria-current={!aux && cognitionTab === id ? 'page' : undefined}
-                    onClick={() => {
-                      setAux(null)
-                      set({ cognitionTab: id })
-                    }}
-                  >
-                    <Icon size={16} />
-                    {label}
-                  </button>
-                ))
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    aria-current={
-                      !activeLibraryFocus && agentTab === 'pending' ? 'page' : undefined
-                    }
+                    aria-current={!activeLibraryFocus && agentTab === id ? 'page' : undefined}
                     onClick={() => {
                       leaveLibrary()
-                      set({ agentTab: 'pending' })
+                      set({ agentTab: id })
                     }}
                   >
-                    <Inbox
+                    <Icon
                       className="agent-learning-nav__icon"
                       size={16}
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
-                    待审批
-                    {(pendingCount ?? 0) > 0 ? (
-                      <span className="agent-learning-nav__count">{pendingCount}</span>
-                    ) : null}
+                    <span>{label}</span>
                   </button>
-                  <button
-                    type="button"
-                    aria-current={
-                      !activeLibraryFocus && agentTab === 'approved' ? 'page' : undefined
-                    }
-                    onClick={() => {
-                      leaveLibrary()
-                      set({ agentTab: 'approved' })
-                    }}
-                  >
-                    <ClipboardCheck
-                      className="agent-learning-nav__icon"
-                      size={16}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    已批准记录
-                  </button>
-                  <span className="agent-learning-nav__label">学习子模块</span>
-                  {agentNav.map(([id, label, Icon]) => (
-                    <button
-                      type="button"
-                      key={id}
-                      aria-current={!activeLibraryFocus && agentTab === id ? 'page' : undefined}
-                      onClick={() => {
-                        leaveLibrary()
-                        set({ agentTab: id })
-                      }}
-                    >
-                      <Icon
-                        className="agent-learning-nav__icon"
-                        size={16}
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
-                      {label}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-            <div>
-              {module === 'agent' ? (
+                ))}
+              </>
+            )}
+          </div>
+          <div className="learning-center__nav-footer">
+            {module === 'agent' ? (
+              <>
                 <button
                   type="button"
                   aria-current={!activeLibraryFocus && agentTab === 'schedule' ? 'page' : undefined}
@@ -539,9 +527,12 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                     strokeWidth={1.75}
                     aria-hidden="true"
                   />
-                  学习安排
+                  <span>学习安排</span>
                 </button>
-              ) : (
+                <p className="learning-screen__rail-note">记忆与技能仅在你批准后写入</p>
+              </>
+            ) : (
+              <>
                 <button
                   type="button"
                   aria-current={aux === 'data' ? 'page' : undefined}
@@ -550,16 +541,88 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                     setAux('data')
                   }}
                 >
-                  <Database size={16} />
-                  数据管理
+                  <Database size={16} aria-hidden="true" />
+                  <span>数据管理</span>
+                  <span
+                    className={`learning-status-dot ${storageIssue ? 'is-warning' : 'is-ok'}`}
+                    aria-hidden="true"
+                  />
                 </button>
-              )}
-            </div>
-          </nav>
-          <main className="learning-center__main">
-            <div
-              className={`learning-center__content${module === 'agent' ? ' learning-center__content--agent' : ''}`}
+                <button
+                  type="button"
+                  aria-current={aux === 'metrics' ? 'page' : undefined}
+                  onClick={() => {
+                    set({ module: 'cognition' })
+                    setAux('metrics')
+                  }}
+                >
+                  <BarChart3 size={16} aria-hidden="true" />
+                  <span>协作效果</span>
+                </button>
+              </>
+            )}
+          </div>
+        </nav>
+      </div>
+
+      <div className="learning-screen__main">
+        <header
+          className="learning-screen__topbar"
+          data-tauri-drag-region={isMac ? '' : undefined}
+          onDoubleClick={onTitlebarDoubleClick}
+        >
+          <div
+            className="learning-screen__breadcrumb"
+            data-tauri-drag-region={isMac ? '' : undefined}
+          >
+            <span className="learning-screen__breadcrumb-root">Trylo 学习</span>
+            <span className="learning-screen__breadcrumb-sep" aria-hidden="true">/</span>
+            <span className="learning-screen__breadcrumb-root">
+              {module === 'cognition' ? '用户学习' : '智能体学习'}
+            </span>
+            <span className="learning-screen__breadcrumb-sep" aria-hidden="true">/</span>
+            <h1 className="learning-screen__breadcrumb-current">{sectionLabel}</h1>
+          </div>
+          <div
+            className="learning-screen__topbar-actions"
+            data-tauri-drag-region={isMac ? 'false' : undefined}
+          >
+            {module === 'cognition' ? (
+              <button
+                type="button"
+                className="learning-mode-chip"
+                onClick={() => {
+                  setAux(null)
+                  set({ cognitionTab: 'decisions' })
+                }}
+              >
+                <span
+                  className={`learning-status-dot ${props.settings.enabled ? (props.settings.defaultMode === 'enforced' ? 'is-ok' : 'is-observe') : 'is-muted'}`}
+                  aria-hidden="true"
+                />
+                {props.settings.enabled ? MODE_LABELS[props.settings.defaultMode] : '已停用'}
+              </button>
+            ) : (
+              <span className="learning-approval-note">
+                当前工作区{workspaceLabel ? ` · ${workspaceLabel}` : ''}
+              </span>
+            )}
+            <button
+              type="button"
+              className="learning-icon-button"
+              aria-label="Close"
+              title="关闭学习 (Esc)"
+              onClick={props.onClose}
             >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        <main className="learning-center__main">
+          <div
+            className={`learning-center__content${module === 'agent' ? ' learning-center__content--agent' : ''}`}
+          >
               {module === 'cognition' ? (
                 <header className="learning-center__heading">
                   <div>
@@ -570,7 +633,7 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                         : aux === 'data'
                           ? '查看本地存储状态，管理你的学习数据。'
                           : cognitionTab === 'status'
-                            ? '从你的选择与纠正中，逐步形成更合适的协作方式。'
+                            ? '看 Trylo 如何在任务中采用你的协作偏好。'
                             : cognitionTab === 'decisions'
                               ? '决定偏好如何参与任务。智能体的记忆和技能仍需逐项批准。'
                               : cognitionTab === 'model'
@@ -600,8 +663,14 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                 </div>
               ) : null}
 
+              {module === 'cognition' && !aux && (cognitionTab === 'status' || cognitionTab === 'model')
+                && props.conversationPolicy && (
+                  <ConversationPolicyPanel {...props.conversationPolicy} enabled={props.settings.enabled} />
+                )}
+
               {module === 'cognition' && !aux && cognitionTab === 'status' ? (
                 <section className="learning-inspector__section">
+                  <h3 className="learning-overview-records-title">认知记录</h3>
                   <ol className="learning-inspector__chain">
                     <li>
                       <span>学习依据</span>
@@ -612,11 +681,11 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                       <strong>{conclusions.length}</strong>
                     </li>
                     <li>
-                      <span>协作偏好</span>
+                      <span>已归纳偏好</span>
                       <strong>{models.length}</strong>
                     </li>
                     <li>
-                      <span>最近决策规则</span>
+                      <span>决策规则</span>
                       <strong>{activeRules}</strong>
                     </li>
                   </ol>
@@ -647,7 +716,7 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                   </div>
                   <div className="learning-overview-support">
                     <div className="learning-receipts">
-                      <div className="learning-inspector__subhead">最近回执</div>
+                      <div className="learning-inspector__subhead">最近承诺回执</div>
                       {learningReceipts.length === 0 ? (
                         <p className="learning-inspector__empty">
                           尚无回执。只有形成新承诺或承诺发生实质变化时才会记录。
@@ -724,7 +793,7 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                       还没有稳定的协作偏好。聊聊你的工作方式，Trylo 会结合依据逐步形成理解。
                     </p>
                   ) : (
-                    <ul className="learning-inspector__list">
+                    <ul className="learning-inspector__list learning-model__list">
                       {models.map((m) => {
                         const linked = props.snapshot.conclusions.filter((c) =>
                           m.derivedFrom.conclusionIds.includes(c.id),
@@ -739,10 +808,11 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                             <button
                               type="button"
                               className="learning-inspector__tab"
+                              aria-expanded={open}
                               onClick={() => setOpenModelId(open ? null : m.id)}
                             >
                               <strong>{dimensionLabel(m.dimension)}</strong>
-                              <span>
+                              <span className="learning-model__meta">
                                 {' '}
                                 · 置信度{
                                   { low: '低', medium: '中', high: '高' }[m.confidence.band]
@@ -757,10 +827,15 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                                   }[m.effectivenessState ?? 'unknown']
                                 }
                               </span>
+                              <ChevronRight
+                                size={14}
+                                className={`learning-model__chev${open ? ' is-open' : ''}`}
+                                aria-hidden="true"
+                              />
                             </button>
-                            <p>{m.statement}</p>
+                            <p className="learning-model__statement">{m.statement}</p>
                             {open ? (
-                              <p className="learning-inspector__raw">
+                              <p className="learning-inspector__raw learning-model__provenance">
                                 推断距离：{m.inference.distance} · 相关结论：
                                 {linked.map((c) => c.statement).join(' / ') || '—'}
                                 {' · '}支持依据：{' '}
@@ -777,13 +852,30 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
 
               {module === 'cognition' && !aux && cognitionTab === 'evidence' ? (
                 <section className="learning-inspector__section learning-inspector__section--filters">
-                  <input
-                    className="learning-search"
-                    aria-label="搜索学习依据"
-                    placeholder="搜索依据…"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
+                  <div className="learning-evidence__toolbar">
+                    <input
+                      className="learning-search"
+                      aria-label="搜索学习依据"
+                      placeholder="搜索依据…"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                    <div className="learning-evidence__summary">
+                      <span className="learning-inspector__hint" role="status">
+                        匹配 {matchingEvidence.length} / {props.snapshot.evidence.length} 条依据
+                        {matchingEvidence.length > 100 ? '，显示最新 100 条' : ''}
+                      </span>
+                      {hasEvidenceFilters ? (
+                        <button
+                          type="button"
+                          className="learning-inspector__filter-chip"
+                          onClick={clearEvidenceFilters}
+                        >
+                          清除筛选
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
                   {/* Surface filter row (spec §4.1). */}
                   <div className="learning-inspector__filters">
                     <span className="learning-inspector__filter-label">表面</span>
@@ -849,21 +941,6 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                     ))}
                   </div>
 
-                  <div className="learning-inspector__filters">
-                    <span className="learning-inspector__hint" role="status">
-                      匹配 {matchingEvidence.length} / {props.snapshot.evidence.length} 条依据
-                      {matchingEvidence.length > 100 ? '，显示最新 100 条' : ''}
-                    </span>
-                    {hasEvidenceFilters ? (
-                      <button
-                        type="button"
-                        className="learning-inspector__filter-chip"
-                        onClick={clearEvidenceFilters}
-                      >
-                        清除筛选
-                      </button>
-                    ) : null}
-                  </div>
                   {filteredEvidence.length === 0 ? (
                     <p className="learning-inspector__empty">
                       {props.snapshot.evidence.length > 0
@@ -881,7 +958,7 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                       itemContent={(_i, e) => renderEvidenceRow(e)}
                       computeItemKey={(_i, e) => e.id}
                       initialItemCount={filteredEvidence.length}
-                      style={{ height: 'min(520px, 55vh)' }}
+                      style={{ height: 'max(360px, calc(100dvh - 360px))' }}
                     />
                   )}
                 </section>
@@ -964,29 +1041,36 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
 
               {module === 'cognition' && !aux && cognitionTab === 'decisions' ? (
                 <section className="learning-inspector__section">
-                  <div className="learning-inspector__modes">
-                    {MODES.map((mode) => (
-                      <button
-                        key={MODE_LABELS[mode]}
-                        type="button"
-                        className={`learning-inspector__mode${props.settings.defaultMode === mode ? ' is-active' : ''}`}
-                        onClick={() => props.onSettingsChange({ defaultMode: mode })}
-                      >
-                        {MODE_LABELS[mode]}
-                      </button>
-                    ))}
+                  <div className="learning-decisions__default">
+                    <span className="learning-decisions__default-label">默认应用模式</span>
+                    <div className="learning-inspector__modes learning-segmented">
+                      {MODES.map((mode) => (
+                        <button
+                          key={MODE_LABELS[mode]}
+                          type="button"
+                          className={`learning-inspector__mode${props.settings.defaultMode === mode ? ' is-active' : ''}`}
+                          onClick={() => props.onSettingsChange({ defaultMode: mode })}
+                        >
+                          {MODE_LABELS[mode]}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <p className="learning-inspector__hint">
                     “仅观察”会记录学习结果；“应用偏好”会将符合条件的偏好用于任务；“停用偏好”只停止应用偏好。正式用户记忆与学习采集由设置中的
                     Enable User Learning 开关控制。
                     聊天里表达的习惯会先作为依据记录，再逐步形成偏好。
                   </p>
-                  <ul className="learning-inspector__list">
+                  <ul className="learning-inspector__list learning-decisions__list">
                     {map.map((item) => (
                       <li key={item.dimension}>
-                        <strong>{dimensionLabel(item.dimension)}</strong>
-                        <span> · {STATE_LABELS[item.state]}</span>
-                        <div className="learning-inspector__modes">
+                        <div className="learning-decisions__row-info">
+                          <strong>{dimensionLabel(item.dimension)}</strong>
+                          <span className={`learning-state-tag learning-state-tag--${item.state}`}>
+                            {STATE_LABELS[item.state]}
+                          </span>
+                        </div>
+                        <div className="learning-inspector__modes learning-segmented">
                           {MODES.map((mode) => (
                             <button
                               key={MODE_LABELS[mode]}
@@ -1136,7 +1220,7 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                     {props.onDeleteUserData ? (
                       <button
                         type="button"
-                        className="cognition-card__ghost"
+                        className="cognition-card__ghost learning-danger-button"
                         onClick={props.onDeleteUserData}
                       >
                         删除全部学习数据
@@ -1154,31 +1238,10 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                   纠正理解
                 </button>
               ) : null}
-            </div>
-          </main>
-        </div>
-        <footer className="learning-center__footer">
-          <button
-            type="button"
-            onClick={() => {
-              set({ module: 'cognition' })
-              setAux('data')
-            }}
-          >
-            <span className={storageIssue ? 'is-warning' : 'is-ok'} />
-            {storageIssue ? '存储需要处理' : '本地学习数据'}
-          </button>
-          {module === 'cognition' ? (
-            <button type="button" onClick={() => setAux('metrics')}>
-              <BarChart3 size={13} />
-              协作效果
-            </button>
-          ) : (
-            <span>记忆与技能仅在你批准后写入</span>
-          )}
-        </footer>
-      </aside>
-    </>
+          </div>
+        </main>
+      </div>
+    </aside>
   )
 }
 

@@ -36,7 +36,8 @@ describe('reader disclosure choices survive virtual row recycling', () => {
     const failed: ToolMessage = { ...tool, status: 'error', outputError: 'Exit code 1' };
     const tree = (show: boolean, row = failed) => <ConversationDisclosureProvider messages={[note, row]}>{show && phase([note, row])}</ConversationDisclosureProvider>;
     const view = render(tree(true));
-    expect(head(view.container)).toHaveAttribute('aria-expanded', 'true');
+    expect(head(view.container)).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(head(view.container));
     fireEvent.click(head(view.container));
     view.rerender(tree(false));
     view.rerender(tree(true, { ...failed, outputText: '补充错误信息' }));
@@ -59,7 +60,7 @@ describe('reader disclosure choices survive virtual row recycling', () => {
     view.rerender(tree('done'));
     expect(head(view.container, '.tool__head')).toHaveAttribute('aria-expanded', 'false');
     view.rerender(tree('error'));
-    expect(head(view.container, '.tool__head')).toHaveAttribute('aria-expanded', 'true');
+    expect(head(view.container, '.tool__head')).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('prunes removed messages and releases choices at the conversation boundary', () => {

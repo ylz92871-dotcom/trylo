@@ -1,5 +1,5 @@
 import { forwardRef, type ReactNode } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, TextMessage } from './types';
@@ -94,14 +94,25 @@ describe('MessageList turn projection', () => {
     view.unmount();
   });
 
-  it('keeps live Work reasoning open before any tool call exists', () => {
-    const view = render(<MessageList surface="work" running messages={[
+  it.each(['code', 'work'] as const)('%s keeps live reasoning readable when animation frames pause', surface => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const preview = '正在逐步分析任务。'.repeat(200);
+    const view = render(<MessageList surface={surface} running messages={[
       user('reasoning-user', 'continue', 1000),
       { id: 'reasoning', kind: 'thinking', role: 'assistant', createdAt: 1010,
-        summary: '分析', preview: '正在逐步分析任务', fullLength: 8, partial: true, turn: 1 },
+        summary: '分析', preview, fullLength: preview.length, partial: true, turn: 1 },
     ]} />);
-    expect(view.container.querySelector('.code-reasoning__head')?.getAttribute('aria-expanded')).toBe('true');
-    view.unmount();
+    try {
+      expect(view.container.querySelector('.code-reasoning__head')).toHaveAttribute('aria-expanded', 'true');
+      act(() => { vi.advanceTimersByTime(160); });
+      expect(view.container.querySelector('.code-reasoning__passage-text')?.textContent).toBe(preview);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
   it('places each completed duration after its answer, without a live user counter', () => {
     const messages: ChatMessage[] = [

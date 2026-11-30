@@ -187,3 +187,25 @@ describe('applyCompactionTrigger dedupe (audit)', () => {
     }
   });
 });
+
+
+describe('compaction follows the run lifecycle', () => {
+  it('clears a pending compaction when the run ends without a compact result', () => {
+    const pending = applyEvents([], [makeTrigger()]);
+    const finished = applyEvents(pending, [{
+      type: 'loop_end', seq: 2, ts: 2000, durationMs: 1000, totalCost: 0,
+      numTurns: 1, reason: 'completed', finalResult: 'Delivered',
+    }]);
+    expect(finished.some(message => message.kind === 'notice' && message.text.startsWith('Compacting context'))).toBe(false);
+  });
+
+  it('settles a newer trigger whose result matches an existing compaction card', () => {
+    const previous = applyEvents([], [makeCompact()]);
+    const pending = applyEvents(previous, [makeTrigger({ seq: 3, ts: 3000 })]);
+    const redelivery = applyEvents(pending, [makeCompact()]);
+    expect(redelivery).toEqual(pending);
+
+    const finished = applyEvents(pending, [makeCompact({ seq: 4, ts: 4000 })]);
+    expect(finished).toEqual(previous);
+  });
+});

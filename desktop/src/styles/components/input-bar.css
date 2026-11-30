@@ -37,24 +37,6 @@
   color: var(--fg-muted);
   white-space: nowrap;
   overflow: hidden;
-  animation: input-bar-pill-in 180ms var(--ease-out) both;
-}
-@keyframes input-bar-pill-in {
-  from {
-    opacity: 0;
-    max-width: 28px;
-    padding-inline: 4px;
-  }
-  to {
-    opacity: 1;
-    max-width: 240px;
-    padding-inline: 9px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .input-bar__queued {
-    animation: none;
-  }
 }
 .input-bar__queued button { margin-left: 8px; color: var(--link); text-decoration: underline; }
 .input-bar__details { flex-wrap: wrap; padding: 9px 4px; }
@@ -71,6 +53,25 @@
 
 .input-bar-wrapper .permission-picker__trigger { height:18px; padding:0; gap:6px; font-weight:400; letter-spacing:0; }
 
+
+
+
+
+
+
+:root[data-platform='macos'] :is(.input-bar__stop, .input-bar__send, .input-bar__attach):focus-visible {
+  outline: none;
+  box-shadow: var(--macos-focus-halo);
+}
+
+@media (forced-colors: active) {
+  :root[data-platform='macos'] :is(.input-bar__stop, .input-bar__send, .input-bar__attach):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+}
+
 :root[data-platform='macos'] .input-bar {
   border-radius: 14px;
   padding: 10px 12px 8px;
@@ -85,17 +86,4 @@
 :root[data-platform='macos'] .input-bar__queued,
 :root[data-platform='macos'] .input-bar__hint {
   font-variant-numeric: tabular-nums;
-}
-
-:root[data-platform='macos'] :is(.input-bar__stop, .input-bar__send, .input-bar__attach):focus-visible {
-  outline: none;
-  box-shadow: var(--macos-focus-halo);
-}
-
-@media (forced-colors: active) {
-  :root[data-platform='macos'] :is(.input-bar__stop, .input-bar__send, .input-bar__attach):focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-    box-shadow: none;
-  }
 }

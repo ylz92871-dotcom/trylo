@@ -32,6 +32,7 @@ export interface SettingsForCodeRun {
    * learning the user never asked for.
    */
   readonly learning?: 'method' | 'tool' | 'skill' | 'user' | 'agent' | 'all'
+  readonly userLearningTurn?: 'off' | 'collect_only' | `allow:${string}` | `deny:${string}`
   readonly skillLearningAllowance?: { readonly maxTokens: number; readonly maxCalls: number }
   readonly centralLearningAllowance?: {
     readonly maxTokens: number

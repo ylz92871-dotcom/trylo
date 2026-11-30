@@ -78,6 +78,7 @@ const {
 } = await import('./cli-session-binding');
 
 const CLI_PATH = 'D:/CC/trylo/new trylo cli/dist/cmd/trylo/main.js' as never;
+const PROBE_CONTEXT = { cliPath: CLI_PATH, cwd: 'D:/fixture' as never };
 
 beforeEach(() => {
   h.record.spawns.length = 0;
@@ -124,11 +125,10 @@ describe('binding state machine', () => {
     expect(sessionArgsFor(creating).kind).toBe('session');
   });
 
-  it('blocks argv until an unknown binding is probed', () => {
+  it('attempts resume for an unknown binding using its original identity', () => {
     const b = markSessionUnknown(beginSessionCreate('run-1', 'desktop-abc'), 'process exited');
     expect(b.state).toBe('unknown');
-    // The whole point: there is no safe flag to send while we don't know.
-    expect(sessionArgsFor(b)).toEqual({ kind: 'needs_probe', sessionId: 'desktop-abc' });
+    expect(sessionArgsFor(b)).toEqual({ kind: 'resume', sessionId: 'desktop-abc' });
   });
 
   it('has no session flag when no binding exists (M0 behaviour)', () => {
@@ -143,7 +143,7 @@ describe('binding state machine', () => {
 
 describe('probeCliSessions', () => {
   it('parses the real session list --json shape', async () => {
-    const promise = probeCliSessions({ cliPath: CLI_PATH, sessionId: 'desktop-abc' });
+    const promise = probeCliSessions({ ...PROBE_CONTEXT, sessionId: 'desktop-abc' });
     const id = await Promise.resolve().then(() => h.record.spawns[0]!.id);
     h.finish(
       id,
@@ -158,18 +158,18 @@ describe('probeCliSessions', () => {
     expect(isSessionResumable(probe, 'desktop-missing')).toBe(false);
   });
 
-  it('asks for machine-readable output and closes stdin', async () => {
-    const promise = probeCliSessions({ cliPath: CLI_PATH });
+  it('asks for machine-readable output without sending a prompt', async () => {
+    const promise = probeCliSessions(PROBE_CONTEXT);
     const id = await Promise.resolve().then(() => h.record.spawns[0]!.id);
     h.finish(id, ['{"sessions":[]}'], 0);
     await promise;
     expect(h.record.spawns[0]!.args).toContain('--json');
-    expect(h.record.closed).toHaveLength(1);
+    expect(h.record.closed).toHaveLength(0);
   });
 
-  it('fails closed when the probe cannot be trusted', async () => {
+  it('does not report an absent session when the probe cannot be trusted', async () => {
     h.setSpawnFails(true);
-    const probe = await probeCliSessions({ cliPath: CLI_PATH });
+    const probe = await probeCliSessions(PROBE_CONTEXT);
     expect(probe.ok).toBe(false);
     // A failed probe is NOT "not resumable" — it is "unknown".
     expect(isSessionResumable(probe, 'desktop-abc')).toBeNull();
@@ -177,13 +177,45 @@ describe('probeCliSessions', () => {
 
   it('gives up on a probe that never exits', async () => {
     h.setNeverExits(true);
-    const promise = probeCliSessions({ cliPath: CLI_PATH, timeoutMs: 30 });
+    const promise = probeCliSessions({ ...PROBE_CONTEXT, timeoutMs: 30 });
     await Promise.resolve().then(() => undefined);
     const probe = await promise;
     expect(probe.ok).toBe(false);
     if (probe.ok) return;
     expect(probe.reason).toBe('timeout');
     expect(h.record.stopped).toHaveLength(1);
+  });
+
+  it('returns an unknown answer even if the native launch receipt is still pending', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const nativeReceipt = new Promise<void>(resolve => { release = resolve; });
+    const spawn = h.service.spawn.bind(h.service);
+    const delayed = vi.spyOn(h.service, 'spawn').mockImplementationOnce(async options => {
+      const handle = await spawn(options);
+      await nativeReceipt;
+      return handle;
+    });
+
+    try {
+      const pending = probeCliSessions({ ...PROBE_CONTEXT, sessionId: 'desktop-original', timeoutMs: 30 });
+      await vi.advanceTimersByTimeAsync(30);
+      const answer = await pending;
+      expect(answer).toMatchObject({ ok: false, reason: 'timeout' });
+      expect(isSessionResumable(answer, 'desktop-original')).toBeNull();
+      expect(h.record.stopped).toEqual([]);
+
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      const id = h.record.spawns[0]!.id;
+      expect(h.record.stopped).toEqual([id]);
+      h.finish(id, ['{"sessions":[]}'], 0);
+      expect(isSessionResumable(await pending, 'desktop-original')).toBeNull();
+    } finally {
+      release();
+      delayed.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

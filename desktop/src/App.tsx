@@ -109,7 +109,7 @@ import {
   prepareWorkAttachmentRetry,
   recoverWorkAttachmentHistory,
 } from './attachments/attachment-history'
-import { applyEvents, finalizeLatestTurnTimer, settleOpenTools } from './components/chat/events'
+import { applyEvents, settleOpenTools } from './components/chat/events'
 import { lastUserIndex } from './components/chat/message-identity'
 // Round-3 P2: model-mentioned file links resolve a bare basename against
 // the files this conversation actually touched (no more root-join 404).
@@ -164,6 +164,8 @@ import { WorkReviewPanel } from './components/chat/WorkReviewPanel'
 import { createTerminalNoticeObserver } from './components/chat/run-terminal-notice'
 import { createTurnTimingObserver } from './components/chat/turn-timing-observer'
 import { finalizeTurnTimer } from './components/chat/turn-timer'
+import { recordSendFailure } from './components/chat/send-failure-notice'
+import { TurnNotStartedError } from './runtime/turn-not-started-error'
 // Round-3 (P0-5): the interrupt outcome is reason-typed, not a boolean.
 // See src/runtime/steer-delivery.ts.
 import { isSteerRetryable, steerBubbleState, steerOutcomeText } from './runtime/steer-delivery'
@@ -229,7 +231,11 @@ import { createNullLearningPort, type LearningPort } from './learning/learning-p
 import { createLearningFacade } from './learning/learning-facade'
 import { createNativeSkillFacade } from './learning/native-skill-facade'
 import { agentLearningSettings } from './settings/agent-learning'
-import { createToolingFacade, createToolingRuntimeResolver, type ToolingFacade } from './tooling/tooling-facade'
+import {
+  createToolingFacade,
+  createToolingRuntimeResolver,
+  type ToolingFacade,
+} from './tooling/tooling-facade'
 import type { ResolvedToolRuntime } from './services-host/methods'
 // P0-A (audit §3.3): the tool platform health state machine + the pre-send
 // capability gate (缺失不再静默 — §3.2).
@@ -276,15 +282,12 @@ import {
   conversationTraceKey,
   createLearningLlm,
   createUserLearningRuntime,
-  discoverProjectFacts,
   eventFromApproval,
   eventFromArtifact,
   eventFromLeaseGrant,
   eventFromSteer,
   eventFromStop,
   eventFromWorkStop,
-  learningImpactMessage,
-  prepareLearningInteraction,
   type UserLearningRuntime,
   LOCAL_USER_ID,
 } from './user-learning'
@@ -296,15 +299,12 @@ import {
   withCliFacts,
   type CliMemoryFact,
 } from './user-learning/cli-memory'
-import { contractFilePath, serializeContractForDisk } from './user-learning/team-access/persist'
 import { teamPersonFeedback } from './runtime/team-person-feedback'
-import { contractSummaryFromContract } from './user-learning/team-access/contract-summary'
 import {
   teamEvidenceProvenance,
   withTeamProvenance,
   type TeamEvidenceProvenance,
 } from './user-learning/team-access/evidence-map'
-import type { EngineeringContract } from './user-learning/team-access/contract-types'
 import type { ContractSummaryLike } from './surfaces/shared/engineering-contract'
 import type { TeamEventExtras } from './surfaces/team/team-projection'
 import {
@@ -326,6 +326,9 @@ import {
   type SkillPendingReviewRequest,
 } from './agent-learning/skill-pending-review'
 import { CognitionBadge } from './components/user-learning/CognitionBadge'
+import { SentPolicyReceipt } from './components/user-learning/SentPolicyReceipt'
+import { createCliPolicyClient } from './user-learning/cli-policy'
+import { usePolicyReceipt } from './user-learning/use-policy-receipt'
 import { LearningReceiptPill } from './components/user-learning/LearningReceiptPill'
 import { projectIdFromRoot, workspaceIdFromRoot } from './user-learning/ids'
 import {
@@ -500,23 +503,6 @@ function feedTeamEvents(
     opts?.onClarify?.({ personConversationId: ctx.personConversationId, questions, unknown })
 }
 
-/** Debug/cache copy of the live contract under
- *  `.trylo/team/<teamRunId>/contract.v1.json` (spec §18.2). The runtime
- *  Map stays the session authority; a failed write is logged, never
- *  fatal — the seat briefing comes from the PA append, not this file. */
-async function persistTeamContract(
-  workspaceRoot: string,
-  contract: EngineeringContract,
-): Promise<void> {
-  try {
-    const teamRunId = contract.teamRunId ?? `team-${contract.personConversationId}`
-    const path = contractFilePath(workspaceRoot, teamRunId)
-    await hostAdapter.fs.writeFile(path, serializeContractForDisk(contract))
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn('[team-access] contract persist failed:', err)
-  }
-}
 // M4-C5 (P1-3 / §7.5): per-run telemetry + event-batch logs are DEV-ONLY.
 // In production (a Vite build) `import.meta.env.DEV` is false, so no
 // per-batch console noise or timing dumps are emitted.
@@ -559,6 +545,7 @@ import { artifactCapabilityFor } from './work-artifact-dispatch'
 // FilePeek base capability: byte-backed kinds (image / pdf / office /
 // 3D) skip the text read — decoding binary as UTF-8 garbles the rail —
 // and each renderer loads bytes itself (see previewKindNeedsBytes).
+import { relativeArtifactPath } from './results/artifact-paths'
 import { loadPreviewFile } from './host-adapter/preview/read-file'
 
 /** Remote `mode` string → Code permission mode (spec §8.1: plan/chat, else
@@ -986,6 +973,15 @@ function App({
   // steerCode instead. Keyed `projectKey::conversationId`.
   const [nextLearningDirectiveByProduct, setNextLearningDirectiveByProduct] =
     useState<LearningDirectiveByProduct>({})
+  const [skippedPolicySends, setSkippedPolicySends] = useState<ReadonlySet<string>>(() => new Set())
+  const skippedPolicySendsRef = useRef<ReadonlySet<string>>(skippedPolicySends)
+  const updateSkippedPolicySend = useCallback((key: string, pending: boolean) => {
+    const next = new Set(skippedPolicySendsRef.current)
+    if (pending) next.add(key)
+    else next.delete(key)
+    skippedPolicySendsRef.current = next
+    setSkippedPolicySends(next)
+  }, [])
   const nextLearningDirectiveRef = useRef<LearningDirectiveByProduct>({})
   const setNextLearningDirective = useCallback(
     (product: ProductSurface, directive: LearningDirective | undefined): void => {
@@ -1002,12 +998,23 @@ function App({
   const consumeNextLearningDirective = useCallback(
     (product: ProductSurface): LearningDirective | undefined => {
       const consumed = consumeLearningDirectiveForProduct(nextLearningDirectiveRef.current, product)
-      if (!consumed.directive) return undefined
-      nextLearningDirectiveRef.current = consumed.remaining
-      setNextLearningDirectiveByProduct(consumed.remaining)
-      return consumed.directive
+      if (consumed.directive) {
+        nextLearningDirectiveRef.current = consumed.remaining
+        setNextLearningDirectiveByProduct(consumed.remaining)
+      }
+      const conversationId = product === 'code' ? codeSessionId : workSessionId
+      const key = conversationId && JSON.stringify([currentWorkspaceKey, product, conversationId])
+      if (!key || !skippedPolicySendsRef.current.has(key)) return consumed.directive
+
+      updateSkippedPolicySend(key, false)
+      return {
+        collectNewLearning: true,
+        retention: 'normal',
+        ...consumed.directive,
+        applyExistingPreferences: false,
+      }
     },
-    [],
+    [codeSessionId, currentWorkspaceKey, updateSkippedPolicySend, workSessionId],
   )
   const pendingCodeQueueRef = useRef<
     Map<
@@ -1412,10 +1419,13 @@ function App({
               : [...previous, notice]
           })
         },
-        onReady: () => updateMessagesAt(root, conversationId, previous => {
-          const id = 'conversation-output-recovery:' + conversationId
-          return previous.some(message => message.id === id) ? previous.filter(message => message.id !== id) : previous
-        }),
+        onReady: () =>
+          updateMessagesAt(root, conversationId, (previous) => {
+            const id = 'conversation-output-recovery:' + conversationId
+            return previous.some((message) => message.id === id)
+              ? previous.filter((message) => message.id !== id)
+              : previous
+          }),
       }),
     )
     return () => {
@@ -1707,14 +1717,6 @@ function App({
   }
   const userLearning = userLearningRef.current
   const tracesByConversationRef = useRef(new Map<string, string>())
-  const pendingAgentRunRef = useRef<{
-    readonly id: string
-    readonly product: ProductSurface
-    readonly workspaceRoot: string
-    readonly conversationId: string
-    readonly impactMessageId: string
-    readonly start: (systemPrompt: string) => void
-  } | null>(null)
   const loopResultsRef = useRef(new Map<string, string>())
   const [learningPanelOpen, setLearningPanelOpen] = useState(false)
   const [skillReviewRequest, setSkillReviewRequest] = useState<SkillPendingReviewRequest>()
@@ -1760,8 +1762,7 @@ function App({
   // 写回引擎需要 CLI 路径和工作目录。这里把两者接上，随设置变化重新安装。
   useEffect(() => {
     installEffectReconcileHost({
-      settle: async (request) =>
-        recordEffectVerdict(toolLearningRuntime, request),
+      settle: async (request) => recordEffectVerdict(toolLearningRuntime, request),
     })
     return () => installEffectReconcileHost(null)
   }, [toolLearningRuntime])
@@ -1874,11 +1875,7 @@ function App({
   const nativeCompanion = isMacPlatform() && isTauri()
   if (!companionRef.current) {
     const Port = nativeCompanion ? MacosCompanionPort : ServicesCompanionPort
-    const port = new Port(
-      serviceManager,
-      serviceHostPathsRef.current,
-      () => currentWorkspace.root,
-    )
+    const port = new Port(serviceManager, serviceHostPathsRef.current, () => currentWorkspace.root)
     companionPortRef.current = port
     companionRef.current = new CompanionController({
       manager: serviceManager,
@@ -2126,30 +2123,64 @@ function App({
         const attachmentCtx = created.length ? buildAttachmentPromptContext(created) : ''
         const prompt = attachmentCtx ? `${attachmentCtx}\n\n${text}` : text
         if (teamProfileId) {
-          await launchRemoteTeam({ supervisor, projectKey, root, workspaceId: workspace.id,
-            conversationId, surface, profileId: teamProfileId, goal: prompt, turnId: sendTurnId,
-            settings: current, permissionLevel: sendPermission.level,
+          await launchRemoteTeam({
+            supervisor,
+            projectKey,
+            root,
+            workspaceId: workspace.id,
+            conversationId,
+            surface,
+            profileId: teamProfileId,
+            goal: prompt,
+            turnId: sendTurnId,
+            settings: current,
+            permissionLevel: sendPermission.level,
             priorMessages: record?.messages ?? EMPTY_CHAT_MESSAGES,
             preparePrompt: (input) => userLearning.preparePrompt(input),
             writeFile: (path, body) => hostAdapter.fs.writeFile(path, body),
-            workProfile: workToolProfile(current), lifecycleObserver: codeLifecycleObserver,
+            workProfile: workToolProfile(current),
+            lifecycleObserver: codeLifecycleObserver,
             onPrepared: (result) => {
               const selected = remoteContextRef.current
-              const selectedHistory = historiesRef.current[workspaceKey(selected.currentWorkspace.root)]
-              if (workspaceKey(selected.currentWorkspace.root) === projectKey &&
-                selected.topMode === surface && selectedHistory?.activeByKind[surface] === conversationId) {
-                setTeamRun({ ...result.run, workspaceId: workspace.id, selectedSeatId: null } as unknown as TeamRun)
+              const selectedHistory =
+                historiesRef.current[workspaceKey(selected.currentWorkspace.root)]
+              if (
+                workspaceKey(selected.currentWorkspace.root) === projectKey &&
+                selected.topMode === surface &&
+                selectedHistory?.activeByKind[surface] === conversationId
+              ) {
+                setTeamRun({
+                  ...result.run,
+                  workspaceId: workspace.id,
+                  selectedSeatId: null,
+                } as unknown as TeamRun)
               }
             },
             onEvents: (events) => {
-              feedTeamEvents(setTeamRun, { workspaceId: root, personConversationId: conversationId }, events, { onClarify: handlePersonClarify })
+              feedTeamEvents(
+                setTeamRun,
+                { workspaceId: root, personConversationId: conversationId },
+                events,
+                { onClarify: handlePersonClarify },
+              )
               updateMessagesAt(root, conversationId, (prev) => applyEvents(prev, events))
             },
             onFailed: (teamRunId, error, cancelled) => {
-              if (cancelled && supervisor.controller(projectKey, conversationId).ownsNativeTurn(sendTurnId)) return
+              if (
+                cancelled &&
+                supervisor.controller(projectKey, conversationId).ownsNativeTurn(sendTurnId)
+              )
+                return
               const context = { workspaceId: root, personConversationId: conversationId, teamRunId }
-              const events = cancelled ? routeTeamEvents(context, [{ type: 'loop_end', reason: 'cancelled', ts: Date.now() }])
-                : failTeamStart(context, error instanceof Error ? error.message : String(error), Date.now())
+              const events = cancelled
+                ? routeTeamEvents(context, [
+                    { type: 'loop_end', reason: 'cancelled', ts: Date.now() },
+                  ])
+                : failTeamStart(
+                    context,
+                    error instanceof Error ? error.message : String(error),
+                    Date.now(),
+                  )
               setTeamRun((previous) => mergeTeamProjection(previous, events))
             },
           })
@@ -2204,9 +2235,16 @@ function App({
         const context = remoteContextRef.current
         const history = historiesRef.current[workspaceKey(context.currentWorkspace.root)]
         const conversationId = history?.activeByKind[context.topMode] || ''
-        const run = teamRunForContext({ workspaceId: context.currentWorkspace.root, personConversationId: conversationId })
-        return projectCollaboration({ messages: history?.conversations[conversationId]?.messages || [], run,
-          profiles: builtinTemplatesForSurface(context.topMode, Date.now()), enabled: settingsRef.current.userLearning.teamAccessEnabled === true })
+        const run = teamRunForContext({
+          workspaceId: context.currentWorkspace.root,
+          personConversationId: conversationId,
+        })
+        return projectCollaboration({
+          messages: history?.conversations[conversationId]?.messages || [],
+          run,
+          profiles: builtinTemplatesForSurface(context.topMode, Date.now()),
+          enabled: settingsRef.current.userLearning.teamAccessEnabled === true,
+        })
       },
       history: () =>
         historiesRef.current[workspaceKey(remoteContextRef.current.currentWorkspace.root)] ?? null,
@@ -2247,15 +2285,31 @@ function App({
     const off = onMacosWake(() => {
       if (recovering) return
       recovering = true
-      void serviceManager.recoverAfterWake()
-        .then(() => active ? remoteController.recoverAfterWake() : undefined)
-        .catch(error => console.warn('唤醒后恢复桌面服务失败', error))
-        .finally(() => { recovering = false })
+      void serviceManager
+        .recoverAfterWake()
+        .then(() => (active ? remoteController.recoverAfterWake() : undefined))
+        .catch((error) => console.warn('唤醒后恢复桌面服务失败', error))
+        .finally(() => {
+          recovering = false
+        })
     })
-    return () => { active = false; off() }
+    return () => {
+      active = false
+      off()
+    }
   }, [serviceManager, remoteController])
   const remoteConversationMessages = topMode === 'work' ? workMessages : messages
-  useEffect(() => { remoteController.refreshCollaboration() }, [remoteController, teamRun, teamRunsVersionTick, topMode, activeSessionId, settings.userLearning.teamAccessEnabled, remoteConversationMessages])
+  useEffect(() => {
+    remoteController.refreshCollaboration()
+  }, [
+    remoteController,
+    teamRun,
+    teamRunsVersionTick,
+    topMode,
+    activeSessionId,
+    settings.userLearning.teamAccessEnabled,
+    remoteConversationMessages,
+  ])
   const [remoteConfigurationReady, setRemoteConfigurationReady] = useState(!isTauriFn())
   useEffect(() => {
     if (!isTauriFn()) return
@@ -2359,14 +2413,18 @@ function App({
 
   // Keep the ServiceManager alive while rebuilding the renderer's facade when
   // its API changes during development refresh.
-  const toolingFacade = useMemo(() => createToolingFacade(serviceManager.client, {
-    macosComputerUse: () => settingsRef.current.macosComputerUse,
-    ensureReady: async () => {
-      const paths = await serviceHostPathsRef.current!()
-      await serviceManager.ensureRunning(paths)
-    },
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- HMR may replace the imported facade factory while the manager remains alive.
-  }), [serviceManager, createToolingFacade])
+  const toolingFacade = useMemo(
+    () =>
+      createToolingFacade(serviceManager.client, {
+        macosComputerUse: () => settingsRef.current.macosComputerUse,
+        ensureReady: async () => {
+          const paths = await serviceHostPathsRef.current!()
+          await serviceManager.ensureRunning(paths)
+        },
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- HMR replaces the imported facade factory.
+    [serviceManager, createToolingFacade],
+  )
   toolingFacadeRef.current = toolingFacade
 
   // P0-A (audit §3.3-1): the tool platform state machine. After the Service
@@ -2456,21 +2514,20 @@ function App({
         /* traces open at send time */
       },
       onEvents(scope, events) {
+        const key = conversationTraceKey(scope.projectKey, scope.conversationId)
+        if (!tracesByConversationRef.current.has(key)) return
         const end = events.find((event) => event.type === 'loop_end')
         if (end && end.type === 'loop_end' && end.finalResult) {
-          loopResultsRef.current.set(
-            conversationTraceKey(scope.projectKey, scope.conversationId),
-            end.finalResult,
-          )
+          loopResultsRef.current.set(key, end.finalResult)
         }
       },
       onRunTerminal(scope, outcome) {
         const key = conversationTraceKey(scope.projectKey, scope.conversationId)
+        const result = loopResultsRef.current.get(key)
+        loopResultsRef.current.delete(key)
         const traceId = tracesByConversationRef.current.get(key)
         if (!traceId) return
         tracesByConversationRef.current.delete(key)
-        const result = loopResultsRef.current.get(key)
-        loopResultsRef.current.delete(key)
         try {
           userLearningRef.current?.closeTrace(traceId, outcome, result)
           void userLearningRef.current?.enrichAfterTrace(traceId).finally(() => bumpLearning())
@@ -2549,13 +2606,17 @@ function App({
     [codeLifecycleObserverBase, terminalNoticeObserver, turnTimingObserver],
   )
   const workLifecycleObserver = useMemo(
-    () => composeLifecycleObservers(
-      composeLifecycleObservers(turnTimingObserver, userLearningLifecycle), companion.lifecycle,
-    ),
+    () =>
+      composeLifecycleObservers(
+        composeLifecycleObservers(turnTimingObserver, userLearningLifecycle),
+        companion.lifecycle,
+      ),
     [userLearningLifecycle, turnTimingObserver, companion],
   )
 
-  const companionEnabled = nativeCompanion ? settings.companion.macosEnabled === true : settings.companion.enabled
+  const companionEnabled = nativeCompanion
+    ? settings.companion.macosEnabled === true
+    : settings.companion.enabled
   useEffect(() => {
     void companion.setEnabled(companionEnabled)
   }, [companion, companionEnabled])
@@ -3149,16 +3210,9 @@ function App({
         if (!preparation.isCurrent()) return
         preparation.finish()
         workSendIdempotencyRef.current = null
-        updateMessagesAt(root, sessionId, (prev) => [
-          ...finalizeTurnTimer(prev, turnId, Date.now(), 'failed'),
-          {
-            id: `work-tools-${Date.now().toString(36)}`,
-            kind: 'notice',
-            role: 'system',
-            createdAt: Date.now(),
-            text: `未发送：${error instanceof Error ? error.message : '工具加载失败，请重试。'}`,
-          },
-        ])
+        updateMessagesAt(root, sessionId, (prev) =>
+          recordSendFailure(prev, turnId, Date.now(), new TurnNotStartedError(error)),
+        )
         return
       }
       if (fromSuggestion) {
@@ -3236,172 +3290,10 @@ function App({
         )
         // Use the settings captured at the click, just like the attachments
         // and permission. Changes during preparation apply to the next send.
-        const effectiveLearningDirective =
-          currentSettings.userLearning.userLearningNoTraceMode === false
-            ? undefined
-            : learningDirective
         // P0 Work 单一发送: 每条 Work 消息都走 Code supervisor
         // (codeMode 'agent' + Work profile systemPrompt)。
-        let workSystemPrompt = buildWorkProfilePrompt(root)
-        let skipWork = false
-        try {
-          const opened = userLearning.openTrace({
-            sessionId,
-            turnId,
-            workspaceRoot: root,
-            product: 'work',
-            prompt: text,
-            codeMode: 'agent',
-            ...(effectiveLearningDirective
-              ? { learningDirective: effectiveLearningDirective }
-              : {}),
-          })
-          tracesByConversationRef.current.set(
-            conversationTraceKey(workspaceKey(root), sessionId),
-            opened.id,
-          )
-          const interaction = prepareLearningInteraction(userLearning, {
-            workspaceRoot: root,
-            conversationId: sessionId,
-            turnId,
-            product: 'work',
-            prompt: text,
-            baseSystemPrompt: workSystemPrompt,
-            settings: userLearning.settings(),
-            ...(effectiveLearningDirective
-              ? { learningDirective: effectiveLearningDirective }
-              : {}),
-            hasPendingLearningUi: Boolean(
-              pendingCognitionByConversation[cognitionViewKey('work', sessionId)] ||
-              userLearning.listPendingReceipts('work', sessionId).length > 0 ||
-              workMessages.some(
-                (item) =>
-                  (item.kind === 'learning_impact' || item.kind === 'cognition_prompt') &&
-                  item.status === 'pending',
-              ),
-            ),
-          })
-          const prepared = interaction.prepared
-          const cognitionView = interaction.cognition
-            ? pendingCognitionView(interaction.cognition)
-            : null
-          if (cognitionView) {
-            setPendingCognitionByConversation((prev) => ({
-              ...prev,
-              [cognitionViewKey(cognitionView.product, cognitionView.conversationId)]:
-                cognitionView,
-            }))
-          }
-          workSystemPrompt = prepared.systemPrompt || workSystemPrompt
-          if (prepared.contract) void persistTeamContract(root, prepared.contract)
-          const workContractSummary = prepared.contract
-            ? contractSummaryFromContract(prepared.contract)
-            : undefined
-          const impact = learningImpactMessage(prepared.decision)
-          // Foundation spec §0 rule 1 / §8.5: no pending_team card, no
-          // Person-conversation team prompt. `spawn_team` only ever arrives
-          // from the Team composer's 开始 (startTeamTurn, PR-7).
-          if (prepared.start === 'blocked') {
-            updateMessagesAt(root, sessionId, (prev) => [
-              ...prev,
-              {
-                id: `team-blocked-${Date.now().toString(36)}`,
-                kind: 'notice' as const,
-                role: 'system' as const,
-                createdAt: Date.now(),
-                text: prepared.teamSpawn?.reason ?? '组队请求被拒绝。',
-              },
-            ])
-            skipWork = true
-            bumpLearning()
-          } else if (
-            (prepared.start === 'pending_impact' || prepared.decision.impactCheck?.interruptUser) &&
-            impact &&
-            prepared.pendingRun
-          ) {
-            pendingAgentRunRef.current = {
-              id: prepared.pendingRun.id,
-              product: 'work',
-              workspaceRoot: root,
-              conversationId: sessionId,
-              impactMessageId: impact.id,
-              start: (systemPrompt) => {
-                void workProjector
-                  .onRunStarted({
-                    projectKey: workspaceKey(root),
-                    projectRoot: root,
-                    conversationId: sessionId,
-                    runId: turnId,
-                    turnId,
-                    startedAt: Date.now(),
-                  })
-                  .catch(() => undefined)
-                void sendWorkChat(supervisor, {
-                  goalCommand: opts?.goalCommand,
-                  projectKey: workspaceKey(root),
-                  conversationId: sessionId,
-                  text: formatAttachmentMessage({
-                    userText: workPromptText,
-                    attachments: workAttachmentSnapshot,
-                  }),
-                  onPromptAccepted: acceptWorkAttachments,
-                  settings: settingsForCodeRun(currentSettings, root, effectiveLearningDirective),
-                  systemPrompt,
-                  codeMode: 'agent',
-                  permissionLevel: effectivePermission.level,
-                  priorMessages: priorMessagesAtSend,
-                  turnId,
-                  ...workToolProfileAtSend,
-                  toolRuntime: gateRuntime,
-                  lifecycleObserver: workLifecycleObserver,
-                  onEvents: (events) => {
-                    sensitiveWindowWatcherRef.current?.(events, sessionId)
-                    // §18.3 wrong_window_dispatch_count: pair intent receipts
-                    // (tool_use input) with dispatch receipts (trylo-target
-                    // facts) into the host-owned counter. Read-only observer.
-                    wrongWindowWatcherRef.current?.(events, sessionId)
-                    // WCC-P2-01: a server-reported foreground change withdraws
-                    // window-scoped leases whose window is no longer foreground
-                    // (lease revokeOn: foreground_changed).
-                    if (screenConsentRef.current)
-                      revokeOnForegroundChange(screenConsentRef.current, events, sessionId)
-                    // §11.3 (WCC-P2-04): a server-reported user takeover
-                    // escalates this conversation — every desktop call becomes
-                    // a forced per-call approval until the TTL expires.
-                    if (takeoverEscalationsRef.current)
-                      escalateOnTakeover(takeoverEscalationsRef.current, events, sessionId)
-                    // WCC-P2-03: provider observe/verify over CDP results
-                    // (fire-and-forget — evidence lands in the watcher's
-                    // bounded diagnostics buffer; the stream is unaffected).
-                    void providerWatcherRef.current?.ingest(events, sessionId)
-                    feedTeamEvents(
-                      setTeamRun,
-                      { workspaceId: root, personConversationId: sessionId },
-                      events,
-                      { contractSummary: workContractSummary, onClarify: handlePersonClarify },
-                    )
-                    updateMessagesAt(root, sessionId, (prev) => applyEvents(prev, events))
-                  },
-                })
-              },
-            }
-            updateMessagesAt(root, sessionId, (prev) =>
-              prev.some((item) => item.kind === 'learning_impact' && item.status === 'pending')
-                ? prev
-                : [...prev, impact],
-            )
-            skipWork = true
-            bumpLearning()
-          } else {
-            bumpLearning()
-          }
-        } catch {
-          // Fail open: Work still runs without personalization.
-        }
-        if (skipWork) {
-          preparation.finish()
-          return
-        }
+        tracesByConversationRef.current.delete(conversationTraceKey(workspaceKey(root), sessionId))
+        const workSystemPrompt = buildWorkProfilePrompt(root)
         await workProjector.onRunStarted({
           projectKey: workspaceKey(root),
           projectRoot: root,
@@ -3434,7 +3326,7 @@ function App({
             attachments: workAttachmentSnapshot,
           }),
           onPromptAccepted: acceptWorkAttachments,
-          settings: settingsForCodeRun(currentSettings, root, effectiveLearningDirective),
+          settings: settingsForCodeRun(currentSettings, root, learningDirective),
           systemPrompt: workSystemPrompt,
           codeMode: 'agent',
           permissionLevel: sendPermissionLevel,
@@ -3513,22 +3405,27 @@ function App({
         )
         // eslint-disable-next-line no-console
         console.error('[trylo] work send failed', err)
-        updateMessagesAt(root, sessionId, (prev) => [
-          ...finalizeTurnTimer(prev, turnId, Date.now(), 'failed'),
-          {
-            id: `err-${now.toString(36)}`,
-            kind: 'error',
-            role: 'system',
-            createdAt: Date.now(),
-            userMessage: `发送失败：${err instanceof Error ? err.message : String(err)}`,
-            diagnosticId: `work-send-failed:${turnId}`,
-          },
-        ])
+        updateMessagesAt(root, sessionId, (prev) =>
+          recordSendFailure(prev, turnId, Date.now(), err),
+        )
       } finally {
         preparation.finish()
       }
     },
-    [currentWorkspace.root, workSessionId, workRunning, supervisor, effectivePermission.level, consumeNextLearningDirective, setWorkInput, updateMessagesAt, updateHistoryAt, workProjector, workLifecycleObserver, userLearning, pendingCognitionByConversation, workMessages, bumpLearning, handlePersonClarify],
+    [
+      consumeNextLearningDirective,
+      currentWorkspace.root,
+      workSessionId,
+      workRunning,
+      supervisor,
+      effectivePermission.level,
+      setWorkInput,
+      updateMessagesAt,
+      updateHistoryAt,
+      workProjector,
+      workLifecycleObserver,
+      handlePersonClarify,
+    ],
   )
 
   // Publish the latest Work send for the flush effect (run-controls §UI-B).
@@ -3649,8 +3546,10 @@ function App({
   const [stoppingConversations, setStoppingConversations] = useState<readonly string[]>([])
   const trackStopping = useCallback((conversationId: string | null): (() => void) => {
     if (conversationId === null || conversationId === '') return () => {}
-    setStoppingConversations(prev => (prev.includes(conversationId) ? prev : [...prev, conversationId]))
-    return () => setStoppingConversations(prev => prev.filter(id => id !== conversationId))
+    setStoppingConversations((prev) =>
+      prev.includes(conversationId) ? prev : [...prev, conversationId],
+    )
+    return () => setStoppingConversations((prev) => prev.filter((id) => id !== conversationId))
   }, [])
   const handleWorkStop = useCallback(() => {
     if (!workSessionId) return
@@ -3692,7 +3591,14 @@ function App({
       )
       .catch((error: unknown) => reportStopFailure(currentWorkspace.root, workSessionId, error))
       .finally(releaseStopping)
-  }, [supervisor, workSessionId, currentWorkspace.root, updateMessagesAt, reportStopFailure, trackStopping])
+  }, [
+    supervisor,
+    workSessionId,
+    currentWorkspace.root,
+    updateMessagesAt,
+    reportStopFailure,
+    trackStopping,
+  ])
 
   // 2026-08-30 (P0 Work 单一发送) + 2026-09-04 (CLI 单核): approvals run
   // solely through the supervisor's CodePermissionRegistry — the workd
@@ -3877,13 +3783,6 @@ function App({
   const contextWindow = (topMode === 'work' ? workRunning : running)
     ? (latestContextWindow(topMode === 'work' ? workMessages : messages) ?? selectedContextWindow)
     : selectedContextWindow
-
-  // Only actual runtime start/result events own the compaction indicator.
-  const compacting = useMemo<boolean>(() => {
-    return messages.some(
-      (message) => message.kind === 'notice' && message.text.startsWith('Compacting context'),
-    )
-  }, [messages])
 
   // V1 reopens its durable session for maintenance after the agent process exits.
   const onCompact = useCallback((): void => {
@@ -4119,20 +4018,23 @@ function App({
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error('[trylo] onSaveEdit: spawn failed', err)
-        const reason = err instanceof Error ? err.message : String(err)
-        updateMessagesAt(workspaceRootAtEdit, sessionIdAtEdit, (prev) => [
-          ...finalizeLatestTurnTimer(prev, Date.now(), 'failed'),
-          {
-            id: `code-start-error-${Date.now().toString(36)}`,
-            kind: 'notice',
-            role: 'system',
-            createdAt: Date.now(),
-            text: `Code run could not start: ${reason}`,
-          },
-        ])
+        updateMessagesAt(workspaceRootAtEdit, sessionIdAtEdit, (prev) =>
+          recordSendFailure(prev, editingMessageId, Date.now(), err),
+        )
       }
     },
-    [editingMessageId, codeSessionId, currentWorkspace.root, supervisor, updateMessagesAt, currentWorkspaceKey, codeMode, effectivePermission.level, codeLifecycleObserver, handlePersonClarify],
+    [
+      editingMessageId,
+      codeSessionId,
+      currentWorkspace.root,
+      supervisor,
+      updateMessagesAt,
+      currentWorkspaceKey,
+      codeMode,
+      effectivePermission.level,
+      codeLifecycleObserver,
+      handlePersonClarify,
+    ],
   )
   // `messages` is intentionally NOT in this dep array
   // — the closure reads it through messagesRef, which
@@ -4548,48 +4450,6 @@ function App({
   // pending-team card it resumed are deleted. confirmedSpawn enters only
   // through the Team composer's 开始 (startTeamTurn, PR-7).
 
-  const handleLearningImpactResolve = useCallback(
-    (id: string, acceptPersonalization: boolean) => {
-      const card = [...messagesRef.current, ...workMessagesRef.current].find(
-        (message) => message.id === id && message.kind === 'learning_impact',
-      )
-      if (!card || card.kind !== 'learning_impact' || card.status !== 'pending') return
-      const pending = pendingAgentRunRef.current
-      if (!pending || pending.impactMessageId !== id) return
-      pendingAgentRunRef.current = null
-      userLearning.recordImpactResolution({
-        workspaceRoot: pending.workspaceRoot,
-        product: pending.product,
-        acceptPersonalization,
-        reason: card.reason,
-      })
-      const resumed = userLearning.resumePendingRun(
-        pending.id,
-        acceptPersonalization ? 'personalization' : 'baseline',
-      )
-      if (resumed.started === 1) pending.start(resumed.systemPrompt)
-      const ack: ChatMessage = {
-        id: `impact-ack-${Date.now().toString(36)}`,
-        role: 'assistant',
-        kind: 'text',
-        createdAt: Date.now(),
-        text: acceptPersonalization
-          ? '记下了：这次按你的偏好走，安全与数据完整性底线仍优先。'
-          : '记下了：这次保留工程基线，减少审核不等于取消最终验证。',
-      }
-      patchLearningCard(
-        id,
-        (message) =>
-          message.kind === 'learning_impact'
-            ? { ...message, status: acceptPersonalization ? 'accepted' : 'kept_baseline' }
-            : message,
-        [ack],
-      )
-      bumpLearning()
-    },
-    [bumpLearning, patchLearningCard, userLearning],
-  )
-
   const removePendingCognitionView = useCallback((view: PendingCognitionView): void => {
     const key = cognitionViewKey(view.product, view.conversationId)
     setPendingCognitionByConversation((prev) => {
@@ -4678,6 +4538,40 @@ function App({
   const activeCognitionProduct: ProductSurface = topMode === 'work' ? 'work' : 'code'
   const activeCognitionConversationId =
     activeCognitionProduct === 'work' ? workSessionId : codeSessionId
+  const policyClient = useMemo(
+    () =>
+      settings.userLearning.enabled && activeCognitionConversationId && toolLearningRuntime.cliPath
+        ? createCliPolicyClient(toolLearningRuntime, {
+            conversationId: activeCognitionConversationId,
+            surface: activeCognitionProduct,
+          })
+        : undefined,
+    [
+      settings.userLearning.enabled,
+      activeCognitionConversationId,
+      activeCognitionProduct,
+      toolLearningRuntime,
+    ],
+  )
+  const policySendKey = activeCognitionConversationId
+    ? JSON.stringify([currentWorkspaceKey, activeCognitionProduct, activeCognitionConversationId])
+    : undefined
+  const policyRunActive =
+    activeCognitionProduct === 'code' ? codeView.running : workCodeView.running
+  const policyReceipt = usePolicyReceipt({
+    client: policyClient,
+    running: policyRunActive,
+    refresh: learningTick,
+    skipPending: policySendKey !== undefined && skippedPolicySends.has(policySendKey),
+    onSkip: () => {
+      if (policySendKey) updateSkippedPolicySend(policySendKey, true)
+    },
+  })
+  const peekRelative = relativeArtifactPath(peekFile?.path, currentWorkspace.root)
+  const policyEditPath =
+    peekRelative && (activeCognitionProduct === 'code' ? /\.tsx?$/iu : /\.md$/iu).test(peekRelative)
+      ? peekRelative
+      : undefined
   const activePendingCognition = activeCognitionConversationId
     ? pendingCognitionByConversation[
         cognitionViewKey(activeCognitionProduct, activeCognitionConversationId)
@@ -4745,7 +4639,6 @@ function App({
   // PR-12 (spec §11.2): Person `User questions` bubble into the existing
   // Cognition UI — the seat never talks to the user. blocking v0: a seat
   // question always gates the next writable spawn.
-
 
   useEffect(() => {
     let cancelled = false
@@ -5008,6 +4901,7 @@ function App({
           feedTeamEvents(setTeamRun, teamContext, events, { onClarify: handlePersonClarify })
           updateMessagesAt(root, sessionId, (prev) => applyEvents(prev, events))
         }
+        const learningDirective = consumeNextLearningDirective(result.product)
         if (result.product === 'code') {
           // Code dispatch: teamMode flips TRYLO_TEAM_MODE (code-run-controller).
           await supervisor
@@ -5017,6 +4911,7 @@ function App({
               settings: settingsForCodeRun(
                 { ...settingsAtTeamSend, systemPrompt: result.systemPrompt },
                 root,
+                learningDirective,
               ),
               codeMode: 'agent',
               permissionLevel: effectivePermission.level,
@@ -5037,7 +4932,7 @@ function App({
             projectKey: currentWorkspaceKey,
             conversationId: sessionId,
             text: result.goal,
-            settings: settingsForCodeRun(settingsAtTeamSend, root),
+            settings: settingsForCodeRun(settingsAtTeamSend, root, learningDirective),
             systemPrompt: result.systemPrompt,
             codeMode: 'agent',
             permissionLevel: effectivePermission.level,
@@ -5054,6 +4949,7 @@ function App({
     },
     [
       codeLifecycleObserver,
+      consumeNextLearningDirective,
       updateMessagesAt,
       currentActiveSession,
       currentWorkspace.root,
@@ -5132,19 +5028,21 @@ function App({
     onOpen: prepareDiffPreview,
   })
   const onSelectFile = useCallback(
-    async (path: string, kind: 'file' | 'dir'): Promise<void> => {
+    async (path: string, kind: 'file' | 'dir', previewId?: number): Promise<void> => {
       if (kind === 'dir') return
       const request = ++peekRequest.current
+      // A reload keeps the preview's pending edit while the new request still fences stale reads.
+      const requestId = previewId ?? request
       setRightRailOpen(true)
       onCloseGitDiff()
-      setPeekFile({ path, content: '', loading: true, requestId: request })
+      setPeekFile({ path, content: '', loading: true, requestId })
       try {
         const loaded = await loadPreviewFile(path, currentWorkspace.root)
-        if (request === peekRequest.current) setPeekFile({ path, ...loaded, requestId: request })
+        if (request === peekRequest.current) setPeekFile({ path, ...loaded, requestId })
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         if (request === peekRequest.current)
-          setPeekFile({ path, content: '', error: msg, requestId: request })
+          setPeekFile({ path, content: '', error: msg, requestId })
       }
     },
     [onCloseGitDiff, currentWorkspace.root],
@@ -5278,8 +5176,6 @@ function App({
         codeSessionId,
         conversationModelsRef.current,
       )
-      const effectiveLearningDirective =
-        current.userLearning.userLearningNoTraceMode === false ? undefined : learningDirective
       if (RUN_TELEMETRY_DEBUG) {
         // eslint-disable-next-line no-console
         console.log('[trylo] onSend: settings loaded', {
@@ -5379,168 +5275,10 @@ function App({
       // the user's interaction intent; the level is the
       // permission. Both travel with the request.
       const sendPermissionLevel = effectivePermission.level
-      let runSettings = settingsForCodeRun(current, workspaceRootAtSend, effectiveLearningDirective)
-      let skipAgent = false
-      let teamLaunch = false
-      try {
-        const opened = userLearning.openTrace({
-          sessionId: sessionIdAtSend,
-          turnId: sendTurnId,
-          workspaceRoot: workspaceRootAtSend,
-          product: 'code',
-          prompt: message,
-          codeMode,
-          ...(effectiveLearningDirective ? { learningDirective: effectiveLearningDirective } : {}),
-        })
-        tracesByConversationRef.current.set(
-          conversationTraceKey(projectKeyAtSend, sessionIdAtSend),
-          opened.id,
-        )
-        void discoverProjectFacts(workspaceRootAtSend, {
-          listDir: (path) => hostAdapter.fs.listDir(path),
-          gitSnapshot: () => hostAdapter.git.snapshot(workspaceRootAtSend),
-        })
-          .then((facts) => {
-            userLearning.rememberProjectFacts({
-              workspaceRoot: workspaceRootAtSend,
-              product: 'code',
-              languages: facts.languages,
-              frameworks: facts.frameworks,
-              hasTests: facts.hasTests,
-              gitDirty: facts.gitDirty,
-              gitBranch: facts.gitBranch,
-            })
-          })
-          .catch(() => undefined)
-        const interaction = prepareLearningInteraction(userLearning, {
-          workspaceRoot: workspaceRootAtSend,
-          conversationId: sessionIdAtSend,
-          turnId: sendTurnId,
-          product: 'code',
-          prompt: message,
-          baseSystemPrompt: current.systemPrompt,
-          settings: userLearning.settings(),
-          ...(effectiveLearningDirective ? { learningDirective: effectiveLearningDirective } : {}),
-          hasPendingLearningUi: Boolean(
-            pendingCognitionByConversation[cognitionViewKey('code', sessionIdAtSend)] ||
-            userLearning.listPendingReceipts('code', sessionIdAtSend).length > 0 ||
-            priorMessagesAtSend.some(
-              (item) =>
-                (item.kind === 'learning_impact' || item.kind === 'cognition_prompt') &&
-                item.status === 'pending',
-            ),
-          ),
-        })
-        const prepared = interaction.prepared
-        const cognitionView = interaction.cognition
-          ? pendingCognitionView(interaction.cognition)
-          : null
-        if (cognitionView) {
-          setPendingCognitionByConversation((prev) => ({
-            ...prev,
-            [cognitionViewKey(cognitionView.product, cognitionView.conversationId)]: cognitionView,
-          }))
-        }
-        runSettings = settingsForCodeRun(
-          { ...current, systemPrompt: prepared.systemPrompt },
-          workspaceRootAtSend,
-          effectiveLearningDirective,
-        )
-        if (prepared.contract) void persistTeamContract(workspaceRootAtSend, prepared.contract)
-        const codeContractSummary = prepared.contract
-          ? contractSummaryFromContract(prepared.contract)
-          : undefined
-        const impact = learningImpactMessage(prepared.decision)
-        const launchCode = (systemPrompt: string) => {
-          void supervisor
-            .runCode(projectKeyAtSend, sessionIdAtSend, {
-              prompt: cliPrompt,
-              onPromptAccepted: acceptCodeAttachments,
-              goalCommand,
-              settings: settingsForCodeRun(
-                { ...current, systemPrompt },
-                workspaceRootAtSend,
-                effectiveLearningDirective,
-              ),
-              codeMode: cliCodeMode(goalCommand ? 'agent' : codeMode),
-              permissionLevel: sendPermissionLevel,
-              priorMessages: priorMessagesAtSend,
-              turnId: sendTurnId,
-              teamMode: prepared.teamSpawn?.decision === 'spawn_team',
-              lifecycleObserver: codeLifecycleObserver,
-              onEvents: (events) => {
-                feedTeamEvents(
-                  setTeamRun,
-                  { workspaceId: workspaceRootAtSend, personConversationId: sessionIdAtSend },
-                  events,
-                  { contractSummary: codeContractSummary, onClarify: handlePersonClarify },
-                )
-                updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) =>
-                  applyEvents(prev, events),
-                )
-              },
-            })
-            .catch((err) => {
-              const reason = err instanceof Error ? err.message : String(err)
-              updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) => [
-                ...prev,
-                {
-                  id: `code-start-error-${Date.now().toString(36)}`,
-                  kind: 'notice',
-                  role: 'system',
-                  createdAt: Date.now(),
-                  text: `Code run could not start: ${reason}`,
-                },
-              ])
-            })
-        }
-        // Foundation spec §7.2.1: `teamMode` (TRYLO_TEAM_MODE) is set only
-        // when the runtime produced a confirmed spawn_team; a plain Person
-        // send never launches the team roster.
-        if (prepared.teamSpawn?.decision === 'spawn_team' && prepared.start === 'ready') {
-          teamLaunch = true
-        }
-        if (prepared.start === 'blocked') {
-          skipAgent = true
-          updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) => [
-            ...prev,
-            {
-              id: `team-blocked-${Date.now().toString(36)}`,
-              kind: 'notice' as const,
-              role: 'system' as const,
-              createdAt: Date.now(),
-              text: prepared.teamSpawn?.reason ?? '组队请求被拒绝。',
-            },
-          ])
-        } else if (
-          (prepared.start === 'pending_impact' || prepared.decision.impactCheck?.interruptUser) &&
-          impact &&
-          prepared.pendingRun
-        ) {
-          pendingAgentRunRef.current = {
-            id: prepared.pendingRun.id,
-            product: 'code',
-            workspaceRoot: workspaceRootAtSend,
-            conversationId: sessionIdAtSend,
-            impactMessageId: impact.id,
-            start: launchCode,
-          }
-          skipAgent = true
-          updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) =>
-            prev.some((item) => item.kind === 'learning_impact' && item.status === 'pending')
-              ? prev
-              : [...prev, impact],
-          )
-        }
-        bumpLearning()
-      } catch {
-        // Fail open: Code still runs without personalization.
-      }
-      if (skipAgent) {
-        preparation.finish()
-        bumpLearning()
-        return
-      }
+      tracesByConversationRef.current.delete(
+        conversationTraceKey(projectKeyAtSend, sessionIdAtSend),
+      )
+      const runSettings = settingsForCodeRun(current, workspaceRootAtSend, learningDirective)
       await supervisor
         .runCode(projectKeyAtSend, sessionIdAtSend, {
           prompt: cliPrompt,
@@ -5552,7 +5290,6 @@ function App({
           priorMessages: priorMessagesAtSend,
           turnId: sendTurnId,
           sendPreparation: preparation,
-          teamMode: teamLaunch,
           lifecycleObserver: codeLifecycleObserver,
           // M4-C5 (P1-3): mark the warm/cold path the controller took.
           onRuntimeAcquired: ({ warm }) => {
@@ -5622,24 +5359,32 @@ function App({
           if (RUN_TELEMETRY_DEBUG) logRunTelemetry(telemetry.finish(), telemetry.derived())
           // eslint-disable-next-line no-console
           console.error('[trylo] onSend: spawn failed', err)
-          const reason = err instanceof Error ? err.message : String(err)
-          // The controller already marked the run exited + error. Freeze the
-          // timer and surface the real failure in the conversation; a console-
-          // only error makes the composer appear permanently unresponsive.
-          updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) => [
-            ...finalizeLatestTurnTimer(prev, Date.now(), 'failed'),
-            {
-              id: `code-start-error-${Date.now().toString(36)}`,
-              kind: 'notice',
-              role: 'system',
-              createdAt: Date.now(),
-              text: `Code run could not start: ${reason}`,
-            },
-          ])
+          updateMessagesAt(workspaceRootAtSend, sessionIdAtSend, (prev) =>
+            recordSendFailure(prev, sendTurnId, Date.now(), err),
+          )
         })
         .finally(() => preparation.finish())
     },
-    [historyReady, codeSessionId, running, activeProcessId, sendingDisabled, codeMode, consumeNextLearningDirective, setText, currentWorkspaceKey, currentWorkspace.root, supervisor, updateMessagesAt, effectivePermission.level, codeLifecycleObserver, openCognitionView, userLearning, bumpLearning, pendingCognitionByConversation, handlePersonClarify],
+    [
+      historyReady,
+      codeSessionId,
+      running,
+      activeProcessId,
+      sendingDisabled,
+      codeMode,
+      consumeNextLearningDirective,
+      setText,
+      currentWorkspaceKey,
+      currentWorkspace.root,
+      supervisor,
+      updateMessagesAt,
+      effectivePermission.level,
+      codeLifecycleObserver,
+      openCognitionView,
+      userLearning,
+      bumpLearning,
+      handlePersonClarify,
+    ],
   )
   // Publish the latest onSend for the flush effect (avoids stale closure and
   // an onSend-in-deps re-fire loop). run-controls §UI-B.
@@ -6107,9 +5852,7 @@ function App({
         return
       }
 
-      const primaryMod = mac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey
+      const primaryMod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (!primaryMod || event.altKey) return
 
       if (event.shiftKey && key === 'f') {
@@ -6244,6 +5987,11 @@ function App({
         />
       }
       peekFile={peekFile}
+      learningEdit={
+        policyClient && policyEditPath && !policyRunActive
+          ? { client: policyClient, path: policyEditPath }
+          : undefined
+      }
       previewRoot={currentWorkspace.root}
       previewFiles={(topMode === 'code'
         ? codeResults
@@ -6260,7 +6008,7 @@ function App({
         void onSelectFile(path, 'file')
       }}
       onReloadPeek={() => {
-        if (peekFile) void onSelectFile(peekFile.path, 'file')
+        if (peekFile) void onSelectFile(peekFile.path, 'file', peekFile.requestId)
       }}
       onClosePeek={onClosePeek}
       peekExpanded={peekExpanded}
@@ -6321,14 +6069,140 @@ function App({
         setLearningPanelOpen(true)
       }}
       learningOpen={learningPanelOpen}
+      learningPanel={
+        <UserLearningPanel
+          key={currentWorkspace.id}
+          open={learningPanelOpen}
+          openedFrom={activeCognitionProduct}
+          conversationPolicy={{ surface: activeCognitionProduct, view: policyReceipt }}
+          skillReviewRequest={skillReviewRequest}
+          {...(currentActiveSession === null ||
+          (topMode === 'work' ? workCodeView.running : codeView.running)
+            ? {}
+            : {
+                skillLearningSource: {
+                  workspaceRoot: currentWorkspace.root,
+                  sessionId: currentActiveSession.id,
+                },
+              })}
+          toolLearning={managedToolLearningRuntime}
+          resources={collaborationResources}
+          libraryApprovals={libraryApprovals}
+          onRespondLibraryApproval={(id, allow) => supervisor.respondCodePermission(id, allow)}
+          onRequestTemporaryExpert={requestTemporaryExpert}
+          snapshot={withCliFacts(userLearning.snapshot(), cliMemoryFacts, LOCAL_USER_ID)}
+          cliMemory={{
+            facts: cliMemoryFacts,
+            ...(cliMemoryError === undefined ? {} : { error: cliMemoryError }),
+            onChange: async (fact, statement) => {
+              const resolved = settingsForCodeRun(settings, currentWorkspace.root)
+              const runtime = {
+                process: hostAdapter.process,
+                cliPath: resolved.cliPath,
+                cwd: currentWorkspace.root,
+                ...(resolved.cliNodeProgram === undefined
+                  ? {}
+                  : { nodeProgram: resolved.cliNodeProgram }),
+              }
+              const result = await mutateCliMemory({
+                ...runtime,
+                action: statement === undefined ? 'retract' : 'correct',
+                recordId: fact.id,
+                expectedVersion: fact.version,
+                commandId: crypto.randomUUID(),
+                ...(statement === undefined ? {} : { statement }),
+              })
+              if (!result.ok) throw new Error(`记忆更新失败：${result.reason}`)
+              const reload = await loadCliMemoryFacts(runtime)
+              if (!reload.ok) throw new Error(`更新后读取失败：${reload.reason}`)
+              setCliMemoryFacts(reload.facts)
+              setCliMemoryError(undefined)
+            },
+          }}
+          settings={userLearning.settings()}
+          learningPort={learningPortRef.current}
+          lastDecision={userLearning.snapshot().policyDecisions.at(-1)?.mode}
+          onClose={() => {
+            setLearningPanelOpen(false)
+            setSkillReviewRequest(undefined)
+          }}
+          onSettingsChange={(next) => {
+            const merged = userLearning.setSettings(next)
+            const updated = { ...settings, userLearning: merged }
+            setSettings(updated)
+            saveSettings(updated)
+            bumpLearning()
+          }}
+          onOpenCognition={() => openCognitionView()}
+          onCorrect={() => openCognitionView()}
+          onExport={() => {
+            // WP-CL / B17: the panel backup also carries the narrow document the
+            // CLI imports, so a migration never needs a second exporter.
+            const backup = userLearning.exportForUser()
+            const payload = JSON.stringify(
+              {
+                ...(typeof backup === 'object' && backup !== null ? backup : {}),
+                cliImport: snapshotToLegacyDocument(userLearning.snapshot()),
+              },
+              null,
+              2,
+            )
+            const blob = new Blob([payload], { type: 'application/json' })
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = url
+            link.download = 'trylo-user-learning.json'
+            link.click()
+            URL.revokeObjectURL(url)
+          }}
+          onDeleteUserData={() => {
+            void (async () => {
+              const confirmed = await confirmNativeDialog({
+                title: '删除 User Learning 数据',
+                message: '删除全部 User Learning 数据？此操作不能恢复。',
+                kind: 'warning',
+                okLabel: '删除',
+                cancelLabel: '取消',
+              })
+              if (!confirmed) return
+              // WP-CL / B20: the formal ledger lives in the CLI's home, not in this
+              // store. Clear it first and only then clear the panel — the other
+              // order lets the UI say "deleted" while `facts.ndjson` still holds
+              // who the user is.
+              const resolved = settingsForCodeRun(settings, currentWorkspace.root)
+              const result = await deleteCliUserMemory({
+                process: hostAdapter.process,
+                cliPath: resolved.cliPath,
+                ...(resolved.cliNodeProgram === undefined
+                  ? {}
+                  : { nodeProgram: resolved.cliNodeProgram }),
+                cwd: currentWorkspace.root,
+              })
+              if (!result.ok) {
+                await alertNativeDialog({
+                  title: '删除未完成',
+                  message: `本机记忆没有删干净：${result.reason}`,
+                  kind: 'error',
+                })
+                return
+              }
+              userLearning.deleteUserData()
+              bumpLearning()
+            })()
+          }}
+        />
+      }
       onGoHome={handleGoHome}
       browserPreview={browserPreview}
       commandPaletteContext={{
         onSearchContent: () => setContentSearchOpen(true),
         onOpenTeam: activeSessionId ? () => setCollaborationSurface('team') : undefined,
-        onComposeTeam: activeSessionId && teamComposerLive
-          ? (canSuggestTeam ? handleComposeTeamFromPerson : handlePersonTeamStatusBarOpen)
-          : undefined,
+        onComposeTeam:
+          activeSessionId && teamComposerLive
+            ? canSuggestTeam
+              ? handleComposeTeamFromPerson
+              : handlePersonTeamStatusBarOpen
+            : undefined,
         codeMode,
         onCodeModeChange,
         permissionLevel: effectivePermission.level,
@@ -6399,7 +6273,9 @@ function App({
               window.dispatchEvent(new Event('trylo:close-browser-preview'))
               onToggleRightRail()
             }}
-            title={isMacPlatform() ? `结果侧栏 ${formatShortcut(['Mod', 'Shift', 'B'])}` : '结果侧栏'}
+            title={
+              isMacPlatform() ? `结果侧栏 ${formatShortcut(['Mod', 'Shift', 'B'])}` : '结果侧栏'
+            }
             aria-label="结果侧栏"
             aria-pressed={rightRailOpen}
           >
@@ -6548,7 +6424,6 @@ function App({
               }
               onCognitionAnswer={handleCognitionAnswer}
               onCognitionDismiss={handleCognitionDismiss}
-              onLearningImpactResolve={handleLearningImpactResolve}
               cognitionBadgeSlot={
                 activePendingCognition ? (
                   <CognitionBadge
@@ -6565,62 +6440,67 @@ function App({
                 ) : undefined
               }
               learningReceiptSlot={
-                activeLearningReceipt && activeReceiptCommitment ? (
-                  <LearningReceiptPill
-                    receipt={activeLearningReceipt}
-                    canActivate={activeReceiptCommitment.state !== 'active'}
-                    onAcknowledge={() => {
-                      userLearning.acknowledgeReceipt(activeLearningReceipt.id)
-                      bumpLearning()
-                    }}
-                    onActivate={() => {
-                      userLearning.activateCommitment(activeReceiptCommitment.id)
-                      bumpLearning()
-                    }}
-                    onThisTimeOnly={() => {
-                      const evidence = userLearning
-                        .snapshot()
-                        .evidence.find((item) =>
-                          activeReceiptCommitment.provenanceEvidenceIds.includes(item.id),
-                        )
-                      if (evidence)
-                        userLearning.applyCommitmentThisTimeOnly(
-                          activeReceiptCommitment.id,
-                          evidence.source.traceId,
-                        )
-                      bumpLearning()
-                    }}
-                    onChangeScope={(level) => {
-                      const currentScope = activeReceiptCommitment.scope
-                      userLearning.updateCommitmentScope(activeReceiptCommitment.id, {
-                        workspaceId:
-                          level === 'project'
-                            ? workspaceIdFromRoot(currentWorkspace.root)
-                            : 'global',
-                        projectId:
-                          level === 'project' ? projectIdFromRoot(currentWorkspace.root) : 'global',
-                        product: activeCognitionProduct,
-                        component: currentScope.component ?? undefined,
-                        taskCategory: currentScope.taskCategory ?? undefined,
-                        artifactAudience: currentScope.artifactAudience ?? undefined,
-                        taskStage: currentScope.taskStage ?? undefined,
-                        corePath: currentScope.corePath ?? undefined,
-                        riskLevel: currentScope.riskLevel ?? undefined,
-                        reversible: currentScope.reversible ?? undefined,
-                        scopeTags: activeReceiptCommitment.conditions,
-                      })
-                      bumpLearning()
-                    }}
-                    onPause={() => {
-                      userLearning.pauseCommitment(activeReceiptCommitment.id)
-                      bumpLearning()
-                    }}
-                    onRetract={() => {
-                      userLearning.retractCommitment(activeReceiptCommitment.id)
-                      bumpLearning()
-                    }}
-                  />
-                ) : undefined
+                <>
+                  {policySendKey && <SentPolicyReceipt key={policySendKey} view={policyReceipt} />}
+                  {activeLearningReceipt && activeReceiptCommitment ? (
+                    <LearningReceiptPill
+                      receipt={activeLearningReceipt}
+                      canActivate={activeReceiptCommitment.state !== 'active'}
+                      onAcknowledge={() => {
+                        userLearning.acknowledgeReceipt(activeLearningReceipt.id)
+                        bumpLearning()
+                      }}
+                      onActivate={() => {
+                        userLearning.activateCommitment(activeReceiptCommitment.id)
+                        bumpLearning()
+                      }}
+                      onThisTimeOnly={() => {
+                        const evidence = userLearning
+                          .snapshot()
+                          .evidence.find((item) =>
+                            activeReceiptCommitment.provenanceEvidenceIds.includes(item.id),
+                          )
+                        if (evidence)
+                          userLearning.applyCommitmentThisTimeOnly(
+                            activeReceiptCommitment.id,
+                            evidence.source.traceId,
+                          )
+                        bumpLearning()
+                      }}
+                      onChangeScope={(level) => {
+                        const currentScope = activeReceiptCommitment.scope
+                        userLearning.updateCommitmentScope(activeReceiptCommitment.id, {
+                          workspaceId:
+                            level === 'project'
+                              ? workspaceIdFromRoot(currentWorkspace.root)
+                              : 'global',
+                          projectId:
+                            level === 'project'
+                              ? projectIdFromRoot(currentWorkspace.root)
+                              : 'global',
+                          product: activeCognitionProduct,
+                          component: currentScope.component ?? undefined,
+                          taskCategory: currentScope.taskCategory ?? undefined,
+                          artifactAudience: currentScope.artifactAudience ?? undefined,
+                          taskStage: currentScope.taskStage ?? undefined,
+                          corePath: currentScope.corePath ?? undefined,
+                          riskLevel: currentScope.riskLevel ?? undefined,
+                          reversible: currentScope.reversible ?? undefined,
+                          scopeTags: activeReceiptCommitment.conditions,
+                        })
+                        bumpLearning()
+                      }}
+                      onPause={() => {
+                        userLearning.pauseCommitment(activeReceiptCommitment.id)
+                        bumpLearning()
+                      }}
+                      onRetract={() => {
+                        userLearning.retractCommitment(activeReceiptCommitment.id)
+                        bumpLearning()
+                      }}
+                    />
+                  ) : undefined}
+                </>
               }
               learning={{
                 mode: learningView.mode,
@@ -6717,7 +6597,6 @@ function App({
               workCompactAvailable={
                 !!workSessionId && supervisor.canCompactCode(currentWorkspaceKey, workSessionId)
               }
-              compacting={compacting}
               // v1.16.2.2: forwarded so the ring's popover can
               // show a "no live CLI" hint in dev mode.
               activeProcessId={activeProcessId}
@@ -6760,125 +6639,6 @@ function App({
             />
           )
         }
-      />
-      <UserLearningPanel
-        key={currentWorkspace.id}
-        open={learningPanelOpen}
-        skillReviewRequest={skillReviewRequest}
-        {...(currentActiveSession === null ||
-        (topMode === 'work' ? workCodeView.running : codeView.running)
-          ? {}
-          : {
-              skillLearningSource: {
-                workspaceRoot: currentWorkspace.root,
-                sessionId: currentActiveSession.id,
-              },
-            })}
-        toolLearning={managedToolLearningRuntime}
-        resources={collaborationResources}
-        libraryApprovals={libraryApprovals}
-        onRespondLibraryApproval={(id, allow) => supervisor.respondCodePermission(id, allow)}
-        onRequestTemporaryExpert={requestTemporaryExpert}
-        snapshot={withCliFacts(userLearning.snapshot(), cliMemoryFacts, LOCAL_USER_ID)}
-        cliMemory={{
-          facts: cliMemoryFacts,
-          ...(cliMemoryError === undefined ? {} : { error: cliMemoryError }),
-          onChange: async (fact, statement) => {
-            const resolved = settingsForCodeRun(settings, currentWorkspace.root)
-            const runtime = {
-              process: hostAdapter.process,
-              cliPath: resolved.cliPath,
-              cwd: currentWorkspace.root,
-              ...(resolved.cliNodeProgram === undefined
-                ? {}
-                : { nodeProgram: resolved.cliNodeProgram }),
-            }
-            const result = await mutateCliMemory({
-              ...runtime,
-              action: statement === undefined ? 'retract' : 'correct',
-              recordId: fact.id,
-              expectedVersion: fact.version,
-              commandId: crypto.randomUUID(),
-              ...(statement === undefined ? {} : { statement }),
-            })
-            if (!result.ok) throw new Error(`记忆更新失败：${result.reason}`)
-            const reload = await loadCliMemoryFacts(runtime)
-            if (!reload.ok) throw new Error(`更新后读取失败：${reload.reason}`)
-            setCliMemoryFacts(reload.facts)
-            setCliMemoryError(undefined)
-          },
-        }}
-        settings={userLearning.settings()}
-        learningPort={learningPortRef.current}
-        lastDecision={userLearning.snapshot().policyDecisions.at(-1)?.mode}
-        onClose={() => {
-          setLearningPanelOpen(false)
-          setSkillReviewRequest(undefined)
-        }}
-        onSettingsChange={(next) => {
-          const merged = userLearning.setSettings(next)
-          const updated = { ...settings, userLearning: merged }
-          setSettings(updated)
-          saveSettings(updated)
-          bumpLearning()
-        }}
-        onOpenCognition={() => openCognitionView()}
-        onCorrect={() => openCognitionView()}
-        onExport={() => {
-          // WP-CL / B17: the panel backup also carries the narrow document the
-          // CLI imports, so a migration never needs a second exporter.
-          const backup = userLearning.exportForUser()
-          const payload = JSON.stringify(
-            {
-              ...(typeof backup === 'object' && backup !== null ? backup : {}),
-              cliImport: snapshotToLegacyDocument(userLearning.snapshot()),
-            },
-            null,
-            2,
-          )
-          const blob = new Blob([payload], { type: 'application/json' })
-          const url = URL.createObjectURL(blob)
-          const link = document.createElement('a')
-          link.href = url
-          link.download = 'trylo-user-learning.json'
-          link.click()
-          URL.revokeObjectURL(url)
-        }}
-        onDeleteUserData={() => {
-          void (async () => {
-            const confirmed = await confirmNativeDialog({
-              title: '删除 User Learning 数据',
-              message: '删除全部 User Learning 数据？此操作不能恢复。',
-              kind: 'warning',
-              okLabel: '删除',
-              cancelLabel: '取消',
-            })
-            if (!confirmed) return
-            // WP-CL / B20: the formal ledger lives in the CLI's home, not in this
-            // store. Clear it first and only then clear the panel — the other
-            // order lets the UI say "deleted" while `facts.ndjson` still holds
-            // who the user is.
-            const resolved = settingsForCodeRun(settings, currentWorkspace.root)
-            const result = await deleteCliUserMemory({
-              process: hostAdapter.process,
-              cliPath: resolved.cliPath,
-              ...(resolved.cliNodeProgram === undefined
-                ? {}
-                : { nodeProgram: resolved.cliNodeProgram }),
-              cwd: currentWorkspace.root,
-            })
-            if (!result.ok) {
-              await alertNativeDialog({
-                title: '删除未完成',
-                message: `本机记忆没有删干净：${result.reason}`,
-                kind: 'error',
-              })
-              return
-            }
-            userLearning.deleteUserData()
-            bumpLearning()
-          })()
-        }}
       />
       <SearchPanel
         modal

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -215,5 +217,41 @@ describe('agent learning shell integration', () => {
       module: 'cognition', agentTab: 'tool', cognitionTab: 'evidence', surfaceFilter: 'work',
       channelFilter: 'cognition', dimensionFilter: 'verification_audit', strengthFilter: 'authoritative',
     })
+  })
+
+  it('renders as a full-screen standalone workspace matching Settings without a modal backdrop or boxed policy card', () => {
+    const { container, props } = panel()
+    expect(container.querySelector('.learning-inspector-backdrop')).toBeNull()
+    expect(screen.getByRole('dialog', { name: '学习' }).classList.contains('learning-screen')).toBe(true)
+
+    const header = container.querySelector('.learning-screen__topbar')!
+    expect(within(header as HTMLElement).getByRole('heading', { level: 1 }).textContent).toBe('概览')
+
+    fireEvent.click(screen.getByRole('button', { name: '协作偏好' }))
+    expect(within(header as HTMLElement).getByRole('heading', { level: 1 }).textContent).toBe('协作偏好')
+
+    fireEvent.click(screen.getByRole('button', { name: /智能体学习/ }))
+    expect(within(header as HTMLElement).getByRole('heading', { level: 1 }).textContent).toBe('待审批')
+
+    fireEvent.click(screen.getByRole('button', { name: /返回应用/ }))
+    expect(props.onClose).toHaveBeenCalledOnce()
+
+    const learningCss = readFileSync(resolve(process.cwd(), 'src/styles/components/learning-center.css'), 'utf8').replace(/\r\n/g, '\n')
+    expect(learningCss).toMatch(/\.learning-inspector\.learning-center\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*border-radius:\s*0;/s)
+    expect(learningCss).toMatch(/\.conversation-policy\s*\{[^}]*border-radius:\s*0;[^}]*background:\s*transparent;/s)
+
+    const appShellCss = readFileSync(resolve(process.cwd(), 'src/styles/components/app-shell.css'), 'utf8').replace(/\r\n/g, '\n')
+    expect(appShellCss).toContain(".app-shell[data-learning-open='true'] > .app-shell__body")
+
+    const appShellTsx = readFileSync(resolve(process.cwd(), 'src/components/app-shell/AppShell.tsx'), 'utf8')
+    const settingsPos = appShellTsx.indexOf('<SettingsModal')
+    const learningSlotPos = appShellTsx.indexOf('{props.learningPanel}')
+    const childrenPos = appShellTsx.indexOf('{props.children}')
+    expect(childrenPos).toBeGreaterThan(-1)
+    expect(settingsPos).toBeGreaterThan(childrenPos)
+    expect(learningSlotPos).toBeGreaterThan(settingsPos)
+
+    const appTsx = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8')
+    expect(appTsx).toMatch(/learningPanel=\{\s*\(?\s*<UserLearningPanel/)
   })
 })

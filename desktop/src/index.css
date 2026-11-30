@@ -9,6 +9,7 @@
  * registered. See styles/components/*.css.
  */
 
+@import './components/user-learning/user-policy-receipt.css';
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/motion.css';
@@ -48,6 +49,7 @@
 @import './styles/components/context-window-fields.css';
 @import './styles/components/thinking-card.css';
 @import './styles/components/code-reasoning-transcript.css';
+@import './styles/components/reasoning-side-panel.css';
 @import './styles/components/compaction-card.css';
 @import './styles/components/turn-divider.css';
 @import './styles/components/context-ring.css';
@@ -104,4 +106,3 @@
 @import './styles/components/command-palette.css';
 @import './styles/components/caret-suggestions.css';
 @import './styles/components/partial-text-transition.css';
-@import './styles/components/live-turn-pill.css';

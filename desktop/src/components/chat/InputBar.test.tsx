@@ -14,7 +14,6 @@ function props(overrides: Partial<InputBarProps> = {}): InputBarProps {
     contextUsed: 0,
     contextWindow: 200_000,
     model: 'test',
-    compacting: false,
     attachments: [],
     onAddAttachment: vi.fn(),
     onRemoveAttachment: vi.fn(),

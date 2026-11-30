@@ -31,7 +31,7 @@ import { isTeamSeatId } from '../../surfaces/shared/seats';
 import { eventMessageId, lastUserIndex } from './message-identity';
 import { applyText, applyThinking } from './stream-message-reducer';
 import { finalizeLatestTurnTimer } from './turn-timer';
-import { applyCompact, applyCompactionTrigger } from './compaction-message-reducer';
+import { applyCompact, applyCompactionTrigger, clearCompactionProgress } from './compaction-message-reducer';
 export { finalizeLatestTurnTimer } from './turn-timer';
 import { acceptsWorkflowUpdate, isWorkflowState, sameWorkflowReceipt, workflowReceiptIdentity, workflowStateLabel } from '../../domain/workflow-state';
 
@@ -442,7 +442,7 @@ export function applyEvents(
   let next: ChatMessage[] = [...msgs];
   for (const e of events) {
     if (e.type === 'text' || e.type === 'thinking' || e.type === 'tool_use' || e.type === 'loop_end') {
-      next = next.filter(message => message.kind !== 'notice' || message.runtimeState !== 'reconnecting');
+      next = next.filter(message => message.kind !== 'notice' || message.runtimeState !== 'reconnecting' && message.runtimeState !== 'waiting_model');
     }
     next = applyOne(next, e);
   }
@@ -487,7 +487,7 @@ function applyOne(msgs: ChatMessage[], e: LoopEvent): ChatMessage[] {
     // usage.input_tokens (the context size at this turn).
     // The top-bar context ring reads this to show
     // "47k / 200k". See applyTurnEnd above.
-    case 'turn_end':  return applyTurnEnd(msgs, e);
+    case 'turn_end':  return applyTurnEnd(e.usageScope === 'run' ? clearCompactionProgress(msgs, e.ts) : msgs, e);
     // P08 §5: a CLI `warning` becomes a visible notice. It is NOT
     // dropped (a denied write reaches the UI as a warning and nothing
     // else) and NOT rendered as assistant text — the model did not say
@@ -522,18 +522,26 @@ function applyOne(msgs: ChatMessage[], e: LoopEvent): ChatMessage[] {
     // v1.15.7: drop all the bookkeeping / lifecycle /
     // metadata events. Phase 3 can re-introduce them
     // in a side panel if needed.
-    case 'loop_end':    return finalizeLatestTurnTimer(msgs, e.ts,
+    case 'loop_end':    return finalizeLatestTurnTimer(clearCompactionProgress(msgs, e.ts), e.ts,
       e.reason === 'cancelled' || e.reason === 'abort' ? 'cancelled'
         : e.isError ? 'failed' : 'completed');
-    case 'aborted': return finalizeLatestTurnTimer(msgs, e.ts, e.reason === 'user' ? 'cancelled' : 'failed');
+    case 'aborted': return finalizeLatestTurnTimer(clearCompactionProgress(msgs, e.ts), e.ts, e.reason === 'user' ? 'cancelled' : 'failed');
     case 'subagent':    return applySubagent(msgs, e);
-    case 'session_start':
+    case 'session_end': return clearCompactionProgress(msgs, e.ts);
     case 'loop_start':
-    case 'session_end':
+    case 'api_call': {
+      const user = msgs[lastUserIndex(msgs)];
+      const id = `${user?.id ?? 'run'}:model-wait`;
+      // A confirmed runtime start distinguishes initialization from first output wait.
+      return [...msgs.filter(message => message.id !== id), {
+        id, kind: 'notice', role: 'system', text: '', createdAt: e.ts,
+        turnId: user?.id, runtimeState: 'waiting_model',
+      }];
+    }
+    case 'session_start':
     case 'turn_start':
     case 'model_fallback':
     case 'permission_denied':
-    case 'api_call':
     case 'api_stream':
     case 'tool_use_summary':
     case 'progress':

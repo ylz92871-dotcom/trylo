@@ -158,3 +158,14 @@ describe('settingsForCodeRun — protocol × path resolution', () => {
     ).toBeUndefined()
   })
 })
+
+
+it('preserves existing shadow choices and policy dimension overrides in either desktop surface', () => {
+  const run = (userLearning: NonNullable<Parameters<typeof settingsForCodeRun>[0]['userLearning']>) =>
+    settingsForCodeRun({ userLearning }, CWD)
+  expect(run({ enabled: true, defaultMode: 'shadow' }).userLearningTurn).toBe('collect_only')
+  expect(run({ enabled: true, defaultMode: 'shadow', dimensionMode: { verification_audit: 'enforced' } })
+    .userLearningTurn).toBe('allow:verification_audit')
+  expect(run({ enabled: true, defaultMode: 'enforced', dimensionMode: { reporting_information_density: 'off' } })
+    .userLearningTurn).toBe('deny:reporting_information_density')
+})

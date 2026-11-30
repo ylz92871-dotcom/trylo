@@ -55,7 +55,6 @@ function ComposerHarness(props: {
       contextWindow={100_000}
       model="claude"
       onCompact={props.onCompact ?? vi.fn()}
-      compacting={false}
       compactAvailable={false}
       activeProcessId={null}
       attachments={[]}

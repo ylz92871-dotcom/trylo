@@ -1,10 +1,9 @@
 // Trylo Desktop — BrowserWorkflowPanel
 //
-// Simple linear UI for Playwright MCP + chrome-devtools MCP.
-// Controlled session, no user default profile, downloads gated to
-// .trylo/out/. Uses same mono xs + 3px accent as WorkActivityGroup.
+// Concise linear UI for Playwright MCP + chrome-devtools MCP.
 
 import { memo, type ReactElement } from 'react';
+import { Globe } from 'lucide-react';
 import { AutoNotice } from './AutoNotice';
 
 export interface BrowserWorkflowPanelProps {
@@ -20,13 +19,17 @@ function BrowserWorkflowPanelImpl(props: BrowserWorkflowPanelProps): ReactElemen
   return (
     <div className="work-activities" role="listitem" aria-label="浏览器 · 受控会话">
       <div className="work-activities__head" style={{ cursor: 'default' } as React.CSSProperties}>
+        <Globe size={13} aria-hidden="true" />
         <span className="work-activities__head-summary">
-          浏览器 · 受控会话{props.url ? ` · ${props.url}` : ''}
+          浏览器会话{props.url ? ` · ${props.url}` : ''}
         </span>
-      </div>
-      <div className="auto-notice auto-notice--info">
-        <span className="auto-notice__title">隔离浏览器会话</span>
-        <span className="auto-notice__detail">不使用本机登录态 · 下载仅到 .trylo/out/</span>
+        <button
+          type="button"
+          className="work-activities__open"
+          onClick={() => window.dispatchEvent(new CustomEvent('trylo:open-browser-preview'))}
+        >
+          查看侧栏
+        </button>
       </div>
       {props.detail ? (
         <div className="auto-notice auto-notice--info">

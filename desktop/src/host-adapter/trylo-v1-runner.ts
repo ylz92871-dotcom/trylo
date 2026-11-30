@@ -448,14 +448,6 @@ export async function startTryloV1(
   }
   const binding: CliSessionBinding = args.binding ?? { state: 'none' }
   const sessionArgs = sessionArgsFor(binding)
-  if (sessionArgs.kind === 'needs_probe') {
-    // §6.2: an unknown binding must be resolved by a probe, never by a
-    // guess. Starting anyway could resume a session that does not exist
-    // (exit 52, empty stdout — the UI would hang).
-    throw new TryloV1UnsupportedError(
-      `trylo-v1: session ${sessionArgs.sessionId} is in an unknown state; probe it before starting a run.`,
-    )
-  }
 
   const { command, args: cliArgs } = buildTryloV1Args({
     cliPath: args.cliPath,
@@ -566,7 +558,7 @@ export async function startTryloV1(
         // journal, which is worse than never confirming (the binding
         // stays `creating`, and a crash lands it in `unknown` where a
         // probe will settle it).
-        if (run.binding.state === 'creating' && events.some((e) => e.type === 'loop_start')) {
+        if ((run.binding.state === 'creating' || run.binding.state === 'unknown') && events.some((e) => e.type === 'loop_start')) {
           const observed = adapter.summary().sessionId
           if (observed !== null && observed === run.binding.sessionId) {
             advanceBinding(run, markSessionEstablished(run.binding))

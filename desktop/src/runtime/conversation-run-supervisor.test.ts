@@ -358,7 +358,7 @@ describe('ConversationRunSupervisor (M4-A Code lifecycle)', () => {
     expect(sup.getViewState('proj', 'convA').running).toBe(false)
   })
 
-  it('surfaces spawning immediately while an additive baseline is pending', async () => {
+  it('dispatches the run while additive result observation remains pending', async () => {
     const sup = new ConversationRunSupervisor()
     let releaseBaseline: () => void = () => {}
     let baselineStarted = false
@@ -377,7 +377,8 @@ describe('ConversationRunSupervisor (M4-A Code lifecycle)', () => {
     })
     await vi.waitFor(() => expect(baselineStarted).toBe(true))
     const pending = sup.getViewState('proj', 'convA')
-    expect(pending.bindingState).toBe('spawning')
+    expect(pending.bindingState).toBe('busy')
+    expect(pending.activeProcessId).not.toBeNull()
     expect(pending.running).toBe(true)
     expect(pending.sendable).toBe(false)
     releaseBaseline()

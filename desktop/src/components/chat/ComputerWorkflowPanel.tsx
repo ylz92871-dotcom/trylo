@@ -1,10 +1,9 @@
 // Trylo Desktop — ComputerWorkflowPanel
 //
-// Windows-MCP whitelist only. WatchDog off, original screenshots live in
-// the transient tool cache. Fully auto mode: medium actions
-// show AutoNotice countdown, high-risk still blocks via ApprovalCard.
+// Windows-MCP whitelist session summary.
 
 import { memo, type ReactElement } from 'react'
+import { Monitor } from 'lucide-react'
 import { AutoNotice } from './AutoNotice'
 import { WINDOWS_TOOL_NAMES } from '../../tooling/classifiers/windows-mcp-classifier'
 
@@ -20,6 +19,7 @@ function ComputerWorkflowPanelImpl(props: ComputerWorkflowPanelProps): ReactElem
   return (
     <div className="work-activities" role="listitem" aria-label="电脑控制 · 白名单会话">
       <div className="work-activities__head" style={{ cursor: 'default' } as React.CSSProperties}>
+        <Monitor size={13} aria-hidden="true" />
         <span className="work-activities__head-summary">
           电脑控制 · {props.action}
           {props.target ? ` · ${props.target}` : ''}
@@ -38,8 +38,8 @@ function ComputerWorkflowPanelImpl(props: ComputerWorkflowPanelProps): ReactElem
         title={`${props.action} 已执行`}
         detail={
           props.autoMode
-            ? `受控 ${WINDOWS_TOOL_NAMES.length} 工具白名单 · 将于 3s 后自动继续`
-            : `受控 ${WINDOWS_TOOL_NAMES.length} 工具白名单`
+            ? `${WINDOWS_TOOL_NAMES.length} 项受控桌面能力 · 3s 后自动继续`
+            : `${WINDOWS_TOOL_NAMES.length} 项受控桌面能力`
         }
         autoContinueMs={props.autoMode ? 3000 : 0}
       />

@@ -453,6 +453,12 @@
   color: var(--fg-muted);
   font-size: 12px;
 }
+.settings-modal__macos-permissions-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .settings-modal__btn,
 .settings-modal__macos-permissions-actions {
   display: flex;
@@ -461,6 +467,9 @@
 }
 
 .settings-modal__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 36px;
   padding: 8px 14px;
   border: 1px solid var(--border-strong);
@@ -468,6 +477,8 @@
   font-family: var(--font-body);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   background: transparent;
   color: var(--fg);
   cursor: pointer;

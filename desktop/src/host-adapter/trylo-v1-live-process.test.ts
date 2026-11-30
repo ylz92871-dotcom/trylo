@@ -18,6 +18,7 @@ import type { FilePath } from './types'
 import type { LoopEvent } from './loop-events'
 import type { ThinkingMessage, TextMessage } from '../components/chat/types'
 import { CodePermissionRegistry } from '../runtime/code-permission-registry'
+import { CliSessionStore } from '../runtime/cli-session-store'
 import { applyEvents } from '../components/chat/events'
 import { computeFileChange } from '../components/chat/file-change'
 
@@ -94,7 +95,7 @@ async function waitForApproval(pending: Promise<string>, terminal: Promise<void>
   }
 }
 
-function setup() {
+function setup(sessionStore?: CliSessionStore) {
   const pending = deferred<string>()
   const registry = new CodePermissionRegistry({
     onChange: () => {
@@ -111,6 +112,7 @@ function setup() {
     conversationId: 'c',
     onChange: () => undefined,
     permissions: registry,
+    sessionStore,
   })
   return { controller, registry, pending }
 }
@@ -134,7 +136,15 @@ function request(
 }
 
 it('production controller, registry, CLI, journal and chat reducer complete two real subprocess turns', async () => {
-  const { controller, registry, pending } = setup()
+  let stored: string | null = null
+  const sessionStore = new CliSessionStore({
+    load: async () => stored,
+    save: async (_root, _expected, json) => {
+      stored = json
+      return { status: 'written' }
+    },
+  })
+  const { controller, registry, pending } = setup(sessionStore)
   const events: LoopEvent[] = []
   const first = deferred<void>()
   await controller.run(request(events, first))
@@ -164,12 +174,14 @@ it('production controller, registry, CLI, journal and chat reducer complete two 
     })
   const journals = readdirSync(join(home, 'sessions'))
   const second = deferred<void>()
-  await controller.run({ ...request(events, second), permissionLevel: 'workspace_write' })
+  const reconstructed = setup(sessionStore).controller
+  await reconstructed.run({ ...request(events, second), permissionLevel: 'workspace_write' })
   await second.promise
   await Promise.all(service.exits.values())
   const runs = service.argv.filter((args) => args.includes('run'))
   expect(runs[0]).toContain('--session')
   expect(runs[1]).toContain('--resume')
+  expect(service.argv.some((args) => args.includes('session') && args.includes('list'))).toBe(false)
   expect(readdirSync(join(home, 'sessions'))).toEqual(journals)
   expect(events.filter((e) => e.type === 'loop_end')).toHaveLength(2)
   expect(service.children.size).toBe(0)

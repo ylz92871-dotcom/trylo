@@ -36,6 +36,7 @@ import { spawnEnvForTeamAccess } from '../tooling/team-surface-env'
 import { observeToolProtocol, protocolDriftReasonCode } from '../tooling/tool-protocol-observer'
 import { toolAvailabilitySystemPrompt } from '../tooling/tool-availability-context'
 import type { CliSessionLease, CliSessionStore } from './cli-session-store'
+import { TurnNotStartedError } from './turn-not-started-error'
 
 let runSeq = 0
 
@@ -404,7 +405,9 @@ export class CodeRunController {
       startedAt: now,
     }
     this.resultScope = scope
-    await this.captureBaseline(scope)
+    // Start baseline capture immediately (creating the run's event buffer synchronously)
+    // and overlap its async disk/git/watch work with session open & model auth.
+    void this.captureBaseline(scope)
     if (startupGeneration !== this.generation) return
     try {
       if (this.sessionStore && !this.sessionLease) {
@@ -413,13 +416,13 @@ export class CodeRunController {
         this.sessionLease = lease
         this.sessionRoot = request.settings.cwd
         this.cliSession =
-          lease.binding.state === 'none'
-            ? lease.binding
-            : {
+          lease.binding.state === 'creating'
+            ? {
                 state: 'unknown',
                 sessionId: lease.binding.sessionId,
-                reason: 'Desktop owner reconstructed',
+                reason: 'Desktop reconstructed an unfinished session creation',
               }
+            : lease.binding
       }
       if (this.sessionRoot !== null && this.sessionRoot !== request.settings.cwd) {
         throw new Error('CLI session workspace changed; create a controller for the new workspace.')
@@ -428,11 +431,12 @@ export class CodeRunController {
       // A failed event write is retried below with the current binding.
       if (this.sessionLease) await this.sessionWrites.catch(() => undefined)
       if (startupGeneration !== this.generation) return
-      // The CLI journal, rather than stored Desktop metadata, decides whether
-      // a reconstructed association may resume.
+      // Established identities go straight to the CLI's journal validation.
+      // Listing is only useful when a prior creation may not have happened.
       if (this.cliSession.state === 'unknown') {
         const probe = await probeCliSessions({
           cliPath: request.settings.cliPath,
+          cwd: request.settings.cwd,
           sessionId: this.cliSession.sessionId,
           ...(request.settings.cliNodeProgram
             ? { nodeProgram: request.settings.cliNodeProgram }
@@ -443,11 +447,6 @@ export class CodeRunController {
           this.cliSession,
           isSessionResumable(probe, this.cliSession.sessionId),
         )
-        if (this.cliSession.state === 'unknown') {
-          throw new Error(
-            `会话恢复检查未完成，历史记录已保留，请重试。${!probe.ok ? `（${probe.reason}: ${probe.detail}）` : ''}`,
-          )
-        }
       }
       // Even if run_start never arrives, a creating identity remains available
       // for a probe after reconstruction instead of orphaning its journal.
@@ -460,7 +459,7 @@ export class CodeRunController {
     } catch (error) {
       if (startupGeneration !== this.generation) return
       this.failStartup(scope, error)
-      throw error
+      throw new TurnNotStartedError(error)
     }
     if (startupGeneration !== this.generation) return
     const pendingBinding: CliSessionBinding | undefined = this.cliSession
@@ -528,6 +527,10 @@ export class CodeRunController {
         v1SpawnEnv = {
           ...effectiveSpawnEnv(request.surface, request.toolRuntime, request.teamMode),
           ...connectionEnv,
+          TRYLO_DESKTOP_CONVERSATION_ID: this.conversationId,
+          ...(request.settings.userLearningTurn === undefined
+            ? {}
+            : { TRYLO_USER_LEARNING_TURN: request.settings.userLearningTurn }),
           ...(request.settings.hermesStorageRoot === undefined
             ? {}
             : { TRYLO_HERMES_STORAGE_ROOT: request.settings.hermesStorageRoot }),
@@ -540,7 +543,7 @@ export class CodeRunController {
       if (startupGeneration !== this.generation) return
       if (!this.busy) return
       this.failStartup(scope, error)
-      throw error
+      throw new TurnNotStartedError(error)
     }
     if (startupGeneration !== this.generation) return
     // A stop (or a newer run) while the guard was in flight supersedes this
@@ -689,8 +692,7 @@ export class CodeRunController {
         // resume it. Ephemeral until then.
         binding: pendingBinding,
         onBindingChange: (binding) => {
-          // `unknown` is resolved by a probe outside this controller;
-          // we only record what the runner learned.
+          // A matching run_start confirms an attempted association.
           if (spawnGeneration === this.generation) this.setCliSession(binding)
         },
         // Replayed only while there is no CLI-owned session (§6.1).

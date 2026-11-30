@@ -26,14 +26,30 @@ describe('event row acceptance', () => {
     expect(onOpen).toHaveBeenCalledWith('/repo/src/app.ts');
   });
 
-  it('renders failed tool output immediately and lets the user fold it', () => {
+  it('keeps failed tool output collapsed until the user opens it', () => {
     const view = render(<ToolCard variant="event" message={{...edit,tool:'Bash',status:'error',input:{command:'pnpm build'},outputError:'exit code: 1'}} />);
     const head = view.container.querySelector('.tool__head')!;
+    expect(head).toHaveAttribute('aria-expanded','false');
+    expect(head).toHaveTextContent('失败');
+    expect(view.queryByText('exit code: 1')).toBeNull();
+    fireEvent.click(head);
     expect(head).toHaveAttribute('aria-expanded','true');
-    expect(head).toHaveTextContent('执行');
     expect(view.getByText('exit code: 1')).toBeInTheDocument();
     fireEvent.click(head);
     expect(head).toHaveAttribute('aria-expanded','false');
+  });
+
+  it('folds a failed file change and preserves the error and proposed diff on demand', () => {
+    const view = render(<FileChangeCard variant="event" message={{...edit,status:'running'}} />);
+    const head = view.container.querySelector('.fchange__head')!;
+    expect(head).toHaveAttribute('aria-expanded','true');
+    view.rerender(<FileChangeCard variant="event" message={{...edit,status:'error',outputError:'old text not found'}} />);
+    expect(head).toHaveAttribute('aria-expanded','false');
+    expect(head).toHaveTextContent('失败');
+    fireEvent.click(head);
+    expect(head).toHaveAttribute('aria-expanded','true');
+    expect(view.getByRole('alert')).toHaveTextContent('old text not found');
+    expect(view.container.querySelector('.fchange__diff-line--add')).toHaveTextContent('new');
   });
 
   it('shows the complete reasoning once without a nested disclosure', () => {

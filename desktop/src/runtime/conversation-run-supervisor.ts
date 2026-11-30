@@ -755,6 +755,24 @@ export function settingsForCodeReplay(
 /** Build the SettingsForCodeRun App hands each controller, mapped
  *  from its resolved TryloSettings + the workspace cwd. Kept here
  *  so App doesn't need to navigate the settings shape. */
+function userLearningTurnFor(
+  settings: Partial<Pick<import('../user-learning/types').UserLearningSettings,
+    'enabled' | 'defaultMode' | 'dimensionMode'>> | undefined,
+  applyExisting: boolean | undefined,
+): Pick<SettingsForCodeRun, 'userLearningTurn'> {
+  if (settings?.enabled === false) return { userLearningTurn: 'off' }
+  if (applyExisting === false || settings?.defaultMode === 'off') return { userLearningTurn: 'collect_only' }
+
+  const overrides = Object.entries(settings?.dimensionMode ?? {})
+  if (settings?.defaultMode === 'shadow') {
+    const enabled = overrides.filter(([, mode]) => mode === 'enforced').map(([domain]) => domain).sort()
+    return { userLearningTurn: enabled.length > 0 ? `allow:${enabled.join(',')}` : 'collect_only' }
+  }
+  const disabled = overrides.filter(([, mode]) => mode === 'off' || mode === 'shadow')
+    .map(([domain]) => domain).sort()
+  return disabled.length > 0 ? { userLearningTurn: `deny:${disabled.join(',')}` } : {}
+}
+
 export function settingsForCodeRun(
   settings: {
     mediaGeneration?: import('../settings/media-generation').MediaGenerationSettings
@@ -778,9 +796,8 @@ export function settingsForCodeRun(
      * Only `enabled` matters here — this mapping never invents a value the
      * settings do not hold.
      */
-    userLearning?: {
-      readonly enabled?: boolean
-    }
+    userLearning?: Partial<Pick<import('../user-learning/types').UserLearningSettings,
+      'enabled' | 'defaultMode' | 'dimensionMode'>>
     agentLearning?: AgentLearningSettings
     workflowLearning?: import('../settings/workflow-learning').WorkflowLearningSettings
     checkLearning?: CheckLearningSettings
@@ -824,6 +841,7 @@ export function settingsForCodeRun(
     // P08 §3.4: provider selection travels with the run; the credential
     // never does (the new CLI reads its own ledger).
     providerId: settings.poolModel?.trim() ? 'openai-compatible' : settings.providerId || undefined,
+    ...userLearningTurnFor(settings.userLearning, directive?.applyExistingPreferences),
     ...checkLearningForRun(settings.checkLearning, directive),
     ...agentLearningForRun(
       settings.agentLearning,

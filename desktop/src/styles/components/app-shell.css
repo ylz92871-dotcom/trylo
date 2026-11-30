@@ -27,9 +27,10 @@
   flex-direction: row;
 }
 
-/* Keep the main workspace mounted while standalone Settings is open,
+/* Keep the main workspace mounted while standalone Settings or Learning is open,
  * but hide it so macOS sidebar vibrancy shows cleanly without bleed-through. */
-.app-shell[data-settings-open='true'] > .app-shell__body {
+.app-shell[data-settings-open='true'] > .app-shell__body,
+.app-shell[data-learning-open='true'] > .app-shell__body {
   visibility: hidden;
   pointer-events: none;
 }
@@ -48,7 +49,7 @@
 /* ── Collapsible rail slots (220ms macOS panel choreography) ─────────── */
 .left-rail-slot {
   flex: 0 0 auto;
-  width: var(--rail-left-w, var(--rail-left-default, 280px));
+  width: var(--rail-left-w, var(--rail-left-default, 304px));
   height: 100%;
   overflow: hidden;
   display: flex;
@@ -61,8 +62,8 @@
 }
 
 .left-rail-slot > .left-rail {
-  width: var(--rail-left-w, var(--rail-left-default, 280px));
-  min-width: var(--rail-left-w, var(--rail-left-default, 280px));
+  width: var(--rail-left-w, var(--rail-left-default, 304px));
+  min-width: var(--rail-left-w, var(--rail-left-default, 304px));
   transition:
     opacity var(--duration-panel) var(--ease-panel),
     transform var(--duration-panel) var(--ease-panel);
@@ -201,6 +202,22 @@
 
 /* macOS native vibrancy split: transparent outer shell over Effect::Sidebar,
  * frosted main canvas that harmonizes with the sidebar, and zero-gap resizer overlap. */
+
+
+
+
+
+
+
+
+@media (prefers-reduced-transparency: reduce) {
+
+}
+
+@media (forced-colors: active) {
+
+}
+
 :root[data-platform='macos'] {
   --top-bar-h: 46px;
 }
@@ -222,14 +239,14 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-platform='macos'] .app-shell,
+:root[data-platform='macos'] .app-shell,
   :root[data-platform='macos'] .app-shell__body > .app-shell__main {
     background: var(--bg);
   }
 }
 
 @media (forced-colors: active) {
-  :root[data-platform='macos'] .app-shell,
+:root[data-platform='macos'] .app-shell,
   :root[data-platform='macos'] .app-shell__body > .app-shell__main {
     background: Canvas;
     box-shadow: none;

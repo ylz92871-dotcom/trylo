@@ -33,6 +33,25 @@ it('reveals a large received fragment over frames instead of inserting a whole p
   expect(body(view.container)).toBe(raw);
 });
 
+it('shows the latest received reasoning while the WebView is withholding animation frames', () => {
+  animateTimers();
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  const first = 'Let me continue. I need to check the next step. '.repeat(30).trim();
+  const latest = `${first}\n\n${'收到新的思考片段。'.repeat(2_000)}`;
+  const view = render(<EventReasoningNote message={note(first)} />);
+  const initial = body(view.container);
+  expect(first.startsWith(initial)).toBe(true);
+  expect(initial.length).toBeGreaterThan(0);
+  expect(initial.length).toBeLessThan(first.length);
+
+  act(() => { vi.advanceTimersByTime(100); });
+  view.rerender(<EventReasoningNote message={note(latest)} />);
+  act(() => { vi.advanceTimersByTime(65); });
+  expect(body(view.container)).toContain('收到新的思考片段。'.repeat(2_000));
+  expect(view.container.querySelector('.code-reasoning__passage-label')?.textContent).toBe('正在思考');
+});
+
 it('shows short real deltas immediately and flushes the exact final Markdown', () => {
   animateTimers();
   const view = render(<EventReasoningNote message={note('查')} />);
@@ -74,7 +93,14 @@ it('renders received text immediately when reduced motion is requested', () => {
 it('replaces incompatible snapshots without leaking prior text or cutting Unicode pairs', () => {
   animateTimers();
   const view = render(<EventReasoningNote message={note('A'.repeat(23) + '😀' + '旧内容'.repeat(80))} />);
-  expect(body(view.container)).toBe('A'.repeat(23));
+  // Exercise every possible initial surrogate boundary without fixing the reveal size.
+  for (let prefixLength = 0; prefixLength < 32; prefixLength++) {
+    const raw = 'A'.repeat(prefixLength) + '😀' + '旧内容'.repeat(80);
+    view.rerender(<EventReasoningNote message={note(raw, true, `unicode-${prefixLength}`)} />);
+    const shown = body(view.container);
+    expect(raw.startsWith(shown)).toBe(true);
+    expect(shown).not.toMatch(/[\uD800-\uDBFF]$/);
+  }
   const changed = '新内容🧭'.repeat(80);
   view.rerender(<EventReasoningNote message={note(changed)} />);
   expect(changed.startsWith(body(view.container))).toBe(true);

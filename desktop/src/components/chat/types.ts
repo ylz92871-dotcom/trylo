@@ -112,7 +112,8 @@ export interface NoticeMessage extends MessageBase {
   readonly workflow?: import('../../domain/workflow-state').WorkflowState;
   /** Display-only replay identities; execution remains owned by the CLI. */
   readonly workflowSeenTraceIds?: readonly string[];
-  readonly runtimeState?: 'reconnecting';
+  readonly runtimeState?: 'reconnecting' | 'waiting_model';
+  readonly sendFailure?: 'not_sent' | 'unconfirmed';
   readonly contextWindow?: number;
   /** Hidden measurement, distinct from cumulative billing on a turn. */
   readonly contextTokens?: number;

@@ -1450,7 +1450,7 @@ describe('TryloV1Runner — session binding (P08 §6.2)', () => {
     emitExit(processId, 1)
     expect(changes).toHaveLength(1)
     expect(changes[0]!.state).toBe('unknown')
-    // Only a probe may resolve it — the runner must not guess.
+    // Preserve the exact identity until a later resume proves it.
     if (changes[0]!.state === 'unknown') {
       expect(changes[0]!.sessionId).toBe('desktop-abc')
       expect(changes[0]!.reason).toContain('exited')
@@ -1472,12 +1472,18 @@ describe('TryloV1Runner — session binding (P08 §6.2)', () => {
     expect(changes).toHaveLength(0)
   })
 
-  it('refuses to start with an unresolved unknown binding', async () => {
+  it('resumes the same unknown identity and confirms it only on its own run_start', async () => {
     const unknown = markSessionUnknown(beginSessionCreate('run-1', 'desktop-abc'), 'crash')
-    await expect(
-      startTryloV1({ ...CLI_ARGS, prompt: 'hello', binding: unknown, onEvents: () => undefined }),
-    ).rejects.toThrow(/probe/)
-    expect(h.record.spawns).toHaveLength(0)
+    const onBindingChange = vi.fn()
+    const { processId } = await startTryloV1({ ...CLI_ARGS, prompt: 'hello', binding: unknown,
+      onEvents: () => undefined, onBindingChange })
+    expect(h.record.spawns[0]!.args).toEqual(expect.arrayContaining(['--resume', 'desktop-abc']))
+    expect(h.record.spawns[0]!.args).not.toContain('--session')
+    expect(onBindingChange).not.toHaveBeenCalled()
+    emitStdout(processId, linesForSession('desktop-abc'))
+    expect(onBindingChange).toHaveBeenCalledOnce()
+    expect(onBindingChange).toHaveBeenCalledWith({ state: 'established', sessionId: 'desktop-abc' })
+    emitExit(processId, 0)
   })
 
   it('sends no session flag for an ephemeral turn (M0 behaviour)', async () => {

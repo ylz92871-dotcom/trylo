@@ -1,0 +1,22 @@
+.user-policy-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-inline-size: 0;
+  padding: 0.25rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.user-policy-receipt summary {
+  cursor: pointer;
+}
+
+.user-policy-receipt button + button {
+  margin-inline-start: 0.4rem;
+}
+
+.user-policy-receipt :is(button, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

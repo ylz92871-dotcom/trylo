@@ -10,12 +10,12 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
+  height: 34px;
   padding: 0 var(--space-4);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elevated);
-  font-family: var(--font-mono);
+  background: var(--bg-panel);
+  font-family: var(--font-body);
   font-size: 12px;
   color: var(--ink-paper);
   flex: 0 0 auto;
@@ -25,14 +25,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: 999px;
   background: var(--brand-soft);
   color: var(--brand);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 500;
 }
 
 .task-header--thinking .task-header__status-pill,

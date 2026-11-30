@@ -214,7 +214,6 @@ export interface ChatPanelProps {
   readonly onSelectPool?: (model: string) => void
   readonly onSelectProfile?: (id: string) => void
   readonly onCompact: () => void
-  readonly compacting: boolean
   readonly compactAvailable?: boolean
   readonly onWorkCompact?: () => void
   readonly workCompactAvailable?: boolean
@@ -309,7 +308,6 @@ export function ChatPanel(props: ChatPanelProps): ReactElement {
           contextWindow={props.contextWindow}
           model={props.model}
           onCompact={props.onCompact}
-          compacting={props.compacting}
           compactAvailable={props.compactAvailable}
           contextUnknown={
             props.requestContextOnly && props.messages.length > 0 && props.contextUsed === 0
@@ -472,9 +470,6 @@ function WorkSurface(props: ChatPanelProps): ReactElement {
               : props.contextWindow
           }
           model={props.model}
-          compacting={props.workMessages.some(
-            (message) => message.kind === 'notice' && message.text.startsWith('Compacting context'),
-          )}
           compactAvailable={props.workCompactAvailable ?? false}
           contextUnknown={
             props.requestContextOnly && props.workMessages.length > 0 && workContextUsed === 0

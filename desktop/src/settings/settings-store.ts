@@ -3,7 +3,11 @@ import {
   DEFAULT_COLLABORATION_LEARNING,
   type CollaborationLearningSettings,
 } from './collaboration-learning'
-import { mediaGenerationSettings, DEFAULT_MEDIA_GENERATION, type MediaGenerationSettings } from './media-generation'
+import {
+  mediaGenerationSettings,
+  DEFAULT_MEDIA_GENERATION,
+  type MediaGenerationSettings,
+} from './media-generation'
 import {
   agentLearningSettings,
   DEFAULT_AGENT_LEARNING,
@@ -351,7 +355,7 @@ const DEFAULTS: TryloSettings = {
   workCad: false,
   hermesWorkLearning: true,
   workspace: '',
-  userLearning: { ...DEFAULT_USER_LEARNING_SETTINGS },
+  userLearning: { ...DEFAULT_USER_LEARNING_SETTINGS, defaultMode: 'enforced' },
   workflowLearning: { ...DEFAULT_WORKFLOW_LEARNING },
   agentLearning: { ...DEFAULT_AGENT_LEARNING },
   settingsNotices: [],
@@ -549,13 +553,17 @@ function migrateSettings(value: unknown): TryloSettings | null {
         typeof companion?.['enabled'] === 'boolean'
           ? companion['enabled']
           : DEFAULTS.companion.enabled,
-      ...(typeof companion?.['macosEnabled'] === 'boolean' ? { macosEnabled: companion['macosEnabled'] } : {}),
+      ...(typeof companion?.['macosEnabled'] === 'boolean'
+        ? { macosEnabled: companion['macosEnabled'] }
+        : {}),
     },
     remote: migrateRemoteSettings(stored['remote'], DEFAULTS.remote),
     // Office/browser/desktop control are the user-requested shared defaults.
     // Keep the legacy field readable without restoring an obsolete opt-out.
     workComputer: true,
-    ...(typeof stored['macosComputerUse'] === 'boolean' ? { macosComputerUse: stored['macosComputerUse'] } : {}),
+    ...(typeof stored['macosComputerUse'] === 'boolean'
+      ? { macosComputerUse: stored['macosComputerUse'] }
+      : {}),
     workBrowserDebug: stored['workBrowserDebug'] === true,
     workCad: stored['workCad'] === true,
     // Whitelist: absent (= never persisted) ⇒ default `true`; an explicit

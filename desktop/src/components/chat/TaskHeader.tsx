@@ -48,11 +48,11 @@ function formatElapsed(ms: number): string {
 }
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
-  idle: 'Ready',
-  thinking: 'Thinking…',
-  tool: 'Running tool',
-  done: 'Done',
-  error: 'Error',
+  idle: '就绪',
+  thinking: '思考中…',
+  tool: '执行工具',
+  done: '已完成',
+  error: '执行异常',
 };
 
 export function TaskHeader(props: TaskHeaderProps): ReactElement {

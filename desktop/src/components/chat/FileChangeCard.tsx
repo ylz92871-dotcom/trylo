@@ -98,8 +98,9 @@ export function FileChangeCard(props: FileChangeCardProps): ReactElement | null 
 
   // Collapse after the edit finishes (same UX contract as ToolCard),
   // unless the user explicitly opened the card.
-  const open = userOverride ?? (m.status === 'running' || (props.variant === 'event' && m.status === 'error')
-    || (change.basis === 'result' && /^(Bash|PowerShell)$/i.test(m.tool)));
+  const showShellResult = change.basis === 'result' && /^(Bash|PowerShell)$/i.test(m.tool)
+    && (props.variant !== 'event' || m.status !== 'error');
+  const open = userOverride ?? (m.status === 'running' || showShellResult);
   const onToggle = (): void => {
     setUserOverride(!open);
   };
@@ -173,7 +174,8 @@ export function FileChangeCard(props: FileChangeCardProps): ReactElement | null 
           </span>
         </span>
       </button>
-      <div className={`disclosure${open ? ' disclosure--open' : ''}`}>
+      <div className={`disclosure${open ? ' disclosure--open' : ''}`} aria-hidden={!open}
+        ref={element => element?.toggleAttribute('inert', !open)}>
         <div className="disclosure__inner">
           <div className="fchange__body">
             {notice && <div className="fchange__notice">{notice}</div>}

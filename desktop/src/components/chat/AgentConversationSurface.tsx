@@ -20,19 +20,47 @@ import { viewStateLabel } from './view-state'
 // they provide runtime/domain data and capability
 // actions, never a second layout.
 
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { prefersReducedMotion } from '../../utils/use-presence-transition'
 import { ComposerLayoutContext } from './composer-layout'
 import { ConversationPresentation } from './ConversationPresentation'
 import { Message } from './Message'
 import type { ChatMessage } from './types'
 import { MessageList } from './MessageList'
+import { activeCompactionNotice, isPendingCompactionNotice } from './compaction-message-reducer'
 import { deriveConversationRunViewState, type ConversationRunViewState } from './view-state'
 import { ComposerInputRequests } from './ComposerInputRequests'
 import { SubagentConversation } from './SubagentConversation'
 import { AgentAvatarScope } from './AgentAvatar'
-import { LiveTurnPill } from './LiveTurnPill'
+import { RailResizer } from '../app-shell/RailResizer'
+import { extractReasoningTurns, ReasoningSidePanel } from './ReasoningSidePanel'
+import {
+  setReasoningDisplayMode,
+  useReasoningDisplayMode,
+} from '../../settings/reasoning-display-store'
 import type { SendSubagentInput } from '../../host-adapter/subagent-contract'
+
+const REASONING_WIDTH_KEY = 'trylo:reasoning-panel:width:v1'
+
+function readReasoningWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(REASONING_WIDTH_KEY))
+    if (Number.isFinite(raw) && raw >= 280 && raw <= 720) return Math.round(raw)
+  } catch {
+    /* session fallback */
+  }
+  return 400
+}
 
 export interface AgentConversationSurfaceProps {
   readonly onSubagentInput?: SendSubagentInput
@@ -108,14 +136,21 @@ export interface AgentConversationSurfaceProps {
 
 export function AgentConversationSurface(props: AgentConversationSurfaceProps): ReactElement {
   const presentation = useContext(ConversationPresentation)
-  const timelineMessages = useMemo(
-    () => props.messages.filter(message => message.kind !== 'input_request'),
-    [props.messages],
-  )
+  const timelineMessages = useMemo(() => {
+    const active = activeCompactionNotice(props.messages, props.running)
+    return props.messages.filter(
+      (message) =>
+        message.kind !== 'input_request' &&
+        (!isPendingCompactionNotice(message) || message === active),
+    )
+  }, [props.messages, props.running])
   // Waiting state still reads the complete history, including composer questions.
-  const viewState = props.viewState ?? deriveConversationRunViewState({
-    messages: props.messages, running: props.running,
-  })
+  const viewState =
+    props.viewState ??
+    deriveConversationRunViewState({
+      messages: props.messages,
+      running: props.running,
+    })
   const observeEnvironment = presentation.observeEnvironment
   useEffect(() => {
     observeEnvironment?.({
@@ -133,11 +168,127 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
       : presentation.timeline
   const isEmpty = props.messages.length === 0 && !presentation.embedded
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const reasoningMode = useReasoningDisplayMode()
+  const [sidePanelOpen, setSidePanelOpen] = useState(false)
+  const [inspectedTurnId, setInspectedTurnId] = useState<string | null>(null)
+  const [inspectedTarget, setInspectedTarget] = useState<{
+    readonly turnId: string
+    readonly toolId?: string
+    readonly thoughtId?: string
+    readonly seq: number
+  } | null>(null)
+  const [dismissedTurnId, setDismissedTurnId] = useState<string | null>(null)
+  const [reasoningWidth, setReasoningWidth] = useState(readReasoningWidth)
+  const rightDockActiveRef = useRef(false)
   const drafts = useRef(new Map<string, string>())
   const opener = useRef<HTMLElement | null>(null)
   const selected = props.messages.find(
     (message) => message.id === selectedId && message.kind === 'subagent',
   )
+  const reasoningTurns = useMemo(
+    () => extractReasoningTurns(timelineMessages, props.running),
+    [timelineMessages, props.running],
+  )
+  const latestReasoningTurn = reasoningTurns.at(-1)
+  const activeReasoningTurn =
+    inspectedTurnId !== null
+      ? (reasoningTurns.find((turn) => turn.turnId === inspectedTurnId) ?? latestReasoningTurn)
+      : latestReasoningTurn
+  const showReasoningSidePanel =
+    !presentation.embedded &&
+    !selected &&
+    reasoningMode === 'side' &&
+    sidePanelOpen &&
+    Boolean(activeReasoningTurn)
+
+  const updateReasoningWidth = useCallback((next: number): void => {
+    setReasoningWidth(next)
+    try {
+      localStorage.setItem(REASONING_WIDTH_KEY, String(next))
+    } catch {
+      /* session fallback */
+    }
+  }, [])
+
+  useEffect(() => {
+    const onDockOpened = (): void => {
+      rightDockActiveRef.current = true
+      setSidePanelOpen(false)
+    }
+    const onDockClosed = (): void => {
+      rightDockActiveRef.current = false
+    }
+    window.addEventListener('trylo:right-dock-opened', onDockOpened)
+    window.addEventListener('trylo:right-dock-closed', onDockClosed)
+    return () => {
+      window.removeEventListener('trylo:right-dock-opened', onDockOpened)
+      window.removeEventListener('trylo:right-dock-closed', onDockClosed)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (reasoningMode !== 'side') setSidePanelOpen(false)
+  }, [reasoningMode])
+
+  useEffect(() => {
+    if (presentation.embedded || selected || reasoningMode !== 'side') return
+    if (
+      props.running &&
+      latestReasoningTurn?.active &&
+      dismissedTurnId !== latestReasoningTurn.turnId &&
+      !rightDockActiveRef.current
+    ) {
+      setInspectedTurnId(null)
+      setSidePanelOpen(true)
+    }
+  }, [
+    presentation.embedded,
+    selected,
+    reasoningMode,
+    props.running,
+    latestReasoningTurn?.active,
+    latestReasoningTurn?.turnId,
+    dismissedTurnId,
+  ])
+
+  const openReasoningInSide = useCallback(
+    (
+      turnId: string,
+      switchMode: boolean,
+      target?: { readonly toolId?: string; readonly thoughtId?: string; readonly stepId?: string },
+    ): void => {
+      if (switchMode) setReasoningDisplayMode('side')
+      if (
+        !switchMode &&
+        !target &&
+        sidePanelOpen &&
+        !selected &&
+        activeReasoningTurn?.turnId === turnId
+      ) {
+        setDismissedTurnId(turnId)
+        setSidePanelOpen(false)
+        return
+      }
+      setSelectedId(null)
+      setDismissedTurnId(null)
+      setInspectedTurnId(turnId)
+      if (target?.toolId || target?.thoughtId) {
+        setInspectedTarget((prev) => ({
+          turnId,
+          toolId: target.toolId,
+          thoughtId: target.thoughtId,
+          seq: (prev?.seq ?? 0) + 1,
+        }))
+      } else {
+        setInspectedTarget(null)
+      }
+      setSidePanelOpen(true)
+      rightDockActiveRef.current = false
+      window.dispatchEvent(new CustomEvent('trylo:close-right-docks'))
+    },
+    [sidePanelOpen, selected, activeReasoningTurn?.turnId],
+  )
+
   let latestUserIndex = -1
   props.messages.forEach((message, index) => {
     if (message.kind === 'text' && message.role === 'user') latestUserIndex = index
@@ -198,11 +349,15 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
     >
       <div
         className="agent-conversation-layout"
-        data-child-open={Boolean(selected)}
+        data-child-open={Boolean(selected) || showReasoningSidePanel}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && selectedId) {
             event.stopPropagation()
             setSelectedId(null)
+          } else if (event.key === 'Escape' && showReasoningSidePanel) {
+            event.stopPropagation()
+            setDismissedTurnId(activeReasoningTurn?.turnId ?? null)
+            setSidePanelOpen(false)
           }
         }}
       >
@@ -251,6 +406,12 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
               onCognitionAnswer={props.onCognitionAnswer}
               onCognitionDismiss={props.onCognitionDismiss}
               onLearningImpactResolve={props.onLearningImpactResolve}
+              reasoningDisplayMode={presentation.embedded ? 'inline' : reasoningMode}
+              inspectedReasoningTurnId={
+                showReasoningSidePanel ? (activeReasoningTurn?.turnId ?? null) : null
+              }
+              onInspectReasoning={(turnId, target) => openReasoningInSide(turnId, false, target)}
+              onSwitchReasoningToSide={(turnId) => openReasoningInSide(turnId, true)}
             />
           )}
           {props.modeSlot !== undefined && <div className="chat-panel__mode">{props.modeSlot}</div>}
@@ -263,13 +424,15 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
           {!presentation.embedded && props.personTeamStatusBarSlot}
           {props.cognitionBadgeSlot}
           {props.learningReceiptSlot}
-          {!isEmpty && <>
-            {!presentation.embedded && (
-              <LiveTurnPill viewState={viewState} messages={props.messages} running={props.running} />
-            )}
-            <ComposerInputRequests messages={props.messages} onRespond={props.onRespondInputRequest} />
-            {props.composer}
-          </>}
+          {!isEmpty && (
+            <>
+              <ComposerInputRequests
+                messages={props.messages}
+                onRespond={props.onRespondInputRequest}
+              />
+              {props.composer}
+            </>
+          )}
         </div>
         {selected?.kind === 'subagent' && (
           <SubagentConversation
@@ -282,6 +445,44 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
             artifactHost={props.artifactHost}
             workspacePath={props.workspacePath}
           />
+        )}
+        {showReasoningSidePanel && activeReasoningTurn && (
+          <>
+            <RailResizer
+              side="right"
+              width={reasoningWidth}
+              min={280}
+              max={720}
+              onChange={updateReasoningWidth}
+            />
+            <ReasoningSidePanel
+              turns={reasoningTurns}
+              selectedTurnId={inspectedTurnId}
+              focusedToolId={
+                inspectedTarget?.turnId === activeReasoningTurn.turnId
+                  ? (inspectedTarget.toolId ?? null)
+                  : null
+              }
+              focusedThoughtId={
+                inspectedTarget?.turnId === activeReasoningTurn.turnId
+                  ? (inspectedTarget.thoughtId ?? null)
+                  : null
+              }
+              focusSeq={inspectedTarget?.seq ?? 0}
+              width={reasoningWidth}
+              workspacePath={props.workspacePath}
+              onOpenArtifact={props.onOpenArtifact}
+              onSelectTurn={(turnId) => setInspectedTurnId(turnId)}
+              onSwitchInline={() => {
+                setReasoningDisplayMode('inline')
+                setSidePanelOpen(false)
+              }}
+              onClose={() => {
+                setDismissedTurnId(activeReasoningTurn.turnId)
+                setSidePanelOpen(false)
+              }}
+            />
+          </>
         )}
       </div>
     </AgentAvatarScope>

@@ -131,3 +131,18 @@ it('recovers when the old QR request fails after the relay is already online aga
   expect(await screen.findByRole('img')).toHaveAttribute('src', 'fresh-after-recovery');
   expect(pairing).toHaveBeenCalledTimes(2);
 });
+
+it('suppresses stale pre-login status errors while showing the sign-in onboarding view', () => {
+  render(
+    <RemotePairingModal
+      open
+      remoteSettings={{ ...remoteSettingsDefaults(), connectionMode: 'server' }}
+      remoteStatus={{ ...EMPTY_REMOTE_STATUS, error: '远程服务启动失败：请先在远程设置中登录服务器账号。' }}
+      account={{ loggedIn: false, username: '', serverUrl: '', online: false }}
+      onOpenAccount={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole('button', { name: '打开账号登录' })).toBeVisible();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});

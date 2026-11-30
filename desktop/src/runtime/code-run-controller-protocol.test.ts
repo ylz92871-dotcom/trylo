@@ -536,7 +536,7 @@ describe('CodeRunController — protocol routing', () => {
     expect(c.getViewState()).toMatchObject({ running: false, activeProcessId: null })
   })
   it.each(['creating', 'established', 'unknown'] as const)(
-    'probes a restored %s association before resuming it',
+    'resumes a restored %s association and probes only an unconfirmed identity',
     async (state) => {
       let raw = JSON.stringify({
         schemaVersion: 1,
@@ -570,10 +570,8 @@ describe('CodeRunController — protocol routing', () => {
           }),
         })
         await c.run(request('trylo-v1'))
-        expect(probe).toHaveBeenCalledOnce()
-        expect(probe).toHaveBeenCalledWith(
-          expect.objectContaining({ sessionId: 'desktop-original' }),
-        )
+        if (state === 'established') expect(probe).not.toHaveBeenCalled()
+        else expect(probe).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'desktop-original' }))
         expect(vi.mocked(startTryloV1).mock.calls.at(-1)![0].binding).toEqual({
           state: 'established',
           sessionId: 'desktop-original',
@@ -583,10 +581,10 @@ describe('CodeRunController — protocol routing', () => {
       }
     },
   )
-  it('does not discard or dispatch an association when its recovery probe fails', async () => {
+  it('lets the real CLI resume the original identity when an optional recovery probe fails', async () => {
     const raw = JSON.stringify({
       schemaVersion: 1,
-      sessions: { c: { state: 'established', sessionId: 'desktop-original' } },
+      sessions: { c: { state: 'unknown', reason: 'old exit', sessionId: 'desktop-original' } },
     })
     const save = vi.fn()
     const probe = vi
@@ -600,10 +598,11 @@ describe('CodeRunController — protocol routing', () => {
         permissions: new CodePermissionRegistry({ onChange() {}, send: async () => true }),
         sessionStore: new CliSessionStore({ load: async () => raw, save }),
       })
-      await expect(c.run(request('trylo-v1'))).rejects.toThrow(/会话恢复检查未完成.*timeout: test/)
+      await c.run(request('trylo-v1'))
+      expect(probe).toHaveBeenCalledOnce()
       expect(save).not.toHaveBeenCalled()
-      expect(m.calls.startTryloV1).toBe(0)
-      expect(c.getViewState()).toMatchObject({ running: false, error: true })
+      expect(m.calls.startTryloV1).toBe(1)
+      expect(m.lastV1.binding).toEqual({ state: 'unknown', reason: 'old exit', sessionId: 'desktop-original' })
     } finally {
       probe.mockRestore()
     }
@@ -1092,4 +1091,21 @@ describe('CodeRunController — provider/auth gate (P08 §3.4, audit P1)', () =>
     ).rejects.toThrow(/provider 列表/)
     expect(m.calls.startTryloV1).toBe(0)
   })
+})
+
+it.each(['code', 'work'] as const)('%s dispatch does not wait for optional result observation startup', async surface => {
+  let finishObservation!: () => void
+  const observing = new Promise<void>(resolve => { finishObservation = resolve })
+  const onEvents = vi.fn()
+  const c = controller()
+  const starting = c.run({ ...request('trylo-v1'), surface,
+    lifecycleObserver: { onRunStarted: () => observing, onEvents, onRunTerminal() {} },
+  })
+  try {
+    await vi.waitFor(() => expect(m.calls.startTryloV1).toBe(1), { timeout: 500 })
+    await starting
+  } finally {
+    finishObservation()
+    await starting
+  }
 })

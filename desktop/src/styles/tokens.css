@@ -82,7 +82,7 @@
   --top-bar-h: 64px;
   --bottom-strip-h: 28px;
   --input-bar-h: 116px;
-  --rail-left-default: 280px;
+  --rail-left-default: 304px;
   --rail-left-w-collapsed: 40px;
   --rail-dock-w: 52px;
   --rail-dock-active-bg: rgba(25, 25, 24, 0.08);
@@ -217,6 +217,56 @@
 }
 
 /* macOS native materials, hairline dividers, and overlay-titlebar metrics. */
+
+
+
+
+@media (prefers-reduced-transparency: reduce) {
+
+
+
+}
+
+/* prefers-reduced-motion: turn off all transitions / animations. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-micro: 0ms;
+    --duration-fast: 0ms;
+    --duration-popover-in: 0ms;
+    --duration-popover-out: 0ms;
+    --duration-view: 0ms;
+    --duration-modal-in: 0ms;
+    --duration-modal-out: 0ms;
+    --duration-base: 0ms;
+    --duration-panel: 0ms;
+    --duration-slow: 0ms;
+  }
+
+  /* Spec §7.5: hardcoded loop animations do NOT stop just
+   * because the duration tokens are 0ms — they must be
+   * disabled by selector. This is the unified motion layer
+   * that covers every infinite animation in the app; a
+   * phase then keeps only its static color / icon / text.
+   * The listed selectors mirror the §7.5 coverage list:
+   * TurnProgress, StreamingIndicator,
+   * Tool loader, EmptyState decorative loops, plus the
+   * remaining loops (ContextRing, attachment
+   * chip, TaskHeader) for completeness. */
+  .turn-progress__logo--spin,
+  .streaming-indicator__dot,
+  .tool__status-icon--spin,
+  .empty-state__logo,
+  .empty-state__logo > *,
+  .context-ring--danger .context-ring__fill,
+  .attachment-chip__spinner,
+  .task-header--thinking .task-header__status-pill,
+  .task-header--tool .task-header__status-pill,
+  .task-header__icon--spin,
+  .task-header--thinking .task-header__status {
+    animation: none;
+  }
+}
+
 :root[data-platform='macos'] {
   --top-bar-h: 46px;
   --font-mono: 'SF Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
@@ -257,57 +307,16 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-platform='macos'] {
+:root[data-platform='macos'] {
     --macos-rail-bg: var(--ink-surface);
     --macos-canvas-bg: var(--bg);
     --composer-bg: var(--surface-card);
     --macos-popover-bg: var(--bg-panel);
   }
-
-  :root[data-platform='macos'][data-theme='dark'] {
+:root[data-platform='macos'][data-theme='dark'] {
     --macos-rail-bg: var(--ink-surface);
     --macos-canvas-bg: var(--bg);
     --composer-bg: #1c1c1a;
     --macos-popover-bg: var(--bg-elevated);
-  }
-}
-
-/* prefers-reduced-motion: turn off all transitions / animations. */
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --duration-micro: 0ms;
-    --duration-fast: 0ms;
-    --duration-popover-in: 0ms;
-    --duration-popover-out: 0ms;
-    --duration-view: 0ms;
-    --duration-modal-in: 0ms;
-    --duration-modal-out: 0ms;
-    --duration-base: 0ms;
-    --duration-panel: 0ms;
-    --duration-slow: 0ms;
-  }
-
-  /* Spec §7.5: hardcoded loop animations do NOT stop just
-   * because the duration tokens are 0ms — they must be
-   * disabled by selector. This is the unified motion layer
-   * that covers every infinite animation in the app; a
-   * phase then keeps only its static color / icon / text.
-   * The listed selectors mirror the §7.5 coverage list:
-   * TurnProgress, StreamingIndicator,
-   * Tool loader, EmptyState decorative loops, plus the
-   * remaining loops (ContextRing, attachment
-   * chip, TaskHeader) for completeness. */
-  .turn-progress__logo--spin,
-  .streaming-indicator__dot,
-  .tool__status-icon--spin,
-  .empty-state__logo,
-  .empty-state__logo > *,
-  .context-ring--danger .context-ring__fill,
-  .attachment-chip__spinner,
-  .task-header--thinking .task-header__status-pill,
-  .task-header--tool .task-header__status-pill,
-  .task-header__icon--spin,
-  .task-header--thinking .task-header__status {
-    animation: none;
   }
 }

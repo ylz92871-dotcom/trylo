@@ -74,6 +74,7 @@ function activeRunState(messages: readonly ChatMessage[]): ConversationRunViewSt
     if (!m) continue
     if (m.kind === 'text' && m.role === 'user') break
     if (m.kind === 'notice' && m.runtimeState === 'reconnecting') return 'reconnecting'
+    if (m.kind === 'notice' && m.runtimeState === 'waiting_model' && fallback === 'waiting_first_output') fallback = 'waiting_model'
     if (m.kind === 'tool') {
       if (m.status === 'running' || m.status === 'pending') return 'tool_running'
       if (fallback === 'waiting_first_output') fallback = 'waiting_model'

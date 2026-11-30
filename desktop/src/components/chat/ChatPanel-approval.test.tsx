@@ -29,7 +29,7 @@ function panel(topMode: 'code' | 'work', onRespondApproval = vi.fn(), onOpenAppr
     onCodeModeChange: noop, onApplyPlan: noop, messages: [request], text: '', onTextChange: noop, onSend: noop,
     workMessages: [request], workInput: '', onWorkInputChange: noop, onWorkSend: noop, workRunning: true, workCanSend: false,
     permissionLevel: 'ask', permissionSource: 'conversation', onPermissionLevelChange: noop,
-    contextUsed: 0, contextWindow: 128000, model: 'test', onCompact: noop, compacting: false, activeProcessId: 'process-1',
+    contextUsed: 0, contextWindow: 128000, model: 'test', onCompact: noop, activeProcessId: 'process-1',
     attachments: [], onAddAttachment: noop, onRemoveAttachment: noop, attachmentLoading: 0, failed: [], onDismissFailed: noop,
     workAttachments: [], onAddWorkAttachment: noop, onRemoveWorkAttachment: noop, workAttachmentLoading: 0, workFailed: [], onDismissWorkFailed: noop,
     isDragging: false, editingMessageId: null, onEditMessage: noop, onSaveEdit: noop, onCancelEdit: noop,

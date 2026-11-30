@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import { UserLearningPanel, type UserLearningPanelProps } from './UserLearningPanel'
 import type { LearningPort } from '../../learning/learning-port'
 import type { UserLearningSnapshot, UserLearningSettings } from '../../user-learning/types'
 import { filterEvidence, evidenceSurface, INSPECTOR_PREFS_KEY } from './inspector-prefs'
 import type { EvidenceRecord } from '../../user-learning/types'
+import * as cliCommand from '../../host-adapter/cli-command'
+import type { DesktopCollaborationResources } from '../../collaboration-learning/desktop-resources'
+import { createExpertLibraryClient } from '../../experts/client'
+import { createToolLibraryClient } from '../../tool-library/client'
 
 afterEach(() => {
   cleanup()
@@ -111,6 +115,42 @@ function ev(over: Partial<EvidenceRecord> & { product: 'code' | 'work' }): Evide
 }
 
 describe('UserLearningPanel', () => {
+  it.each([
+    ['code', 'TypeScript 工具模块', 'Put exported types before exported functions.'],
+    ['work', 'Markdown 周报', '先给结论，再交代背景。'],
+  ] as const)('shows the %s CLI receipt above the older learning summaries', (surface, artifact, instruction) => {
+    const onSkip = vi.fn()
+    const onRetract = vi.fn(async () => true)
+    const conversationPolicy = {
+      surface,
+      view: {
+        state: {
+          status: 'sent' as const,
+          receipt: { receiptId: 'applied', generation: 'g', turnId: 't', attemptId: 'a', instructions: [instruction] },
+          withdrawal: 'idle' as const,
+        },
+        skipPending: false,
+        onSkip,
+        onRetract,
+        onRetry: vi.fn(),
+      },
+    }
+    const props = { openedFrom: surface, conversationPolicy }
+    renderPanel(undefined, props)
+
+    const overview = screen.getByRole('region', { name: '当前会话的偏好应用' })
+    expect(within(overview).getByText(instruction)).toBeTruthy()
+    expect(within(overview).getByText(new RegExp(artifact))).toBeTruthy()
+    fireEvent.click(within(overview).getByRole('button', { name: '仅下次发送跳过' }))
+    expect(onSkip).toHaveBeenCalledOnce()
+
+    fireEvent.click(screen.getByRole('button', { name: '协作偏好' }))
+    const preferences = screen.getByRole('region', { name: '当前会话的偏好应用' })
+    expect(within(preferences).getByText(instruction)).toBeTruthy()
+    fireEvent.click(within(preferences).getByRole('button', { name: '撤回偏好' }))
+    expect(onRetract).toHaveBeenCalledOnce()
+  })
+
   it('keeps all fifteen dimension settings and forwards an exact dimension override', () => {
     const onSettingsChange = vi.fn()
     renderPanel(undefined, { onSettingsChange })
@@ -179,13 +219,32 @@ describe('UserLearningPanel', () => {
 
   it('the pending queue stays mounted while switching modules, so the badge survives', async () => {
     const port = fakePort()
-    renderPanel(port, { openedFrom: undefined })
-    // Switch to 代理学习 to mount the staged queue.
-    fireEvent.click(screen.getByRole('button', { name: /智能体学习/ }))
-    await waitFor(() => expect(port.listPending).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByRole('button', { name: /用户学习/ }))
-    expect(screen.getByRole('button', { name: /智能体学习/ }).textContent).toContain('1')
-    expect(port.listPending).toHaveBeenCalledTimes(1)
+    const workspace = 'D:/learning-test'
+    const unexpected = () => { throw new Error('Unexpected call outside the pending queue') }
+    const runtime = { cwd: workspace, cliPath: 'trylo.mjs', process: { spawn: unexpected, stop: unexpected } }
+    const resources: DesktopCollaborationResources = {
+      scope: workspace, runtime,
+      experts: createExpertLibraryClient({ invoke: async command => command.operation === 'requests' ? [] : unexpected() }),
+      issues: { read: async () => ({ schemaVersion: 1, scope: workspace, issues: [] }), resolve: unexpected },
+      tools: createToolLibraryClient(unexpected),
+    }
+    const cli = vi.spyOn(cliCommand, 'runCliCommand').mockImplementation(async ({ args }) => {
+      const envelope = { ok: true, formatVersion: 1, workspaceId: 'w', truncated: false }
+      if (args[1] === 'status') return { ok: true, stdout: JSON.stringify({ ...envelope, jobs: [], totalJobs: 0 }) }
+      if (args[1] === 'production-list') return { ok: true, stdout: JSON.stringify({ ...envelope, items: [], total: 0, boardSequence: 0 }) }
+      throw new Error(`Unexpected test CLI command ${args.join(' ')}`)
+    })
+    try {
+      renderPanel(port, { openedFrom: undefined, toolLearning: runtime, resources })
+      const agent = screen.getByRole('button', { name: /智能体学习/ })
+      fireEvent.click(agent)
+      await within(agent).findByLabelText('1 条待审批')
+      fireEvent.click(screen.getByRole('button', { name: /用户学习/ }))
+      expect(within(agent).getByLabelText('1 条待审批')).toBeTruthy()
+      expect(port.listPending).toHaveBeenCalledTimes(1)
+    } finally {
+      cli.mockRestore()
+    }
   })
 
   it('shows Chinese dimension labels and surfaces the surface filter chips on Evidence', async () => {

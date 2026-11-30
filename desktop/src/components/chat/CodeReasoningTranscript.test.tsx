@@ -113,9 +113,11 @@ describe('approved event flow disclosure', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('shows failed output by default and never marks an interrupted phase successful', () => {
+  it('keeps a failed phase compact with an error marker and never marks an interrupted phase successful', () => {
     const view = render(<CodeReasoningTranscript entries={[tool({status:'error'})]} active={false} turnId="u1" phaseId="p1" />);
-    expect(view.container.querySelector('.code-reasoning__head')).toHaveAttribute('aria-expanded', 'true');
+    const head = view.container.querySelector('.code-reasoning__head')!;
+    expect(head).toHaveAttribute('aria-expanded', 'false');
+    expect(head).toHaveTextContent('操作需要处理');
     expect(view.container.querySelector('.code-reasoning')).not.toHaveClass('code-reasoning--done');
     view.rerender(<CodeReasoningTranscript entries={[tool({status:'interrupted'})]} active={false} turnId="u1" phaseId="p1" />);
     expect(view.container.querySelector('.code-reasoning')).not.toHaveClass('code-reasoning--done');
@@ -236,6 +238,66 @@ describe('CodeReasoningTranscript takeover badge (§11.3)', () => {
     // safe_release outranks verifying in the severity order.
     const badge = document.querySelector('.code-reasoning__takeover-badge')
     expect(badge?.textContent).toContain('用户接管 · 已安全释放')
+  })
+
+  it('surfaces readable verbs and concise inline command/search targets in collapsed fine-grained rows', () => {
+    const view = render(
+      <>
+        <CodeReasoningTranscript
+          entries={[
+            tool({ id: 't-search', tool: 'mcp_search_tools', input: { names: ['officecli', 'pdf_read'] } }),
+          ]}
+          active={false}
+          turnId="u1"
+          phaseId="p-search"
+        />
+        <CodeReasoningTranscript
+          entries={[
+            tool({ id: 't-bash', tool: 'bash', input: { command: 'python inspect_attachments.py --all' } }),
+          ]}
+          active={false}
+          turnId="u1"
+          phaseId="p-bash"
+        />
+      </>,
+    )
+    const summaries = Array.from(view.container.querySelectorAll('.code-reasoning__summary')).map((el) => el.textContent)
+    const targets = Array.from(view.container.querySelectorAll('.code-reasoning__target')).map((el) => el.textContent)
+    expect(summaries).toEqual(['检索工具完成', '执行完成'])
+    expect(targets).toEqual(['officecli, pdf_read', 'python inspect_attachments.py --all'])
+  })
+
+  it('extracts file target names from patch tools and reports operation counts consistently', () => {
+    const view = render(
+      <>
+        <CodeReasoningTranscript
+          entries={[
+            tool({
+              id: 't-patch',
+              tool: 'apply_patch',
+              input: { patch: '*** Begin Patch\n*** Update File: report/table8.py\n@@\n-x = 1\n+x = 2\n*** End Patch' },
+              summary: 'patch',
+            }),
+          ]}
+          active={false}
+          turnId="u1"
+          phaseId="p-patch"
+        />
+        <CodeReasoningTranscript
+          entries={[
+            tool({ id: 't-multi-1', tool: 'read_file', input: { file_path: 'a.py' } }),
+            tool({ id: 't-multi-2', tool: 'read_file', input: { file_path: 'b.py' } }),
+          ]}
+          active={false}
+          turnId="u1"
+          phaseId="p-multi"
+        />
+      </>,
+    )
+    const heads = view.container.querySelectorAll('.code-reasoning__head')
+    expect(heads[0]?.querySelector('.code-reasoning__summary')).toHaveTextContent('修改完成 · table8.py')
+    expect(heads[0]?.querySelector('.code-reasoning__meta')).toHaveTextContent('1 次操作')
+    expect(heads[1]?.querySelector('.code-reasoning__meta')).toHaveTextContent('2 次操作')
   })
 })
 
