@@ -35,6 +35,8 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
   let connecting;
   let browserLogin;
   let accountMonitor;
+  let lastVerifiedAt = 0;
+  const accountVerifyTtlMs = seam.accountVerifyTtlMs ?? 60000;
   async function modelAccount() {
     return serialize(async () => {
       await load(); await verifySession();
@@ -44,7 +46,19 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
   }
   async function modelList(current) {
     current ||= await modelAccount();
-    const data = await api(current.serverUrl, '/relay/models', { method: 'GET', token: current.accessToken });
+    let data;
+    try {
+      data = await api(current.serverUrl, '/relay/models', { method: 'GET', token: current.accessToken });
+    } catch (failure) {
+      if (failure.status === 401) await serialize(async () => {
+        // A late response belongs to its original token, never a replacement login.
+        if (current.accessToken !== session?.accessToken ||
+            current.owner !== session.serverUrl + ':' + session.username) return;
+        lastVerifiedAt = 0; modelGateway.invalidate(); stopAccountMonitor(); stop();
+        await fs.rm(file, { force: true }); session = undefined; changed();
+      });
+      throw failure;
+    }
     if (current.owner !== session?.serverUrl + ':' + session?.username) throw new Error('账号已变化，请重新同步模型。');
     const models = Array.isArray(data.models) ? data.models.filter(item => item.chat === true && item.pool === 'free') : [];
     return { ...data, models, owner: current.owner };
@@ -52,7 +66,7 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
   const modelGateway = createModelGateway({ account: modelAccount, models: modelList });
   function monitorAccount() {
     if (accountMonitor || !session?.accessToken || session.expiresAt <= Date.now()) return;
-    accountMonitor = setInterval(() => { void serialize(() => verifySession()).catch(() => {}); }, seam.accountCheckIntervalMs ?? 300000);
+    accountMonitor = setInterval(() => { void serialize(() => verifySession({ force: true })).catch(() => {}); }, seam.accountCheckIntervalMs ?? 300000);
     accountMonitor.unref?.();
   }
   function stopAccountMonitor() { clearInterval(accountMonitor); accountMonitor = undefined; }
@@ -98,21 +112,24 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
       catch (failure) { if (failure.status === 404) registration = {}; else throw failure; }
     }
     const resume = wanted && target?.serverUrl === serverUrl && Boolean(registration.deviceId);
+    lastVerifiedAt = Date.now();
     modelGateway.invalidate(); stop(); await save({ serverUrl, username: result.username, accessToken: result.accessToken, expiresAt: result.expiresAt, ...registration });
     if (resume) { wanted = true; await connect(generation); }
     monitorAccount(); changed(); return status();
   }
-  async function verifySession() {
+  async function verifySession({ force = false } = {}) {
     if (!session?.accessToken || session.expiresAt <= Date.now()) return;
+    if (!force && lastVerifiedAt > 0 && Date.now() - lastVerifiedAt < accountVerifyTtlMs && session.expiresAt - Date.now() >= 86400000) return;
     try {
       const result = await api(session.serverUrl, '/relay/account', { method: 'GET', token: session.accessToken });
       if (result.username !== session.username) throw new Error('服务器账号不一致，请重新登录。');
+      lastVerifiedAt = Date.now();
       if (session.expiresAt - Date.now() < 86400000) {
         const refreshed = await api(session.serverUrl, '/relay/refresh', { token: session.accessToken });
         await save({ ...session, accessToken: refreshed.accessToken, expiresAt: refreshed.expiresAt });
       }
     } catch (failure) {
-      if (failure.status === 401) { modelGateway.invalidate(); stopAccountMonitor(); stop(); await fs.rm(file, { force: true }); session = undefined; changed(); }
+      if (failure.status === 401) { lastVerifiedAt = 0; modelGateway.invalidate(); stopAccountMonitor(); stop(); await fs.rm(file, { force: true }); session = undefined; changed(); }
       else throw failure;
     }
   }
@@ -269,7 +286,7 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
       browserLogin = undefined; return acceptLogin(serverUrl, result);
     }),
     logout: () => serialize(async () => {
-      await load(); browserLogin = undefined; modelGateway.invalidate(); stopAccountMonitor(); stop();
+      await load(); browserLogin = undefined; lastVerifiedAt = 0; modelGateway.invalidate(); stopAccountMonitor(); stop();
       if (session?.accessToken && session.deviceId) {
         try { await api(session.serverUrl, `/relay/devices/${session.deviceId}`, { method: 'DELETE', token: session.accessToken }); }
         catch (failure) { if (![401, 404].includes(failure.status)) throw failure; }
