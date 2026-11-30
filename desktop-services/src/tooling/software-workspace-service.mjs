@@ -32,14 +32,14 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
     if (!session) {
       session = { scope, token: crypto.randomBytes(32).toString('hex'), projectRoot: params.projectRoot,
         conversationId: params.conversationId, id: crypto.randomUUID(), revision: 0,
-        held: false, active: 0, packages: new Map(), clients: new Map(), applications: [], windows: [], state: 'idle', detail: '' };
+        held: false, active: 0, agentActive: 0, packages: new Map(), clients: new Map(), applications: [], windows: [], state: 'idle', detail: '' };
       sessions.set(scope, session);
     }
     return session;
   }
   function state(session) {
     return { scope: session.scope, sessionId: session.id, revision: session.revision,
-      state: session.state, detail: session.detail, control: session.held ? session.active ? 'pending' : 'user' : 'agent',
+      state: session.state, detail: session.detail, control: session.held ? session.agentActive ? 'pending' : 'user' : 'agent',
       inFlight: session.active, applications: session.applications, windows: session.windows };
   }
   function report(session) { session.revision++; emit('softwareWorkspaceState', state(session)); }
@@ -84,7 +84,8 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
     session.applications = observed.applications;
     session.windows = observed.windows;
     const exited = observed.applications.filter(app => app.exitCode !== null && app.exitCode !== undefined);
-    session.detail = exited.length && !observed.applications.some(app => app.running)
+    // A launcher can return before its owned application window closes.
+    session.detail = exited.length && !observed.windows.length && !observed.applications.some(app => app.running)
       ? `${exited.at(-1).name} 已退出（退出码 ${exited.at(-1).exitCode}）。请重新启动软件并查看其提示。` : '';
     if (installed) session.installed = installed;
     report(session);
@@ -105,6 +106,7 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
       session.starting = undefined;
       session.refreshing = undefined;
       session.active = 0;
+      session.agentActive = 0;
       const child = session.process;
       session.process = undefined;
       await child?.stop();
@@ -114,12 +116,23 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
     return session.stopping;
   }
   async function leased(session, actor, action) {
-    if (actor === 'agent' && session.held) throw new Error('用户已接管软件工作区；请等待交还控制后再操作。');
-    if (actor === 'user' && (!session.held || session.active)) throw new Error(session.active ? '模型正在完成当前软件操作，完成后即可接管。' : '请先接管软件工作区再操作。');
+    const agent = actor === 'agent';
+    if (agent && session.held) throw new Error('用户已接管软件工作区；请等待交还控制后再操作。');
+    if (agent && session.active > session.agentActive) throw new Error('用户的上一条软件操作仍在完成，请稍后重试。');
+    if (!agent && !session.held) throw new Error('请先接管软件工作区再操作。');
+    if (!agent && session.active) throw new Error(session.agentActive ? '模型正在完成当前软件操作，完成后即可接管。' : '上一条软件操作仍在完成，请稍后重试。');
     const incarnation = session.id;
-    session.active++; report(session);
+    session.active++;
+    if (agent) session.agentActive++;
+    report(session);
     try { return await action(); }
-    finally { if (session.id === incarnation) { session.active--; report(session); } }
+    finally {
+      if (session.id === incarnation) {
+        session.active--;
+        if (agent) session.agentActive--;
+        report(session);
+      }
+    }
   }
   async function execute(session, operation, raw, actor) {
     if (operation === 'control' && actor === 'user') {
@@ -139,7 +152,7 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
     }
     if (operation === 'close' && actor === 'user') { await stop(session); return state(session); }
     if (operation === 'open' && actor === 'user') {
-      if (session.active) throw new Error('模型正在完成当前软件操作，完成后即可启动其他软件。');
+      if (session.active) throw new Error('当前软件操作完成后即可启动其他软件。');
       const prior = session.held;
       const incarnation = session.id;
       session.held = true;
@@ -150,7 +163,7 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
         });
       } finally { if (session.id === incarnation) { session.held = prior; report(session); } }
     }
-    if (operation === 'input' && actor === 'user' && session.held && session.active) {
+    if (operation === 'input' && actor === 'user' && session.held && session.agentActive) {
       const observed = await refresh(session);
       if (!observed.windows.some(window => window.id === input.windowId && window.dialog)) throw new Error('模型正在完成当前软件操作；目前只能处理该软件弹出的对话框。');
       return (await native(session)).request('input', { ...input, dialogOnly: true });

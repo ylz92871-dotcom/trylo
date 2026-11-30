@@ -30,22 +30,26 @@ export function createSoftwareProcess({ executable, entry, directory, spawnWorke
   child.stderr.on('data', data => { diagnostic = (diagnostic + String(data)).slice(-4000); });
   child.once('error', fail);
   child.once('exit', () => fail(new Error(`软件工作区已断开${diagnostic ? `：${diagnostic}` : ''}。未完成的写入结果需检查，系统没有自动重放。`)));
+  function request(operation, params = {}) {
+    if (closed) return Promise.reject(new Error('软件工作区已断开，请重新启动'));
+    const id = String(++next);
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      child.stdin.write(JSON.stringify({ id, operation, params }) + '\n', error => { if (error) fail(error); });
+    });
+  }
   return {
-    request(operation, params = {}) {
-      if (closed) return Promise.reject(new Error('软件工作区已断开，请重新启动'));
-      const id = String(++next);
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        child.stdin.write(JSON.stringify({ id, operation, params }) + '\n', error => { if (error) fail(error); });
-      });
-    },
+    request,
     async stop() {
-      if (!closed) child.stdin.end();
-      // EOF normally closes the native job. A blocked native call must not
-      // keep the job owner alive after an explicit stop or Host shutdown.
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      // Keep the existing Job-release deadline for blocked calls or save prompts.
       const timer = setTimeout(() => child.kill(), 1000);
       timer.unref();
-      if (child.pid && child.exitCode === null && child.signalCode === null) await new Promise(resolve => child.once('exit', resolve));
+      if (!closed) {
+        void request('prepare_stop').then(() => child.stdin.end(), () => child.stdin.end());
+      }
+      await exited;
       clearTimeout(timer);
     },
   };

@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react'
-import { AppWindow, ArrowUpRight, Box, X } from 'lucide-react'
+import { AppWindow, ArrowUpRight, Box, Search, X } from 'lucide-react'
 import type { SoftwareApplication } from '../../tooling/software-workspace-types'
 import { isMacPlatform } from '../../utils/platform'
 
@@ -16,19 +16,19 @@ export function SoftwareLauncher({
   const [path, setPath] = useState('')
   return (
     <section className="software-workspace__launcher" aria-label="选择软件">
-      <div className="software-workspace__launcher-title">
-        <strong>在工作区打开</strong>
+      <div className="software-workspace__search-box">
+        <Search size={13} aria-hidden="true" />
+        <input
+          aria-label="搜索已安装软件"
+          placeholder="搜索已安装的软件…"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          autoFocus
+        />
         <button type="button" aria-label="关闭软件选择" onClick={onClose}>
-          <X size={14} />
+          <X size={13} />
         </button>
       </div>
-      <input
-        aria-label="搜索已安装软件"
-        placeholder="搜索已安装的软件"
-        value={filter}
-        onChange={(event) => setFilter(event.target.value)}
-        autoFocus
-      />
       <div className="software-workspace__app-list">
         {installed
           ?.filter((app) => app.name.toLowerCase().includes(filter.toLowerCase()))
@@ -41,13 +41,13 @@ export function SoftwareLauncher({
               }}
             >
               <span className="software-workspace__app-icon">
-                {app.kind === 'solidworks' ? <Box size={18} /> : <AppWindow size={18} />}
+                {app.kind === 'solidworks' ? <Box size={14} /> : <AppWindow size={14} />}
               </span>
               <span>
                 <strong>{app.name}</strong>
                 <small title={app.path}>{app.path}</small>
               </span>
-              <ArrowUpRight size={14} />
+              <ArrowUpRight size={13} className="software-workspace__app-arrow" aria-hidden="true" />
             </button>
           ))}
         {installed?.length === 0 && <p>没有发现已注册的软件，可在下方填写可执行文件路径。</p>}

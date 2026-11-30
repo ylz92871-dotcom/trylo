@@ -25,6 +25,11 @@ export interface SoftwareState {
   readonly windows: readonly SoftwareWindow[]
   readonly installed?: readonly SoftwareApplication[]
 }
+
+export function hasRunningSoftware(state?: SoftwareState): boolean {
+  return Boolean(state?.windows.length || state?.applications.some((app) => app.running))
+}
+
 export interface SoftwareFrame {
   readonly sessionId: string
   readonly seq: number
@@ -33,10 +38,15 @@ export interface SoftwareFrame {
   readonly title: string
   readonly dialog: boolean
   readonly data: string
-  readonly mimeType: 'image/jpeg'
+  readonly mimeType: 'image/png' | 'image/jpeg'
   readonly width: number
   readonly height: number
+  readonly dpi?: number
   readonly timestamp: number
+}
+
+export function softwareFrameSource(frame: SoftwareFrame): string {
+  return `data:${frame.mimeType};base64,${frame.data}`
 }
 export type SoftwareKey =
   | 'Enter'

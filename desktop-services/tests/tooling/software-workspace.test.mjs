@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createSoftwareWorkspace } from '../../src/tooling/software-workspace-service.mjs';
 
 const scope = { projectRoot: process.cwd(), conversationId: 'workspace-contract' };
-function harness({ dialog = false } = {}) {
+function harness({ dialog = false, observed, input } = {}) {
   const commands = [], events = [];
   let complete;
   const service = createSoftwareWorkspace({ storageRoot: process.cwd(), platform: 'win32',
@@ -12,15 +12,47 @@ function harness({ dialog = false } = {}) {
     createProcess: () => ({
       async request(operation, params) {
         commands.push({ operation, params });
-        if (operation === 'status') return { applications: [{ id: '1', name: 'CAD', running: true }], windows: dialog ? [{ id: 'dialog', dialog: true }] : [] };
+        if (operation === 'status') return observed ?? { applications: [{ id: '1', name: 'CAD', running: true }], windows: dialog ? [{ id: 'dialog', dialog: true }] : [] };
         if (operation === 'discover') return { applications: [] };
         if (operation === 'rpc') return new Promise(resolve => { complete = resolve; });
+        if (operation === 'input' && input) return input();
         return { ok: true };
       }, async stop() { commands.push({ operation: 'stop' }); },
     }),
   });
   return { service, commands, events, complete: value => complete(value) };
 }
+
+test('user input keeps the confirmed lease while its native command is in flight', async () => {
+  let started, finish;
+  const ready = new Promise(resolve => { started = resolve; });
+  const h = harness({ input: () => new Promise(resolve => { finish = resolve; started(); }) });
+  await h.service.command({ ...scope, operation: 'status' });
+  await h.service.command({ ...scope, operation: 'control', input: { heldByUser: true } });
+  const typing = h.service.command({ ...scope, operation: 'input', input: { kind: 'text', windowId: '1', text: 'x' } });
+  await ready;
+  try {
+    const observed = await h.service.command({ ...scope, operation: 'status' });
+    assert.equal(observed.inFlight, 1);
+    assert.equal(observed.control, 'user');
+  } finally {
+    finish({ ok: true });
+    await typing;
+    await h.service.dispose();
+  }
+});
+
+test('a launcher exiting does not announce that the software has closed while its owned window is still open', async () => {
+  const observed = { applications: [{ id: '1', name: 'Launcher', running: false, exitCode: 0 }], windows: [{ id: '2', dialog: false }] };
+  const h = harness({ observed });
+  try {
+    assert.equal((await h.service.command({ ...scope, operation: 'status' })).detail, '');
+    observed.windows.length = 0;
+    assert.match((await h.service.command({ ...scope, operation: 'status' })).detail, /Launcher.*退出码 0/);
+  } finally {
+    await h.service.dispose();
+  }
+});
 
 test('profile preparation does not launch a worker; disabled foreground attachment is never attempted', async () => {
   const h = harness();

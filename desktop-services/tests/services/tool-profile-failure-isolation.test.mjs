@@ -57,3 +57,37 @@ for (const phase of ['health', 'resolution', 'browser-observer', 'runtime-direct
     assert.equal(resolved.packageHealth.filter(item => item.id === failedId).length, 1);
   });
 }
+
+for (const surface of ['code', 'work']) test(`${surface} overlaps independent package checks while preserving the profile order`, async t => {
+  const parent = temporaryPath('desktop-services-tests');
+  await fs.mkdir(parent, { recursive: true });
+  const root = await fs.mkdtemp(path.join(parent, 'profile-check-overlap-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let release, began;
+  const slow = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { began = resolve; });
+  t.after(() => release());
+  const checks = [];
+  const manifests = [OFFICECLI_MANIFEST, PLAYWRIGHT_MANIFEST];
+  const service = createToolProfileService({
+    storageRoot: root,
+    catalog: { get: id => manifests.find(manifest => manifest.id === id), list: () => manifests },
+    packages: { resolve: async manifest => ({ state: 'installed', executable: path.join(root, manifest.id), installDir: root }) },
+    health: { check: async manifest => {
+      checks.push(manifest.id);
+      if (manifest.id === 'officecli') { began(); await slow; }
+      return { id: manifest.id, available: true };
+    } },
+  });
+  const resolving = service.resolve({ surface, computerUse: false, projectRoot: root, conversationId: 'ordered' });
+  try {
+    await started;
+    assert.deepEqual(checks, ['officecli', 'playwright']);
+  } finally {
+    release();
+    await resolving;
+  }
+  const result = await resolving;
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.packageHealth.map(item => item.id), ['officecli', 'playwright']);
+});

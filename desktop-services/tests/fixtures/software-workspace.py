@@ -1,10 +1,15 @@
 """Native acceptance fixture with observable button/text state."""
+from pathlib import Path
+import sys
+
 import win32api
 import win32con
 import win32gui
 
 count = 0
 label = None
+close_receipt = Path(sys.argv[2]) if sys.argv[1:2] == ["--close-receipt"] else None
+input_receipt = Path(sys.argv[2]) if sys.argv[1:2] == ["--input-receipt"] else None
 
 
 def handler(hwnd, message, wparam, lparam):
@@ -13,6 +18,10 @@ def handler(hwnd, message, wparam, lparam):
         count += 1
         win32gui.SetWindowText(label, "Count: " + str(count))
         return 0
+    if input_receipt and message == win32con.WM_COMMAND and wparam >> 16 == win32con.EN_CHANGE and (wparam & 0xffff) == 103:
+        input_receipt.write_text(win32gui.GetWindowText(lparam), encoding="utf-8")
+    if message == win32con.WM_CLOSE and close_receipt is not None:
+        close_receipt.write_text("graceful close\n", encoding="utf-8")
     if message == win32con.WM_DESTROY:
         win32gui.PostQuitMessage(0)
         return 0

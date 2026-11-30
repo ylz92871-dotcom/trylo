@@ -12,11 +12,12 @@ import psutil
 import pythoncom
 import pywintypes
 import win32com.client.dynamic
+import win32con
 import win32gui
 import win32process
 from PIL import Image
-from applications import discover
-from native import capture, frame, keyboard, pointer, windows, window_coordinates
+from applications import describe_application, discover, vscode_launch_arguments
+from native import capture, frame, keyboard, pointer, windows, window_coordinates, window_dpi
 from launcher import launch
 
 OUTPUT_LOCK = threading.Lock()
@@ -55,19 +56,20 @@ class Workspace:
         path = Path(executable).resolve(strict=True)
         if path.suffix.lower() != ".exe":
             raise RuntimeError("请选择软件的 .exe 可执行文件")
+        args = args or []
+        managed_args = vscode_launch_arguments(path, args, self.binding.parent)
         for app in self.apps.values():
             if app["path"].lower() == str(path).lower() and self.processes[app["id"]].poll() is None:
                 return app
         # The managed interpreter may have a venv launcher and controller
         # ancestors using the same executable. They are not user app instances.
-        owned = self.pids() | self.runtime_pids
-        for process in psutil.process_iter(["pid", "exe"]):
-            if process.info["exe"] and str(path).lower() == process.info["exe"].lower() and process.pid not in owned:
-                raise RuntimeError("此软件已在其他桌面运行。请保存并关闭现有实例，再在工作区启动；不会接管它。")
-        process = launch([str(path), *(args or [])], self.desktop, cwd=str(path.parent))
-        kind = {"sldworks": "solidworks", "acad": "autocad"}.get(path.stem.lower(), "application")
-        app = {"id": str(process.pid), "pid": process.pid, "path": str(path), "name": path.stem,
-               "kind": kind, "running": True}
+        if managed_args is None:
+            owned = self.pids() | self.runtime_pids
+            for process in psutil.process_iter(["pid", "exe"]):
+                if process.info["exe"] and str(path).lower() == process.info["exe"].lower() and process.pid not in owned:
+                    raise RuntimeError("此软件已在其他桌面运行。请保存并关闭现有实例，再在工作区启动；不会接管它。")
+        process = launch([str(path), *(args if managed_args is None else managed_args)], self.desktop, cwd=str(path.parent))
+        app = {**describe_application(path), "id": str(process.pid), "pid": process.pid, "running": True}
         self.apps[app["id"]] = app
         self.processes[app["id"]] = process
         replacement = self.binding.with_suffix(".new")
@@ -75,6 +77,26 @@ class Workspace:
         replacement.replace(self.binding)
         emit({"event": "applicationLaunched", "application": app})
         return app
+
+    def prepare_stop(self, _params):
+        closing = {}
+        for window in windows(self.pids()):
+            hwnd = int(window["id"])
+            if window["dialog"] or win32gui.GetWindow(hwnd, win32con.GW_OWNER) or not win32gui.IsWindowEnabled(hwnd):
+                continue
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            process = self.processes.get(str(pid))
+            if process is None:
+                continue
+            try:
+                win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                closing[pid] = process
+            except pywintypes.error:
+                continue  # The window can disappear while its process exits.
+        # The Host owns the stop deadline and releases the Job if an app waits for input.
+        for process in closing.values():
+            process.wait()
+        return {"ok": True}
 
     def window(self, requested=None, prefer_dialog=False):
         choices = self.status()["windows"]
@@ -122,7 +144,9 @@ class Workspace:
                 model._FlagAsMethod("GetTitle")
                 result = frame(image.copy(), mode="model", windowId=selected["id"], title=model.GetTitle())
         else:
-            result = frame(capture(int(selected["id"])), mode="window", windowId=selected["id"], title=selected["title"])
+            hwnd = int(selected["id"])
+            result = frame(capture(hwnd), mode="window", windowId=selected["id"],
+                           title=selected["title"], dpi=window_dpi(hwnd))
         self.revision += 1
         return {**result, "seq": self.revision, "dialog": selected["dialog"]}
 
@@ -168,7 +192,7 @@ class Workspace:
         # Discovery/initialize do not launch applications. Launch only after an
         # approved API tool call reaches the existing execution engine.
         if message.get("method") == "tools/call" and not message.get("params", {}).get("name", "").startswith("cadstudio_"):
-            installed = next((app for app in discover() if app["kind"] == kind), None)
+            installed = next((app for app in discover(include_shortcuts=False) if app["kind"] == kind), None)
             if not installed:
                 raise RuntimeError("未发现所需软件，请从软件工作区选择其可执行文件")
             app = self.launch(installed["path"])

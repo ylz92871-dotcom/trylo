@@ -28,6 +28,7 @@ for name, args, result in [
     ("CreateDesktopW", [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p], wintypes.HANDLE),
     ("CloseDesktop", [wintypes.HANDLE], wintypes.BOOL),
     ("GetWindowDC", [wintypes.HWND], wintypes.HDC),
+    ("GetDpiForWindow", [wintypes.HWND], wintypes.UINT),
     ("ReleaseDC", [wintypes.HWND, wintypes.HDC], ctypes.c_int),
     ("PrintWindow", [wintypes.HWND, wintypes.HDC, wintypes.UINT], wintypes.BOOL),
 ]:
@@ -63,21 +64,32 @@ def window_coordinates(hwnd):
         USER.SetThreadDpiAwarenessContext(previous)
 
 
+def is_dialog(hwnd, class_name, pid):
+    if class_name == "#32770":
+        return True
+    owner = win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+    # Toolkits such as Qt use their normal window class for modal dialogs.
+    return bool(owner and win32gui.IsWindowEnabled(hwnd) and not win32gui.IsWindowEnabled(owner)
+                and win32process.GetWindowThreadProcessId(owner)[1] == pid)
+
+
 def windows(pids):
     result = []
 
     def collect(hwnd, _):
-        if win32process.GetWindowThreadProcessId(hwnd)[1] in pids and win32gui.IsWindowVisible(hwnd):
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        if pid in pids and win32gui.IsWindowVisible(hwnd):
             with window_coordinates(hwnd):
                 rect = win32gui.GetWindowRect(hwnd)
             if rect[2] > rect[0] and rect[3] > rect[1]:
                 controls = []
-                if win32gui.GetClassName(hwnd) == "#32770":
+                class_name = win32gui.GetClassName(hwnd)
+                dialog = is_dialog(hwnd, class_name, pid)
+                if dialog:
                     with window_coordinates(hwnd):
                         win32gui.EnumChildWindows(hwnd, lambda child, _: controls.append({"id": str(child), "text": win32gui.GetWindowText(child), "className": win32gui.GetClassName(child), "rect": win32gui.GetWindowRect(child)}) or True, None)
                 result.append({"id": str(hwnd), "title": win32gui.GetWindowText(hwnd), "controls": controls,
-                               "className": win32gui.GetClassName(hwnd), "rect": rect,
-                               "dialog": win32gui.GetClassName(hwnd) == "#32770"})
+                               "className": class_name, "rect": rect, "dialog": dialog})
         return True
 
     # Empty desktops return FALSE without setting an error. pywin32 otherwise
@@ -94,6 +106,10 @@ def windows(pids):
 def capture(hwnd):
     with window_coordinates(hwnd):
         return capture_window(hwnd)
+
+
+def window_dpi(hwnd):
+    return USER.GetDpiForWindow(hwnd) or 96
 
 
 def capture_window(hwnd):
@@ -122,16 +138,25 @@ def capture_window(hwnd):
 
 
 def frame(image, **metadata):
-    timestamp = int(time.time() * 1000)
     # The Service Host has a 2 MiB wire-frame limit. Preserve physical geometry.
-    for quality in (92, 85, 75, 60, 40):
+    limit = 1200000
+    image = image.convert("RGB")
+    if metadata.get("mode") == "window":
         output = io.BytesIO()
-        image.convert("RGB").save(output, "JPEG", quality=quality, subsampling=0)
-        if output.tell() <= 1200000:
-            return {"data": base64.b64encode(output.getvalue()).decode("ascii"),
-                    "mimeType": "image/jpeg", "width": image.width, "height": image.height,
-                    "timestamp": timestamp, **metadata}
+        image.save(output, "PNG", compress_level=3)
+        if output.tell() <= limit:
+            return encoded_frame(image, output, "image/png", metadata)
+    for quality in (96, 92, 85, 75, 60, 40):
+        output = io.BytesIO()
+        image.save(output, "JPEG", quality=quality, subsampling=0)
+        if output.tell() <= limit:
+            return encoded_frame(image, output, "image/jpeg", metadata)
     raise RuntimeError("窗口画面超过传输容量，请缩小软件窗口后重试")
+
+
+def encoded_frame(image, output, mime_type, metadata):
+    return {"data": base64.b64encode(output.getbuffer()).decode("ascii"), "mimeType": mime_type,
+            "width": image.width, "height": image.height, "timestamp": int(time.time() * 1000), **metadata}
 
 
 def target_at(hwnd, x, y):
