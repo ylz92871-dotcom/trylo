@@ -67,4 +67,17 @@ Windows其他writer intent在枚举后进入删除中状态的EPERM按竞争处�
 
 打包前封存6,278个CLI文件，完整全量复验后无新增、缺失或字节变动。5,367个dist非生成清单文件与907个依赖/package文件逐字节匹配。普通verify第8步重新生成的 `dist/sbom.json` 与 `dist/THIRD_PARTY_NOTICES.md` 是原始dist的两处差异：发布清单生成器记11个分发组件，许可证检查生成器记10个包并含时间戳。安装包继续使用已封存的发布清单，不将原始dist整体描述为相同。
 
-原始完整报告、37组TAP和逐文件绑定保留于开发任务区的 `failure-diagnosis/final-cli-verify-result.json`、`final-cli-verify-tests.tap`、`final-cli-verify-binding.json`，不随公开源码分发。此刻Windows安装包仍在独立包装；安装包内容及发行绑定另行收口。未执行原生安装、付费模型或macOS/Linux构建。
+原始完整报告、37组TAP和逐文件绑定保留于开发任务区的 `failure-diagnosis/final-cli-verify-result.json`、`final-cli-verify-tests.tap`、`final-cli-verify-binding.json`，不随公开源码分发。新Windows安装包与发行绑定见下节；未执行原生安装、付费模型或macOS/Linux构建。
+
+
+## Windows安装包与发行绑定（2026-12-01）
+
+正常准备、Desktop类型检查、Vite、Rust release和beforeBundle预览检查均通过。完整正常构建随后仅在NSIS读取266字符的Playwright资源路径时退出1，原结果保留。单独包装恢复仅将File及MAINBINARY读取前缀映射到同一持久目录的短路径：23,720处输入前缀、最长266→206字符；逆向文本与原脚本相同，最长输入SHA相同，压缩参数及安装命令不变。
+
+实际makensis退出0，输出 `Trylo_2.2.0_x64-setup.exe`，374,632,694字节，SHA256为 `449737c8f893df5d7074d9e195a4dd3b6a22ea79fcedc2e92f19c98254ab625c`。执行包装层曾返回143，单独保留该事实；编译器实际0、复制后双哈希断言、最终回执及临时盘符清理均独立确认。不能把原完整构建的退出1或执行包装层143改写为0。
+
+新安装包全归档检查退出0，23,727个归档项、1,260,512,174未压缩字节。安装清单含23,726个payload文件，二者计数范围不同。实际提取并逐文件SHA核对6,294项，覆盖全部6,278个封存CLI文件、Node、服务宿主、软件工作区辅助脚本及内置工具入口。原生FileVersion与ProductVersion均2.2.0，签名状态NotSigned。三次独立打包CLI进程验证未知历史结果保持、历史写入不重放、0付费调用；安装器和原生GUI未执行。
+
+发行前生产源码保持 `1a3f6e7` 的内容，已验证夹具及验收记录以 `56beb9f` 补推，Windows、Linux、macOS平台合同CI均实际通过。最终标签仅进一步记录本节及发行说明；完整源码提交与安装包SHA由随发行提供的 `release.json` 和 `SHA256SUMS.txt` 绑定。预览引擎源码伴随包也沿用正常beforeBundle通过的版本与哈希。其他平台保留各自已有版本，网站未部署。
+
+本地新证据索引为 `final-installer-checks.json`、`installer-inspection.json`、`installer-integrity-repaired.log`、`nsis-repaired-short-path-receipt.json` 及 `failure-diagnosis/final-nsis-execution-check.json`；它们位于开发任务区，不随公开源码分发。可读性、可维护性与既有架构边界检查通过；没有新增产品依赖、执行入口、状态或权限所有者。
