@@ -4,6 +4,15 @@ All notable changes to Trylo Desktop are recorded here. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow [SemVer](https://semver.org/).
 
+## [2.3.0] — 2026-12-23
+
+- 中央学习系统完成测试与优化，补齐各学习领域的材料、受控试用与反馈；检查学习可通过 `--check-learning` 单独启用。
+- 新增本地视频剪辑、机械臂设计与验证、通用具身仿真等工具，并补充桌面通知设置、存储位置与模型选项。
+- 统一 Code 与 Work 的输入、排队消息、命令回执、预览和剪辑结果交互。
+- 修复恢复会话输出选择、后台任务状态、限流恢复与资源路径问题。
+
+详见 [2.3.0 发布说明](../docs/release/DESKTOP_2_3_0.md)。
+
 ## [2.2.0] — 2026-11-30
 
 - 更新共享工作台、会话侧栏、快速命令、文件搜索与设置入口。

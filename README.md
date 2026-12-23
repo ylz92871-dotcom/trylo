@@ -10,13 +10,13 @@
 
 中央学习系统 Beta · 全新 Desktop · 独立的新一代 Trylo CLI
 
-[官网下载](https://trylocode.me/download/desktop/) · [GitHub Releases](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.2.0) · [更新说明](docs/release/DESKTOP_2_2_0.md) · [English](README.en.md)
+[官网下载](https://trylocode.me/download/desktop/) · [GitHub Releases](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.3.0) · [更新说明](docs/release/DESKTOP_2_3_0.md) · [English](README.en.md)
 
 </div>
 
 ![Trylo 2.0 全新工作台：项目、任务与 Code / Work 入口](docs/images/v2/desktop-home.png)
 
-最新 Windows 版 **2.2.0** 更新了工作台、思考过程侧栏、软件工作区与用户学习回执。详见[本次更新说明](docs/release/DESKTOP_2_2_0.md)。
+最新 Windows 版 **2.3.0** 更新了中央学习系统、本地视频剪辑与具身仿真工具，并修复恢复与后台任务问题。详见[本次更新说明](docs/release/DESKTOP_2_3_0.md)。
 
 ## 这一次，把学习放在中央
 
@@ -40,7 +40,7 @@ Trylo 2.0 是一次大版本更新。全新工作台、预览体验、上下文�
 
 **这是 Beta / 测试功能。** 在 **设置 → 学习 → 中央学习系统** 自主开启或关闭，默认关闭。开启后首次启动随下一次正常任务进行；已有工作区可恢复保存的学习配置。关闭并保存会停止当前工作区的中央学习后台，已有经验保留。累计 token 与调用授权由你设置，后台可能在业务任务结束后继续或等待。独立的用户学习与其他学习选项仍按各自设置生效。
 
-当前已打通部分受控的学习、采用与反馈路径；持续运行、跨领域泛化与长期收益仍需要内测验证。各子系统按实际开放状态提供，检查学习仍暂未开放。本版本不会将学习记录数量当成学习效果，也不承诺每次学习都有效。这是一套工作经验与策略的学习系统，不涉及自动训练模型权重。
+当前已打通部分受控的学习、采用与反馈路径；持续运行、跨领域泛化与长期收益仍需要内测验证。各子系统按实际开放状态提供，检查学习可通过 CLI `--check-learning` 单独启用。本版本不会将学习记录数量当成学习效果，也不承诺每次学习都有效。这是一套工作经验与策略的学习系统，不涉及自动训练模型权重。
 
 [深入了解学习机制与边界](docs/architecture/CENTRAL_LEARNING_2_0.md)
 
@@ -74,12 +74,12 @@ Trylo 2.0 是一次大版本更新。全新工作台、预览体验、上下文�
 
 | 平台 | 本次发布 |
 | --- | --- |
-| **Windows x64** | Desktop **2.2.0**，本次更新平台。 |
+| **Windows x64** | Desktop **2.3.0**，本次更新平台。 |
 | **macOS Apple Silicon** | **首版 Beta**。目前仅提供 Apple Silicon 构建，平台适配仍早期，预计存在较多问题。 |
 | **Linux x86_64** | **首版 Beta**，Debian 包；以 Ubuntu 24.04 / X11 构建环境为基线，其他发行版及 Wayland 体验尚待验证，预计存在较多问题。 |
 | **Android** | 继续使用现有版本，与在线的 Desktop 配对接续任务。 |
 
-**[前往官网下载](https://trylocode.me/download/desktop/)** · [发布资产与 SHA-256](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.2.0)
+**[前往官网下载](https://trylocode.me/download/desktop/)** · [发布资产与 SHA-256](https://github.com/ylz92871-dotcom/trylo/releases/tag/desktop-v2.3.0)
 
 Desktop 2.0 仅使用独立研发的新版 Trylo CLI，旧 CLI 已退役，不再提供引擎切换。Windows 安装前请退出 Trylo；首次 macOS/Linux Beta 的签名、系统兼容性与权限体验仍有待完善。
 
