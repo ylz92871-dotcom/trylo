@@ -10,6 +10,7 @@ mod background_command;
 pub mod cli_runtime;
 pub mod computer_preview;
 pub mod conversation_history;
+pub mod desktop_notification;
 pub mod diagnostics;
 pub mod error;
 pub mod git_diff_stats;

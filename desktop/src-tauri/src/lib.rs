@@ -181,6 +181,7 @@ pub fn run() {
                 commands::read_file::read_file,
                 commands::conversation_history::conversation_history_load,
                 commands::conversation_history::conversation_history_save,
+                commands::desktop_notification::show_desktop_notification,
                 commands::runtime_sessions::runtime_sessions_load,
                 commands::runtime_sessions::runtime_sessions_save,
                 commands::read_file_bytes::read_file_bytes,

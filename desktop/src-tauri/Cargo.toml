@@ -27,6 +27,8 @@ anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 portable-pty = "0.8"
 notify = "6"
+# Native OS toast for background task events (desktop_notification command).
+notify-rust = "4"
 tauri-plugin-dialog = "2.0.0-rc.8"
 # rfd = "0.14"  # Phase 3 housekeeping — install once the
                   # network can fetch the crate. v1.10 falls
