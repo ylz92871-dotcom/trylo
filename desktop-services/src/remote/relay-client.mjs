@@ -135,8 +135,9 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
   }
   function send(frame, active = socket) {
     if (active !== socket || active?.readyState !== WebSocket.OPEN) return;
-    if (active.bufferedAmount > 20 * 1024 * 1024) { active.terminate(); return; }
-    active.send(JSON.stringify(frame));
+    const bytes = JSON.stringify(frame);
+    if (active.bufferedAmount + Buffer.byteLength(bytes) > 20 * 1024 * 1024) { active.terminate(); return; }
+    active.send(bytes);
   }
   function clearLocal() {
     for (const controller of requests.values()) controller.abort(); requests.clear();
@@ -154,7 +155,8 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
     const deadline = setTimeout(() => controller.abort(), 40000);
     try {
       const response = await fetch(target.baseUrl + frame.path, { method: frame.method, redirect: 'error', signal: controller.signal,
-        headers: { Authorization: `Bearer ${target.token}`, ...(frame.method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${target.token}`, ...(frame.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+          ...(typeof frame.idempotencyKey === 'string' && /^\d{13}\.[a-f0-9-]{36}$/.test(frame.idempotencyKey) ? { 'Idempotency-Key': frame.idempotencyKey } : {}) },
         body: frame.method === 'POST' ? JSON.stringify(frame.body ?? {}) : undefined });
       const parts = []; let length = 0;
       for await (const part of response.body || []) { length += part.length; if (length > 13 * 1024 * 1024) { controller.abort(); throw new Error('Response too large'); } parts.push(part); }
@@ -166,7 +168,7 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
       if (!controller.signal.aborted) send({ type: 'relay.response', id: frame.id, status: 502, body: Buffer.from('{"error":"Desktop request failed. Check its state before repeating the action."}').toString('base64') }, active);
     } finally { clearTimeout(deadline); if (requests.get(frame.id) === controller) requests.delete(frame.id); }
   }
-  async function openChannel(id, active) {
+  async function openChannel({ channelId: id, streamVersion, cursor }, active) {
     if (channels.has(id) || channels.size >= 16) return send({ type: 'relay.channelClosed', channelId: id }, active);
     const entry = { controller: new AbortController(), socket: null }; channels.set(id, entry);
     try {
@@ -175,6 +177,10 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
       if (!response.ok || typeof data.ticket !== 'string') throw new Error('No local ticket');
       if (channels.get(id) !== entry || socket !== active) return;
       const url = new URL(target.baseUrl + '/v1/events'); url.protocol = 'ws:'; url.searchParams.set('ticket', data.ticket);
+      if (streamVersion === 2 && data.streamVersion === 2) {
+        url.searchParams.set('stream', '2');
+        if (typeof cursor === 'string' && cursor) url.searchParams.set('cursor', cursor);
+      }
       const local = new WebSocket(url, { handshakeTimeout: 10000, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false }); entry.socket = local;
       local.on('error', () => {});
       local.on('message', bytes => { if (channels.get(id) === entry) send({ type: 'relay.event', channelId: id, data: bytes.toString() }, active); });
@@ -210,10 +216,19 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
         lastSeenAt = Date.now();
         let frame; try { frame = JSON.parse(bytes.toString()); } catch { active.close(1008); return; }
         if (!frame || typeof frame !== 'object' || Array.isArray(frame)) { active.close(1008); return; }
-        if (frame.type === 'relay.ready') { online = true; delay = 1000; changed(); finish(true); }
+        if (frame.type === 'relay.ready') {
+          if (frame.streamVersion === 2 && target.streamVersion === 2) send({ type: 'relay.capabilities', streamVersion: 2 }, active);
+          online = true; delay = 1000; changed(); finish(true);
+        }
         else if (online && frame.type === 'relay.request') void forward(frame, active);
         else if (frame.type === 'relay.cancel') requests.get(frame.id)?.abort();
-        else if (online && frame.type === 'relay.open') void openChannel(frame.channelId, active);
+        else if (online && frame.type === 'relay.open') void openChannel(frame, active);
+        else if (online && frame.type === 'relay.channelPing') {
+          const local = channels.get(frame.channelId)?.socket;
+          if (local?.readyState === WebSocket.OPEN && typeof frame.nonce === 'string' && /^[a-z0-9-]{1,48}$/.test(frame.nonce)) {
+            local.send(JSON.stringify({ type: 'remote.ping', nonce: frame.nonce }));
+          }
+        }
         else if (frame.type === 'relay.close') { const entry = channels.get(frame.channelId); channels.delete(frame.channelId); entry?.controller.abort(); entry?.socket?.terminate(); }
       });
       active.on('close', () => {
@@ -221,7 +236,7 @@ export function createRelayClient({ appDataDir = process.env.TRYLO_APP_DATA_DIR,
         finish(false);
         if (active !== socket || scope !== generation) return;
         online = false; clearLocal(); changed();
-        if (wanted) { timer = setTimeout(() => { void connect(scope); }, delay); delay = Math.min(delay * 2, 15000); }
+        if (wanted) { timer = setTimeout(() => { void connect(scope); }, Math.round(delay * (0.5 + (seam.random ?? Math.random)() * 0.5))); delay = Math.min(delay * 2, 15000); }
       });
     }).finally(() => { if (connecting === attempt) connecting = undefined; });
     return attempt.promise;

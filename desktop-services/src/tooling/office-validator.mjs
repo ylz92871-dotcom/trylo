@@ -38,6 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { validateArtifactRelativePath } from './artifact-promoter.mjs';
+import { officeCliChildEnv } from './officecli-env.mjs';
 
 // ── bounds (§14: bounded work, never a run blocker) ─────────────────
 const MAX_ARTIFACTS_PER_RUN = 20;
@@ -58,6 +59,7 @@ const OFFICE_EXTENSIONS = Object.freeze({
   '.docx': 'docx',
   '.xlsx': 'xlsx',
   '.pptx': 'pptx',
+  '.ppsx': 'pptx',
   '.pdf': 'pdf',
 });
 
@@ -113,8 +115,9 @@ function check(id, status, reasonCode, detail) {
  * @param {string} executable
  * @param {readonly string[]} args
  * @param {number} timeoutMs
+ * @param {{ env?: NodeJS.ProcessEnv }} [options]
  */
-export function runBounded(executable, args, timeoutMs) {
+export function runBounded(executable, args, timeoutMs, options = {}) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (outcome) => {
@@ -129,7 +132,12 @@ export function runBounded(executable, args, timeoutMs) {
       execFile(
         executable,
         [...args],
-        { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+        {
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024,
+          ...(options.env ? { env: options.env } : {}),
+        },
         (error, stdout, stderr) => {
           const so = typeof stdout === 'string' ? stdout : '';
           const se = typeof stderr === 'string' ? stderr : '';
@@ -382,7 +390,11 @@ async function inspectContainer(filePath, kind) {
   }
 
   const required = OOXML_REQUIRED_PART[kind];
-  if (!lowered.includes(required)) {
+  // The Open XML SDK can allocate a numbered presentation part when it
+  // changes a deck to a slideshow. The format validator checks relationships.
+  const hasMainPart = lowered.includes(required)
+    || (kind === 'pptx' && lowered.some(name => /^ppt\/presentation\d+\.xml$/.test(name)));
+  if (!hasMainPart) {
     return {
       match: check('container-match', 'passed'),
       structure: check('structure', 'failed', 'main_part_missing', `缺少 ${required}`),
@@ -420,7 +432,12 @@ async function inspectContainer(filePath, kind) {
  *  `--help` of the pinned build is the contract — `validate` takes a
  *  POSITIONAL file, `--json` is a global flag). */
 async function runOfficeCliValidate(executable, filePath, run, timeoutMs) {
-  const outcome = await run(executable, ['validate', filePath, '--json'], timeoutMs);
+  const outcome = await run(
+    executable,
+    ['validate', filePath, '--json'],
+    timeoutMs,
+    { env: officeCliChildEnv() },
+  );
   if (outcome.timedOut) return check('officecli-validate', 'skipped', 'engine_timeout', 'validate 超时');
   const text = `${outcome.stdout}${outcome.stderr}`;
   let parsed = null;

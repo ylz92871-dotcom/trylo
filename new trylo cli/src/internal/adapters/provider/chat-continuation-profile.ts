@@ -20,6 +20,10 @@ function profileFor(endpoint: string, model: string) {
   catch { return undefined; /* Invalid URLs cannot select a native contract. */ }
 }
 
+export function isQianwenFlashChat(endpoint: string, model: string): boolean {
+  return profileFor(endpoint, model) === QIANWEN_FLASH;
+}
+
 /** Explicit native-reasoning contracts only. The legacy GLM profile keeps its
  * original endpoint/model rules and binding bytes. DeepSeek's Agent Plan Chat
  * profile requires the complete original assistant reasoning on later tool
@@ -27,7 +31,7 @@ function profileFor(endpoint: string, model: string) {
  * Qianwen Flash documents the same assistant field and explicit preservation
  * control; both reuse the existing adapter-owned capture and restore lifecycle.
  */
-export function chatContinuationBinding(endpoint: string, model: string): string | undefined {
+export function chatContinuationBinding(endpoint: string, model: string, preserveNativeReasoning?: true): string | undefined {
   const legacy = glmContinuationBinding(endpoint, model);
   if (legacy !== undefined) return legacy;
 
@@ -35,13 +39,17 @@ export function chatContinuationBinding(endpoint: string, model: string): string
 
   // Bind the native wire contract and exact connection. Only this digest
   // enters the existing private checkpoint, never a URL secret.
-  return profile === undefined ? undefined
-    : createHash("sha256").update(JSON.stringify([profile.identity, profile.endpoint, model])).digest("hex");
+  if (profile !== undefined) {
+    return createHash("sha256").update(JSON.stringify([profile.identity, profile.endpoint, model])).digest("hex");
+  }
+  return preserveNativeReasoning === true
+    ? createHash("sha256").update(JSON.stringify(["configured-native-reasoning-v1", endpoint, model])).digest("hex")
+    : undefined;
 }
 
 /** Model-specific and general service docs disagree about this default.
  * Explicit preservation uses the documented API without changing thinking
  * effort, output allowances or models on other endpoints. */
 export function chatContinuationRequestFields(endpoint: string, model: string): { readonly preserve_thinking?: true } {
-  return profileFor(endpoint, model) === QIANWEN_FLASH ? { preserve_thinking: true } : {};
+  return isQianwenFlashChat(endpoint, model) ? { preserve_thinking: true } : {};
 }

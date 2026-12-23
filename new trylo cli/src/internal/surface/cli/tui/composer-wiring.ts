@@ -4,6 +4,7 @@ import type { Painter } from "./painter.js";
 import type { InterruptHub } from "./interrupt-hub.js";
 import { tuiApprovalCallbacks } from "./approval-ui.js";
 import { createComposer, type Composer, type ComposerInterrupt } from "./composer.js";
+import { createComposerScreen } from "./composer-screen.js";
 import { loadUserBindings, resolveBindings } from "./keybindings.js";
 import { tryloHome } from "../session-paths.js";
 
@@ -55,8 +56,14 @@ export function wireComposer(ctx: CliContext, painterRef: { current?: Painter | 
    * Its Ctrl-C is routed to the shell's interrupt machine through the
    * forwarder above, which the hub fills in once it exists.
    */
+  const terminal = {
+    write: io0.write, columns: () => io0.size().columns, rows: () => io0.size().rows,
+    ...(io0.paint === undefined ? {} : { paint: io0.paint }),
+  };
+  const screen = createComposerScreen(terminal);
   const composer = ctx.keys === undefined ? undefined : createComposer({
-    io: { write: io0.write, columns: () => io0.size().columns },
+    io: terminal,
+    screen,
     keys: ctx.keys,
     ...(ctx.platform === undefined ? {} : { platform: ctx.platform }),
     now: ctx.now,
@@ -68,6 +75,7 @@ export function wireComposer(ctx: CliContext, painterRef: { current?: Painter | 
     } }),
     bindings: resolveBindings(loadedBindings.bindings),
     onInterrupt: forwardInterrupt,
+    onOrdinaryKey: () => hubRef.current?.disarm?.(),
     onCaptureChange: () => painterRef.current?.refresh?.(),
   });
 
@@ -81,7 +89,10 @@ export function wireComposer(ctx: CliContext, painterRef: { current?: Painter | 
   const borrowedReadSecret = composer === undefined
     ? ctx.readSecret
     : () => composer.borrowTerminal(() => ctx.readSecret());
-  const io: TuiIo = composer === undefined ? io0 : { ...io0, readLine: borrowedReadLine, choose: composer.choose, captureView: composer.captureView };
+  const io: TuiIo = composer === undefined ? io0 : {
+    ...io0, screen, write: screen.commit, readLine: borrowedReadLine,
+    choose: composer.choose, captureView: composer.captureView,
+  };
   const wiredCtx: CliContext = {
     ...ctx,
     readLine: borrowedReadLine,

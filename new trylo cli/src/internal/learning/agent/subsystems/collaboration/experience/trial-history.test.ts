@@ -107,6 +107,64 @@ test("history bounds versions, actual uses and complete references with explicit
   assert.equal(collaborationTrialHistory(h.state(), { scope, issueId: h.issueId, limit: 100 }).items.length, 4);
 });
 
+type TrialFixture = Awaited<ReturnType<typeof fixture>>;
+
+async function evaluate(h: TrialFixture, versionId: string, id: string, result: "observed" | "contradicted" | "unknown",
+  ref = id) {
+  const sourceRefs = [`artifact:${ref}`];
+  const claim = await h.experience.recordUseFeedback({ receiptId: `feedback:${id}`, usageReceiptId: id, owner,
+    versionIds: [versionId], summary: `Reported by ${id}`, outcome: result === "observed" ? "helped" : "not_helped", sourceRefs,
+    assessments: [{ versionId, diagnosis: result === "observed" ? "supported" : "practice_defect",
+      observations: [{ expectationId: "units", result, sourceRefs }] }], recordedAt: NOW });
+  assert.ok(claim.ok);
+}
+
+test("one late counterexample survives newer unassessed families in the default learning window", async () => {
+  const h = await fixture(), first = await h.publish("handoff", "Provide explicit units.");
+  await h.dispatch("dispatch:early", [first]);
+  await h.publish("meta", "Include raw values.");
+  const newest = await h.publish("review", "Check the output.");
+  await evaluate(h, first, "dispatch:early", "contradicted");
+  const history = collaborationTrialHistory(h.state(), { scope, issueId: h.issueId });
+  assert.deepEqual(history.items.map(item => item.versionId), [first, newest]);
+  assert.equal(history.items[0]?.uses[0]?.feedback?.assessment?.observations[0]?.result, "contradicted");
+  assert.equal(history.omittedVersions, 1);
+});
+
+test("a sourced contrast survives repeated uncertain paraphrases and is ordered by feedback arrival", async () => {
+  const h = await fixture(), version = await h.publish("handoff", "State the source unit.");
+  await h.dispatch("late", [version]);
+  for (const [id, result] of [["old", "contradicted"], ["contrast", "observed"], ["weak1", "unknown"],
+    ["weak2", "unknown"], ["weak3", "unknown"]] as const) {
+    await h.dispatch(id, [version]);
+    await evaluate(h, version, id, result, result === "unknown" ? "shared" : id);
+  }
+  await evaluate(h, version, "late", "contradicted");
+  const item = collaborationTrialHistory(h.state(), { scope, issueId: h.issueId }).items[0]!;
+  assert.deepEqual(item.uses.map(use => use.dispatch.receiptId), ["late", "contrast", "old"]);
+  assert.equal(item.omittedUses, 3);
+});
+
+test("different summaries of one observation cannot spend every slot, while its contrary reading remains visible", async () => {
+  const h = await fixture(), version = await h.publish("handoff", "State the source unit.");
+  for (const id of ["prior", "against", "recent1", "recent2", "recent3"]) {
+    await h.dispatch(id, [version]);
+    await evaluate(h, version, id, id === "against" ? "contradicted" : "observed", id === "prior" ? id : "same");
+  }
+  const item = collaborationTrialHistory(h.state(), { scope, issueId: h.issueId }).items[0]!;
+  assert.deepEqual(new Set(item.uses.map(use => use.dispatch.receiptId)), new Set(["against", "prior", "recent3"]));
+  assert.equal(item.omittedUses, 2);
+});
+
+test("a version that cannot fit leaves the bounded preview available to another complete trial", async () => {
+  const h = await fixture(), compact = await h.publish("legacy", "Include units.", false);
+  await h.publish("large", "x".repeat(450));
+  const view = collaborationTrialHistory(h.state(), { scope, issueId: h.issueId, limit: 1, maxChars: 1000 });
+  assert.deepEqual(view.items.map(item => item.versionId), [compact]);
+  assert.equal(view.omittedVersions, 1);
+  assert.ok(JSON.stringify(view).length <= 1000);
+});
+
 test("withdrawn, foreign and ungrounded content stays out; legacy hypotheses are not invented", async () => {
   const h = await fixture(), legacy = await h.publish("legacy", "State the input unit.", false);
   const current = await h.publish("handoff", "State source and units.");

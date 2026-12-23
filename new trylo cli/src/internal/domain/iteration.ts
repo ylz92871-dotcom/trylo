@@ -18,6 +18,7 @@ export const ITERATION_CONTINUE_REASONS = [
    */
   "user_input_pending",
   "goal_active",
+  "premature_stop_recovered",
 ] as const;
 
 export type IterationContinueReason = (typeof ITERATION_CONTINUE_REASONS)[number];

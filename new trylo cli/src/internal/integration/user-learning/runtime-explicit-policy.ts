@@ -1,7 +1,7 @@
 import { sha256Hex } from "../../learning/domains/shared/hash.js";
 import type { LearnedUserRule, UserLearningVersion, UserPolicyFielding } from "../../learning/domains/user/learning-cycle-contract.js";
 import type { UserLearningRecord } from "../../learning/domains/user/scheduler-ports.js";
-import { explicitPolicyChange, resolveExplicitPolicy, userPolicyTaskFamily, type ExplicitPolicyChange } from "../../learning/domains/user/explicit-policy.js";
+import { explicitPolicyChanges, resolveExplicitPolicy, userPolicyTaskFamily, type ExplicitPolicyChange } from "../../learning/domains/user/explicit-policy.js";
 import { memoryInstructionText } from "./memory-intent.js";
 
 type Context = {
@@ -11,10 +11,11 @@ type Context = {
   readonly at: number;
 };
 
-function previousTarget(input: Context & { readonly latestFielding: UserPolicyFielding | undefined }): Pick<ExplicitPolicyChange, "family" | "workspaceId"> | undefined {
+function previousTarget(input: Context & { readonly latestFielding: UserPolicyFielding | undefined }): ExplicitPolicyChange | Pick<ExplicitPolicyChange, "family" | "workspaceId"> | undefined {
   const fielding = input.latestFielding;
   if (fielding === undefined) return undefined;
   const explicit = [...input.records].reverse().find(row => row.record === "explicit_policy_change"
+    && row.change.userId === input.userId && (row.change.workspaceId === undefined || row.change.workspaceId === input.workspaceId)
     && fielding.ruleIds.includes(row.change.id));
   if (explicit?.record === "explicit_policy_change") return explicit.change;
 
@@ -29,11 +30,11 @@ function previousTarget(input: Context & { readonly latestFielding: UserPolicyFi
 export function captureExplicitPolicy(input: Context & {
   readonly evidence: UserLearningRecord | undefined;
   readonly latestFielding: UserPolicyFielding | undefined;
-}): UserLearningRecord | undefined {
-  if (input.evidence?.record !== "evidence") return undefined;
+}): readonly UserLearningRecord[] {
+  if (input.evidence?.record !== "evidence") return [];
   const exposed = previousTarget(input);
   const evidence = input.evidence.evidence;
-  const change = explicitPolicyChange({
+  const changes = explicitPolicyChanges({
     instruction: memoryInstructionText(evidence.rawText),
     evidence,
     userId: input.userId,
@@ -41,7 +42,7 @@ export function captureExplicitPolicy(input: Context & {
     at: input.at,
     ...(exposed === undefined ? {} : { exposed }),
   });
-  return change === undefined ? undefined : { record: "explicit_policy_change", change };
+  return changes.map(change => ({ record: "explicit_policy_change", change }));
 }
 
 export function selectExplicitPolicy(input: Context & {

@@ -12,12 +12,16 @@ export function skillTaskReport(input: {
   readonly historyProvidedSkills?: readonly string[];
   /** Canonical host marker, not an interpretation of transport text or labels. */
   readonly userAttribution?: SkillUserAttribution;
+  readonly selection?: "passive" | "explicit";
 }): SkillTaskReport | undefined {
   const tools = input.transcript.filter(item => item.kind === "tool_result");
   const users = input.transcript.filter(item => item.kind === "user");
   const earlierLoads = input.historyLoadedSkills?.length ?? 0;
   const earlierProvided = input.historyProvidedSkills?.length ?? 0;
-  if (tools.length === 0 && users.length < 2 && (users.length === 0 || earlierLoads + earlierProvided === 0)) return undefined;
+  // Explicit task selection bypasses the passive opportunity heuristic. The
+  // same journal facts and source identity still back both entry points.
+  if (tools.length === 0 && users.length === 0) return undefined;
+  if (input.selection !== "explicit" && tools.length === 0 && users.length < 2 && earlierLoads + earlierProvided === 0) return undefined;
 
   const sourceRef = `skill-task:${contentHashOf([input.sessionId, input.turnId])}`;
 

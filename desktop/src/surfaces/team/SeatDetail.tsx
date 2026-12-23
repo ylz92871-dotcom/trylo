@@ -1,13 +1,15 @@
+import type { SubagentDrafts } from '../../components/chat/subagent-drafts';
 import type { ReactElement } from 'react';
 import { SEAT_STATUS_LABEL } from '../shared/status';
-import { TEAM_ROLE_DISPLAY_NAME, TEAM_ROLE_DUTY } from './team-profile-types';
+import { TEAM_ROLE_DUTY } from './team-profile-types';
+import { TEAM_COORDINATOR_NAME } from '../../domain/team-role-names';
 import type { SeatActivityItem, SeatInstance } from './team-types';
 import { SubagentConversation } from '../../components/chat/SubagentConversation';
 import type { SubagentMessage } from '../../components/chat/types';
 import type { SendSubagentInput } from '../../host-adapter/subagent-contract';
 import { X } from 'lucide-react';
 import { TeamMark } from './run/TeamMark';
-import { currentTask, memberState } from './run/team-presentation';
+import { memberAssignment, memberName, memberState, wasNotDispatched } from './run/team-presentation';
 import { SeatExecutionEvents } from './run/SeatExecutionEvents';
 import { assignmentText } from './team-progress-projection';
 
@@ -18,7 +20,7 @@ export interface SeatDetailProps {
   readonly workspacePath?: string;
   readonly embedded?: boolean;
   readonly conversationKey?: string;
-  readonly drafts?: Map<string, string>;
+  readonly drafts?: SubagentDrafts;
   readonly onMemberInput?: SendSubagentInput;
   readonly seat: SeatInstance;
   readonly onBack: () => void;
@@ -28,8 +30,9 @@ export interface SeatDetailProps {
 
 export function SeatDetail(props: SeatDetailProps): ReactElement {
   const { seat } = props;
-  const name = seat.displayName ?? TEAM_ROLE_DISPLAY_NAME[seat.seat];
+  const name = memberName(seat);
   const activity = seat.activity ?? [];
+  const assignment = memberAssignment(seat);
   const independent = seat.seat === 'reviewer' || seat.seat === 'verifier';
   const canCancel = seat.status === 'running' || seat.status === 'waiting_approval';
   const showConversation = props.drafts !== undefined && seat.taskId !== undefined;
@@ -44,8 +47,8 @@ export function SeatDetail(props: SeatDetailProps): ReactElement {
   const detailedAgent = { ...agent, observations };
 
   if (props.embedded) return <div className="team-member-pane">
-    <header className="team-member-head"><div className="team-member-head__identity"><TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} /><div><strong>{name}</strong><span title={currentTask(seat)}>{currentTask(seat)}</span></div></div>
-      <div className="team-member-head__actions"><small>{memberState(seat)}</small><details className="team-menu"><summary>职责</summary><div className="team-menu__popup">{TEAM_ROLE_DUTY[seat.seat]}{independent ? ' · 保留独立判断' : ''}{props.onOpenPerson && <button onClick={props.onOpenPerson}>整体调整交给 Person</button>}</div></details>
+    <header className="team-member-head"><div className="team-member-head__identity"><TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} /><div><strong>{name}</strong>{assignment && <span title={assignment}>{assignment}</span>}</div></div>
+      <div className="team-member-head__actions"><small>{memberState(seat)}</small><details className="team-menu"><summary>职责</summary><div className="team-menu__popup">{TEAM_ROLE_DUTY[seat.seat]}{independent ? ' · 保留独立判断' : ''}{props.onOpenPerson && <button onClick={props.onOpenPerson}>整体调整交给 {TEAM_COORDINATOR_NAME}</button>}</div></details>
         {props.onCancel && canCancel && <button className="team-text-action" onClick={() => props.onCancel?.(seat.id)}>取消</button>}
         <button className="team-icon-button" aria-label="返回团队视图" onClick={props.onBack}><X size={17} /></button></div></header>
     {showConversation && props.drafts ? <SubagentConversation key={agent.id} agent={{ ...detailedAgent,
@@ -54,9 +57,10 @@ export function SeatDetail(props: SeatDetailProps): ReactElement {
       onOpenArtifact={props.onOpenArtifact} artifactHost={props.artifactHost} workspacePath={props.workspacePath}
       observing={props.observing}
       drafts={props.drafts} onClose={props.onBack} onSend={props.onMemberInput} />
-      : <div className="team-member-fallback"><p>{seat.prompt ?? (seat.status === 'queued' ? '等待开始这项任务。' : '尚未提供任务说明。')}</p><SeatExecutionEvents activity={activity} />
+      : <div className="team-member-fallback"><p>{seat.prompt ?? (seat.status === 'queued' ? '等待开始这项任务。'
+        : wasNotDispatched(seat) ? '本轮未分派任务。' : '这项任务没有保留说明。')}</p><SeatExecutionEvents activity={activity} />
         {seat.result && <p className="seat-detail__result">{seat.result}</p>}{seat.error && <p role="alert">{seat.error}</p>}
-        {props.onOpenPerson && <button className="team-text-action" onClick={props.onOpenPerson}>向 Person 补充要求</button>}</div>}
+        {props.onOpenPerson && <button className="team-text-action" onClick={props.onOpenPerson}>向 {TEAM_COORDINATOR_NAME} 补充要求</button>}</div>}
     {seat.status === 'waiting_approval' && props.onOpenPerson && <button className="team-text-action team-member-approval" onClick={props.onOpenPerson}>去对话里批准</button>}
   </div>;
 

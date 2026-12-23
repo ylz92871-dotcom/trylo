@@ -75,8 +75,6 @@
   .input-bar-wrapper[data-layout='start'] .input-bar__context { gap: 14px; margin-inline: 9px; }
   .input-bar-wrapper[data-layout='start'] .input-bar { padding: 12px 12px 10px; border-radius: 18px; }
   .input-bar-wrapper[data-layout='start'] .input-bar__toolbar { position: relative; gap: 5px; }
-  .input-bar-wrapper[data-layout='start'] .permission-picker { position: static; }
-  .input-bar-wrapper[data-layout='start'] .permission-picker__menu { min-width: 0; width: min(320px, 100%); max-width: 100%; }
   .input-bar-wrapper[data-layout='start'] .model-selector { max-width: 180px; }
   .input-bar-wrapper[data-layout='start'] .permission-picker__trigger { max-width: 108px; padding-inline: 3px; }
   .input-bar-wrapper[data-layout='start'] .input-bar__send { margin-left: 3px; }

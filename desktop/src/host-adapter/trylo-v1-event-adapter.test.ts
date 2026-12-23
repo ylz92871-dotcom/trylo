@@ -407,6 +407,18 @@ describe('TryloV1EventAdapter — think tags on the text channel', () => {
     const last = text[text.length - 1]!;
     expect(last.fullText).toBe('fresh answer');
   });
+
+  it('keeps a retained-tail fragment on its own block when message_start was evicted', () => {
+    const adapter = new TryloV1EventAdapter();
+    const events = feed(adapter, [
+      '{"type":"message_delta","text":"tail"}',
+      '{"type":"message_end"}',
+    ]);
+    const text = only(events, 'text') as TextEvent[];
+    expect(text.length).toBeGreaterThan(0);
+    expect(text[0]!.blockId).toEqual(expect.any(String));
+    expect(text[text.length - 1]).toMatchObject({ blockId: text[0]!.blockId, fullText: 'tail' });
+  });
 });
 
 describe('parseCliV1Event', () => {

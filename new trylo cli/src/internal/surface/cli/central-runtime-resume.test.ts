@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { attachCentralRuntime, type CentralRuntimeClient } from "../../adapters/central-learning-runtime/client.js";
-import type { CentralRuntimeSnapshot, CentralRuntimeWake } from "../../adapters/central-learning-runtime/contracts.js";
+import { MAX_RUNTIME_WAKE_REFS, type CentralRuntimeSnapshot, type CentralRuntimeWake } from "../../adapters/central-learning-runtime/contracts.js";
 import { createDeferredCentralRuntimeDriver } from "../../adapters/central-learning-runtime/deferred-driver.js";
 import { readRuntimeIntent, runtimeScopePaths, tryAcquireRuntimeOwner } from "../../adapters/central-learning-runtime/files.js";
 import { serveCentralRuntime } from "../../adapters/central-learning-runtime/server.js";
@@ -27,7 +27,8 @@ async function waitFor(client: CentralRuntimeClient, predicate: (snapshot: Centr
   return reply;
 }
 
-async function fixture(t: TestContext, input: { readonly pending?: true; readonly rejectInitialization?: true } = {}) {
+async function fixture(t: TestContext, input: { readonly pending?: true; readonly rejectInitialization?: true;
+  readonly pendingRefs?: readonly string[] } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "trylo-runtime-resume-"));
   const home = path.join(root, "home"), workspace = path.join(root, "workspace");
   mkdirSync(home);
@@ -51,12 +52,14 @@ async function fixture(t: TestContext, input: { readonly pending?: true; readonl
   });
   const seed = tryAcquireRuntimeOwner(paths);
   assert.ok(seed.ok, JSON.stringify(seed));
+  const pendingRefs = input.pendingRefs ?? (input.pending ? ["source:original_pending"] : []);
 
   try {
     assert.ok(seed.value.writeIntent({ schemaVersion: 1, homeRoot: paths.homeRoot, workspaceRoot: paths.workspaceRoot,
-      configuration, enabled: true, wakeSequence: input.pending ? 20 : 19, consumedSequence: 19,
-      wakeReason: input.pending ? "normal_task_source_committed" : "last_consumed_source",
-      sourceRefs: input.pending ? ["source:original_pending"] : [] }).ok);
+      configuration, enabled: true, wakeSequence: pendingRefs.length > 0 ? 20 : 19, consumedSequence: 19,
+      wakeReason: pendingRefs.length > 0 ? "normal_task_source_committed" : "last_consumed_source",
+      sourceRefs: pendingRefs.slice(0, MAX_RUNTIME_WAKE_REFS),
+      ...(pendingRefs.length > MAX_RUNTIME_WAKE_REFS ? { sourceBacklog: pendingRefs.slice(MAX_RUNTIME_WAKE_REFS) } : {}) }).ok);
   } finally { seed.value.close(); }
 
   const driver = createDeferredCentralRuntimeDriver({ readyGate: Promise.resolve(),
@@ -98,6 +101,25 @@ async function fixture(t: TestContext, input: { readonly pending?: true; readonl
 
   return { paths, metadata, heldDrive, first, second, drives, attach };
 }
+
+test("the local worker restarts with every persisted wake batch intact", { timeout: 10000 }, async t => {
+  const sourceRefs = Array.from({ length: MAX_RUNTIME_WAKE_REFS + 3 }, (_, index) => `source:restarted:${index}`);
+  const f = await fixture(t, { pendingRefs: sourceRefs });
+  const { client } = await f.attach();
+
+  f.metadata.release();
+  await f.first.promise;
+  assert.deepEqual(f.drives[0]?.sourceRefs, sourceRefs.slice(0, MAX_RUNTIME_WAKE_REFS));
+  f.heldDrive.release();
+  await f.second.promise;
+
+  await waitFor(client, snapshot => snapshot.state === "waiting" && snapshot.consumedSequence === snapshot.wakeSequence);
+  assert.deepEqual(f.drives[1]?.sourceRefs, sourceRefs.slice(MAX_RUNTIME_WAKE_REFS));
+  assert.equal(f.drives.length, 2);
+  const persisted = readRuntimeIntent(f.paths);
+  assert.ok(persisted.ok && persisted.value !== undefined);
+  assert.equal(persisted.value.sourceBacklog, undefined);
+});
 
 test("cold resume adopts one accepted recovery wake while initialization and semantic work remain held; online resume still wakes", { timeout: 10000 }, async t => {
   const f = await fixture(t), attached = await f.attach();

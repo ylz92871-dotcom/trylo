@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
@@ -58,6 +59,107 @@ def _string_set(request: dict, key: str) -> set[str] | None:
     return set(value)
 
 
+def _versions(rows: list) -> dict[str, set[str]]:
+    if not isinstance(rows, list):
+        raise ValueError("invalid skill versions")
+    result: dict[str, set[str]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"name", "instructionHash"}:
+            raise ValueError("invalid skill version")
+        name, digest = row["name"], row["instructionHash"]
+        if not isinstance(name, str) or not name.strip() or not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError("invalid skill identity")
+        result.setdefault(name, set()).add(digest)
+    return result
+
+
+@contextmanager
+def _recommendations(builder, request):
+    """One request per native process. Apply the extra offer condition during
+    the same cold scan, before Hermes groups or compacts names. Never change
+    skill_view, explicit selections, the user's config or native asset bytes.
+    """
+    original = builder._parse_skill_file
+    withheld, passed, caution = (_versions(request.get(key, [])) for key in ("withheld", "passed", "caution"))
+    observed = {}
+
+    def eligible(path):
+        compatible, metadata, description = original(path)
+        disabled = metadata.get("disable-model-invocation")
+        if disabled is True or disabled == "true":
+            compatible = False
+        name = str(metadata.get("name", path.parent.name))
+        tracked = name in passed or name in caution
+        # A hidden duplicate still makes an explicit name-based view ambiguous.
+        duplicate = name in observed
+        if tracked:
+            observed[name] = None
+        if compatible and (name in withheld or tracked):
+            # Match the unrendered native view, including newline normalization.
+            raw = json.dumps(path.read_text(encoding="utf-8"), ensure_ascii=False)
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            compatible = digest not in withheld.get(name, ())
+            if compatible and tracked and not duplicate:
+                status = None
+                if digest in caution.get(name, ()):
+                    status = "past step failure"
+                elif digest in passed.get(name, ()):
+                    status = "past check: pass or improvement"
+                observed[name] = (digest, description, status)
+        return compatible, metadata, description
+
+    builder._parse_skill_file = eligible
+    try:
+        yield observed
+    finally:
+        builder._parse_skill_file = original
+
+
+def _with_prior_results(prompt, full, seen, current, maximum):
+    """Annotate after rendering so neither the native cache nor the skills
+    acquire a workspace's history. Recheck both scans when compacting.
+    """
+    if not seen or not prompt:
+        return prompt
+    visible = set(full.splitlines())
+    rendered = set(prompt.splitlines())
+    # The pinned renderer may re-evaluate tool availability or disabled names
+    # between scans. Parsing a file does not prove it survived those gates.
+    compact_names = set()
+    for row in rendered:
+        category, marker, names = row.partition(" [names only]: ")
+        if marker and category.startswith("  ") and not category.startswith("    "):
+            compact_names.update(names.split(", "))
+    note = "Match conditions first. History only breaks ties.\n"
+    room = maximum - _prompt_chars(prompt) - _prompt_chars(note) if maximum else None
+    hints = []
+    # Spend limited hint space on cautions first. Native index order is unchanged.
+    def priority(entry):
+        name, item = entry
+        return (not item or item[2] != "past step failure", name)
+
+    for name, item in sorted(seen.items(), key=priority):
+        if not item or current.get(name) != item:
+            continue
+        _, description, status = item
+        line = f"    - {name}: {description}" if description else f"    - {name}"
+        if not status or line not in visible or (line not in rendered and name not in compact_names):
+            continue
+        # Only restore a description lost to native names-only compaction.
+        condition = f": {description}" if line not in rendered and description else ""
+        hint = f"  {status} — {name}{condition}\n"
+        size = _prompt_chars(hint)
+        if room is not None:
+            if size > room:
+                continue
+            room -= size
+        hints.append(hint)
+    if not hints:
+        return prompt
+    start = "<available_skills>\n"
+    return prompt.replace(start, start + note + "".join(hints), 1)
+
+
 def dispatch(request: dict, upstream) -> dict:
     version = json.loads(upstream.require_version())
     if not version.get("success"):
@@ -78,24 +180,28 @@ def dispatch(request: dict, upstream) -> dict:
         # 0.19.0's disk snapshot omits environments and its warm renderer does
         # not reapply that gate. Freeze a fresh native scan for this task rather
         # than silently making environment-ineligible skills visible.
-        prompt_builder.clear_skills_system_prompt_cache(clear_snapshot=True)
-        prompt = prompt_builder.build_skills_system_prompt(**visibility)
-        if not isinstance(prompt, str):
-            return {"success": False, "code": "hermes_context_invalid"}
-        compacted = maximum is not None and _prompt_chars(prompt) > maximum
-        if compacted:
-            # A budget changes presentation only. Let the official renderer
-            # keep all names before the host resorts to incomplete-index fallback.
-            categories = _all_compact_categories(prompt_builder)
+        with _recommendations(prompt_builder, request) as observed:
             prompt_builder.clear_skills_system_prompt_cache(clear_snapshot=True)
-            prompt = prompt_builder.build_skills_system_prompt(
-                **visibility, compact_categories=categories
-            )
+            prompt = prompt_builder.build_skills_system_prompt(**visibility)
             if not isinstance(prompt, str):
                 return {"success": False, "code": "hermes_context_invalid"}
+            full, seen = prompt, observed.copy()
+            compacted = maximum is not None and _prompt_chars(prompt) > maximum
+            if compacted:
+                # A budget changes presentation only. Let the official renderer
+                # keep all names before the host resorts to incomplete-index fallback.
+                categories = _all_compact_categories(prompt_builder)
+                observed.clear()
+                prompt_builder.clear_skills_system_prompt_cache(clear_snapshot=True)
+                prompt = prompt_builder.build_skills_system_prompt(
+                    **visibility, compact_categories=categories
+                )
+                if not isinstance(prompt, str):
+                    return {"success": False, "code": "hermes_context_invalid"}
         upstream_hash = "sha256:" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         if compacted and prompt.endswith(_CODING_COMPACT_FOOTER):
             prompt = prompt[:-len(_CODING_COMPACT_FOOTER)] + _BUDGET_COMPACT_FOOTER
+        prompt = _with_prior_results(prompt, full, seen, observed, maximum)
         return {
             "success": True,
             "prompt": prompt,

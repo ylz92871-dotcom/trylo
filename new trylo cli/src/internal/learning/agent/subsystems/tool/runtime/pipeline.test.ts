@@ -14,6 +14,7 @@ import type { ToolEvolutionCandidate, ToolEvolutionRequest } from "../domain/evo
 import { savePipelineAsset } from "./pipeline-assets.js";
 import { resultVersionId } from "../domain/evolution/pipeline.js";
 import { monitorToolJob } from "./pipeline-monitor.js";
+import { captureToolTaskText } from "../domain/awareness/task-text.js";
 
 const emptySearch = { status: "complete" as const, candidates: [], failures: [] };
 const request: ToolEvolutionRequest = { schemaVersion: 1, requestId: "test-recipe", scope: "workspace:test", capability: "double", operation: "create", evidence: [
@@ -28,7 +29,7 @@ const candidate: ToolEvolutionCandidate = { identity: "double", description: "do
 const plan: ToolLearningPlan = { type: "tool_learning_plan", schemaVersion: 1, scope: request.scope, capability: request.capability,
   trigger: { runId: "test-run", proposalKey: "double-gap", action: "replace_or_add", evidenceRefs: ["failure:test"] }, createdAt: new Date(0).toISOString() };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, queuedPlan = plan) {
   const base = testScratchPath("tool-cycle-tests");
   await mkdir(base, { recursive: true });
   const root = await mkdtemp(path.join(base, "case-"));
@@ -51,7 +52,7 @@ async function fixture(t: TestContext) {
       return { kind: "candidate", ...saved, artifact, attempts: 1 };
     } };
   const input = { boardRoot: root, scope: request.scope, now: () => 0, services, mode: "manual" as const, signal: new AbortController().signal };
-  const queued = await enqueueToolLearningPlan(root, plan);
+  const queued = await enqueueToolLearningPlan(root, queuedPlan);
   assert.ok(queued.ok);
   const recipe = (automation: "manual" | "after_turn" = "manual", frozen: ToolEvolutionRequest = request) => registerToolLearningRecipe(root,
     { type: "tool_learning_recipe", schemaVersion: 1, automation, request: frozen }, new Date(0).toISOString());
@@ -63,6 +64,30 @@ async function fixture(t: TestContext) {
 
   return { root, input, recipe, state, jobId: queued.jobId, counts: () => ({ searches, generations }) };
 }
+
+test("construction receives the exact user requirements attached to the original tool opportunity", async t => {
+  const task = captureToolTaskText(plan.trigger.runId, "Double finite numbers exactly. Reject null and never round a fractional result.");
+  assert.ok(task);
+  const fx = await fixture(t, { ...plan, opportunity: { reportId: "test-gap", source: "model", executions: [], catalog: [], task,
+    assessment: { kind: "opportunity", need: "Workspace numeric conversion", reason: "Repeated single-value conversion",
+      toolCallIds: [], existingCapability: "insufficient" } } });
+  assert.ok((await fx.recipe()).ok);
+
+  let requirements: Parameters<ToolPipelineServices["evolve"]>[4];
+  const worked = await workToolLearningPipeline({ ...fx.input, services: { ...fx.input.services,
+    evolve: async (...args) => {
+      requirements = args[4];
+      return fx.input.services.evolve(...args);
+    },
+  } });
+
+  assert.ok(worked.ok);
+  assert.equal(worked.results[0]?.code, "candidate_pending_review");
+  assert.equal(requirements?.length, 1);
+  assert.equal(requirements?.[0]?.ref, task.reference);
+  assert.ok(requirements?.[0]?.text.endsWith(task.text));
+  assert.doesNotMatch(requirements[0]!.text, /Repeated single-value conversion/);
+});
 
 test("missing recipe searches once, persists waiting_evidence, and does not manufacture expected answers", async t => {
   const fx = await fixture(t);

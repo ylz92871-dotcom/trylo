@@ -61,7 +61,8 @@ test("subagent event persistence is bounded and reports overflow rather than sil
   try {
     for (let i = 0; i < 1000; i++) sink.onEvent("subagent_spawn", { childAttemptId: "c" + i }, "a");
     assert.ok(writes <= 128, "sync event bursts must not create an unbounded promise queue");
-    await assert.rejects(sink.flush(), /execution_progress_failed.*subagent_write_queue_full/);
+    assert.deepEqual(await sink.flush(), { ok: false, code: "subagent_write_queue_full" },
+      "overflow is reported to the host as a warning, never as a thrown turn failure");
   } finally {
     await store.release();
     rmSync(root, { recursive: true, force: true });

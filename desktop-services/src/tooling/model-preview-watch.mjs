@@ -9,53 +9,66 @@ function relevant(filename) {
   return parts.every((part, index) => !part.startsWith('.') || part === '.trylo' && parts[index + 1] === 'out');
 }
 
-/** One recursive watcher per project; no model request or parsing runs here. */
+/** One recursive watcher and one in-flight refresh per project. */
 export function createModelPreviewWatch({ changed, watch = fs.watch, schedule = (callback, delay) => setTimeout(callback, delay), cancel = clearTimeout } = {}) {
   const projects = new Map();
-  const notify = async (session, generation, error, files) => {
-    try { await changed(session, generation, error, files); }
-    catch { /* A disconnected watch observer cannot own or stop a model request. */ }
-  };
+  async function notify(sessions, generation, error, files) {
+    await Promise.allSettled(sessions.map(async session => changed(session, generation, error, files)));
+  }
+  function release(root, project) {
+    projects.delete(root);
+    if (project.timer !== undefined) cancel(project.timer);
+    project.files.clear();
+    project.watcher.close();
+  }
+  function queue(root, project) {
+    if (projects.get(root) !== project || project.running || project.timer !== undefined || !project.files.size) return;
+    project.timer = schedule(async () => {
+      if (projects.get(root) !== project) return;
+      project.timer = undefined;
+      project.running = true;
+      const files = [...project.files];
+      project.files.clear();
+      try { await notify([...project.sessions.values()], ++project.generation, undefined, files); }
+      finally {
+        project.running = false;
+        queue(root, project);
+      }
+    }, 120);
+    project.timer?.unref?.();
+  }
   return {
     open(session) {
-      let project = projects.get(session.projectRoot);
+      const root = session.projectRoot;
+      let project = projects.get(root);
       if (!project) {
-        project = { sessions: new Map(), files: new Set(), generation: 0, timer: undefined, watcher: undefined };
-        project.watcher = watch(session.projectRoot, { recursive: true }, (_event, filename) => {
-          if (!relevant(filename)) return;
+        project = { sessions: new Map(), files: new Set(), generation: 0, timer: undefined, running: false };
+        project.watcher = watch(root, { recursive: true }, (_event, filename) => {
+          if (projects.get(root) !== project || !relevant(filename)) return;
           project.files.add(String(filename));
-          if (project.timer !== undefined) cancel(project.timer);
-          project.timer = schedule(() => {
-            project.timer = undefined;
-            project.generation += 1;
-            const files = [...project.files]; project.files.clear();
-            return Promise.all([...project.sessions.values()].map(active => notify(active, project.generation, undefined, files)));
-          }, 120);
-          project.timer?.unref?.();
+          // Keep the first deadline so sustained writes still refresh the model.
+          queue(root, project);
         });
         project.watcher.on?.('error', error => {
-          for (const active of project.sessions.values()) void notify(active, ++project.generation, error, []);
+          if (projects.get(root) !== project) return;
+          const affected = [...project.sessions.values()];
+          release(root, project);
+          void notify(affected, ++project.generation, error, []);
         });
         project.watcher.unref?.();
-        projects.set(session.projectRoot, project);
+        projects.set(root, project);
       }
       project.sessions.set(session.scope, session);
     },
     close(session) {
-      const project = projects.get(session.projectRoot);
+      const root = session.projectRoot;
+      const project = projects.get(root);
       if (!project) return;
       project.sessions.delete(session.scope);
-      if (project.sessions.size) return;
-      if (project.timer !== undefined) cancel(project.timer);
-      project.watcher.close();
-      projects.delete(session.projectRoot);
+      if (!project.sessions.size) release(root, project);
     },
     dispose() {
-      for (const project of projects.values()) {
-        if (project.timer !== undefined) cancel(project.timer);
-        project.watcher.close();
-      }
-      projects.clear();
+      for (const [root, project] of projects) release(root, project);
     },
   };
 }

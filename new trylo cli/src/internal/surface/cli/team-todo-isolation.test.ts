@@ -17,10 +17,12 @@ test("team member todos are separate from the parent and sibling and survive tas
 
     while (user >= 0 && request.messages[user]?.role !== "user") user -= 1;
 
-    const result = request.messages.slice(user + 1).find(message => message.role === "tool");
-    if (result === undefined) {
+    // Finish each round's todo before stopping, just as a real member must.
+    const updates = request.messages.slice(user + 1).filter(message => message.role === "tool");
+    if (updates.length < 2) {
+      const status = updates.length === 0 ? "in_progress" : "completed";
       yield { type: "tool_call", name: "todo_write", toolCallId: `child-todo-${++sequence}`,
-        arguments: { todos: [{ content: "member task", status: "in_progress" }] } };
+        arguments: { todos: [{ content: "member task", status }] } };
       yield { type: "finish", reason: "tool_calls", rawReason: "tool_calls", requiresFollowUp: true };
     } else {
       yield { type: "text_start", blockId: "answer" };
@@ -43,12 +45,17 @@ test("team member todos are separate from the parent and sibling and survive tas
 
     assert.equal(result.status, "completed");
 
+    const statuses: unknown[] = [];
     for (const envelope of result.output?.envelopes ?? []) {
       const value = envelope.kind === "tool_result" ? envelope.payload.value : undefined;
       if (isObject(value) && typeof value.previousTotal === "number") {
-        previousTotals.push(value.previousTotal);
+        assert.ok(Array.isArray(value.todos) && value.todos.length === 1 && isObject(value.todos[0]));
+        statuses.push(value.todos[0].status);
+        if (statuses.length === 1) previousTotals.push(value.previousTotal);
+        else assert.equal(value.previousTotal, 1);
       }
     }
+    assert.deepEqual(statuses, ["in_progress", "completed"]);
   };
   const signal = new AbortController().signal;
   const call = (name: string, args: JsonObject) => built.tools.execute({ name, arguments: args, toolCallId: `parent-${++sequence}` }, signal);

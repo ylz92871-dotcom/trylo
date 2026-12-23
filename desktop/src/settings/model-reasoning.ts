@@ -8,8 +8,17 @@ export function modelReasoningEffort(settings: ContextModelIdentity & {
   readonly reasoningEffort?: ReasoningEffort;
   readonly modelReasoningPreferences?: ModelReasoningPreferences;
 }): ReasoningEffort | undefined {
-  if (!settings.poolModel?.trim()) return settings.reasoningEffort;
-  return parseReasoningEffort(settings.modelReasoningPreferences?.[contextModelKey(settings)]);
+  const saved = settings.modelReasoningPreferences?.[contextModelKey(settings)];
+  if (saved !== undefined || settings.poolModel?.trim()) return parseReasoningEffort(saved);
+  return settings.reasoningEffort;
+}
+
+export function withModelReasoningEffort(
+  preferences: ModelReasoningPreferences | undefined,
+  identity: ContextModelIdentity,
+  effort: ReasoningEffort | undefined,
+): ModelReasoningPreferences {
+  return { ...preferences, [contextModelKey(identity)]: effort ?? 'default' };
 }
 
 export function parseModelReasoningPreferences(value: unknown): ModelReasoningPreferences {

@@ -104,6 +104,7 @@ export function createHermesManagedSkillRuntime(options: Options): SkillManagedR
     runManaged: (input, signal) => !reviewResources(input.stageResources, input.maxPromptChars)
       ? Promise.resolve({ ok: false, reason: "hermes_managed_stage_resources" }) : options.coordination.run({ issueId: input.issueId, signal,
       expectedGrantId: input.grantId, expectedIssueRevision: input.expectedIssueRevision,
+      ...(input.expectedJobAttempt === undefined ? {} : { expectedJobAttempt: input.expectedJobAttempt }),
       worker: work => work.issue.revision !== input.expectedIssueRevision || work.issue.grantId !== input.grantId
         ? Promise.resolve({ kind: "failed", reason: "hermes_managed_binding_stale" })
         : workWithSource(stageWork(work, input.stageResources, input.maxPromptChars), input.sourceBindingRef, input.sourceContext) }),

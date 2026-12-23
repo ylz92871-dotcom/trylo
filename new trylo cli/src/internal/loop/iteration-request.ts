@@ -82,6 +82,12 @@ export async function recoverIterationRequest(engine: Engine, ports: LoopPorts,
     if (await callerBudgetSpent(engine, ports, "requests")) return { kind: "stopped" };
 
     const before = localRequestTokens(ports, prepared.request);
+    // A forced compaction must remove real history, not one boundary sliver or
+    // a re-authored summary. An epsilon shrink would let a provider that keeps
+    // rejecting the same view loop indefinitely, paying for a new summary on
+    // every retry, so a retry needs at least a 5% smaller request.
+    const minimumSaving = Math.max(1, Math.floor(before / 20));
+    const shrinksEnough = (after: number): boolean => after <= before - minimumSaving;
     const rescuePorts = prepared.compaction === undefined ? ports : { ...ports, compaction: prepared.compaction };
 
     engine.reactiveCompactions += 1;
@@ -92,7 +98,7 @@ export async function recoverIterationRequest(engine: Engine, ports: LoopPorts,
     if (!outcome.storedWindow) return { kind: "no_progress" };
 
     const rebuilt = { ...prepared, request: prepared.rebuild() };
-    if (localRequestTokens(ports, rebuilt.request) >= before) return { kind: "no_progress" };
+    if (!shrinksEnough(localRequestTokens(ports, rebuilt.request))) return { kind: "no_progress" };
 
     // A rejected send still consumed an explicit request allowance. Recheck
     // all caller budgets before recovery can send again; no retry refunds it.
@@ -103,7 +109,7 @@ export async function recoverIterationRequest(engine: Engine, ports: LoopPorts,
     const fitted = await fitPreparedRequest(engine, ports, { ...rebuilt, request: prepared.rebuild() });
     if (fitted === undefined) return { kind: "stopped" };
 
-    return localRequestTokens(ports, fitted.request) < before
+    return shrinksEnough(localRequestTokens(ports, fitted.request))
       ? { kind: "retry", prepared: fitted } : { kind: "no_progress" };
   }) ?? { kind: "stopped" };
 }

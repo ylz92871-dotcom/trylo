@@ -24,7 +24,8 @@ import type {
   ProviderVerificationEvidence,
   ProviderVerificationRequest,
 } from './provider-contract'
-import { validateAgainstSchema, type SchemaViolation } from './provider-json-schema'
+import { planAction, processImage } from './provider-action-plan'
+import { verifyBrowserAction, browserUrl } from './browser-provider-evidence'
 
 export const BROWSER_CDP_PROVIDER_ID = 'browser-cdp'
 export const BROWSER_CDP_PROVIDER_VERSION = '1.0.0'
@@ -44,6 +45,7 @@ const NAVIGATE: ActionDescriptor = {
   mcpToolName: cdpTool('navigate_page'),
   inputSchema: {
     type: 'object',
+    additionalProperties: false,
     properties: { url: { type: 'string', description: 'http/https URL' } },
     required: ['url'],
   },
@@ -61,6 +63,7 @@ const NEW_PAGE: ActionDescriptor = {
   mcpToolName: cdpTool('new_page'),
   inputSchema: {
     type: 'object',
+    additionalProperties: false,
     properties: { url: { type: 'string', description: 'http/https URL' } },
     required: ['url'],
   },
@@ -76,7 +79,7 @@ const NEW_PAGE: ActionDescriptor = {
 const LIST_PAGES: ActionDescriptor = {
   actionId: 'browser.list_pages',
   mcpToolName: cdpTool('list_pages'),
-  inputSchema: { type: 'object', properties: {} },
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   resultSchema: { type: 'object' },
   sideEffect: 'read',
   interactionPolicy: 'background_only',
@@ -91,7 +94,7 @@ const SCREENSHOT: ActionDescriptor = {
   mcpToolName: cdpTool('take_screenshot'),
   // No filePath: in-page capture stays a read; file writes go through the
   // classifier's file-write rules instead.
-  inputSchema: { type: 'object', properties: {} },
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   resultSchema: { type: 'object' },
   sideEffect: 'read',
   interactionPolicy: 'background_only',
@@ -110,36 +113,19 @@ const CAPABILITIES: readonly ActionDescriptor[] = Object.freeze([
 
 const CAPABILITY_BY_ID = new Map(CAPABILITIES.map((c) => [c.actionId, c]))
 
-/** http/https only, no credentials — mirrors the CDP classifier's URL rules
- *  (the classifier remains the authority; this is provider-side pre-check). */
-function isRoutableUrl(value: unknown): boolean {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) {
-    return false
-  }
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-    if (url.username || url.password) return false
-    return true
-  } catch {
-    return false
-  }
-}
-
 export class BrowserCdpProvider implements DesktopActionProvider {
   readonly id = BROWSER_CDP_PROVIDER_ID
   readonly version = BROWSER_CDP_PROVIDER_VERSION
 
   match(target: AppIdentity): ProviderMatch {
-    if (target.appClass === 'browser') {
-      if (target.browser && target.browser.vendor === 'chrome') {
-        return { confidence: 'exact', reason: 'chrome application identity' }
-      }
-      return { confidence: 'likely', reason: 'browser application identity' }
+    const process = processImage(target)
+    if (process === 'chrome') return { confidence: 'exact', reason: 'chrome process identity' }
+    if (process === 'msedge' || process === 'chromium') {
+      return { confidence: 'likely', reason: 'Chromium-family process identity' }
     }
-    const process = (target.processName ?? '').toLowerCase()
-    if (process === 'chrome' || process === 'msedge') {
-      return { confidence: 'likely', reason: `browser process ${process}` }
+    if (!process && target.appClass === 'browser') {
+      if (target.browser?.vendor === 'chrome') return { confidence: 'exact', reason: 'chrome application identity' }
+      return { confidence: 'likely', reason: 'browser application identity' }
     }
     return { confidence: 'no', reason: 'not a browser target' }
   }
@@ -159,72 +145,14 @@ export class BrowserCdpProvider implements DesktopActionProvider {
   }
 
   async execute(request: ProviderActionRequest): Promise<ProviderActionResult> {
-    const descriptor = CAPABILITY_BY_ID.get(request.actionId)
-    if (!descriptor) {
-      return {
-        effect: 'unsupported',
-        mcpToolName: '',
-        detail: `unknown action ${request.actionId}`,
-        warnings: [],
-      }
-    }
-    const violations: readonly SchemaViolation[] = validateAgainstSchema(
-      descriptor.inputSchema,
-      request.input,
-    )
-    if (violations.length > 0) {
-      return {
-        effect: 'refused',
-        mcpToolName: descriptor.mcpToolName,
-        detail: `input rejected: ${violations.map((v) => `${v.path} ${v.problem}`).join('; ')}`,
-        warnings: [],
-      }
-    }
-    // URL-shaped actions carry the same http/https, no-credentials rule as
-    // the CDP classifier's navigation flow.
-    const url = request.input['url']
-    if (url !== undefined && !isRoutableUrl(url)) {
-      return {
-        effect: 'refused',
-        mcpToolName: descriptor.mcpToolName,
-        detail: 'url must be http/https without credentials',
-        warnings: [],
-      }
-    }
-    return {
-      // v1 executes nothing itself: the host routes descriptor.mcpToolName
-      // through the pinned MCP call and classifier gating; effect stays
-      // unknown until verify() sees the MCP result.
-      effect: 'unknown_outcome',
-      mcpToolName: descriptor.mcpToolName,
-      detail: `routed to ${descriptor.mcpToolName}; effect pending MCP result`,
-      warnings: [],
-    }
+    return planAction(CAPABILITY_BY_ID.get(request.actionId), request, input => {
+      if (input.url !== undefined && !browserUrl(input.url)) return 'url must be http/https without credentials'
+      return request.actionId === 'browser.new_page' ? { ...input, background: true } : input
+    })
   }
 
   async verify(request: ProviderVerificationRequest): Promise<ProviderVerificationEvidence> {
-    // Verification is honest by construction: only actions whose MCP result
-    // carries machine-checkable state may confirm. list_pages/screenshot
-    // results arriving as postState confirm only on well-formed output.
-    if (request.actionId === 'browser.list_pages' && request.postState) {
-      const text = JSON.stringify(request.postState)
-      if (text.includes('"type": "page"') || text.includes('list_pages')) {
-        return {
-          verifier: `${this.id}@${this.version}`,
-          predicate: 'browser.list_pages_result_wellformed',
-          observed: 'post-state contained a page listing',
-        }
-      }
-      return {
-        verifier: `${this.id}@${this.version}`,
-        predicate: 'browser.list_pages_result_wellformed',
-        observed: 'post-state did not contain a page listing',
-      }
-    }
-    return {
-      verifier: `${this.id}@${this.version}`,
-      predicate: `${request.actionId}.effect_verified`,
-      observed: 'no deterministic predicate for this action; effect stays unknown',
-    }
+    const verifier = `${this.id}@${this.version}`
+    return verifyBrowserAction(verifier, CAPABILITY_BY_ID.get(request.actionId), request)
   }
 }

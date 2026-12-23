@@ -7,10 +7,13 @@ import type { WorkflowLearningResult } from "../domain/trace-contracts.js";
 import { record, text, workflowFailure } from "../domain/trace-parse.js";
 import type { WorkflowImprovement, WorkflowImprovementFeedback } from "../improvement/contracts.js";
 import { parseWorkflowImprovement, parseWorkflowImprovementEvidence, parseWorkflowImprovementFeedback, parseWorkflowOpportunity, parseWorkflowProcessTask } from "../improvement/parse.js";
-import { latestWorkflowImprovement, workflowCorrectionAllows } from "../runtime/improvement-lineage.js";
+import { latestWorkflowImprovement, workflowCorrectionPolicy } from "../runtime/improvement-lineage.js";
 import { improvementApplies } from "../improvement/validation.js";
 import { selectWorkflowImprovement } from "../runtime/improvement-selection.js";
-import type { WorkflowImprovementBoardContent, WorkflowImprovementBoardView, WorkflowImprovementUseRecord, WorkflowImprovementPublishOwner, WorkflowImprovementDispatchPolicy, WorkflowImprovementAdoption } from "../runtime/improvement-contracts.js";
+import { workflowFeedbackMatchesUse } from "../runtime/feedback-integrity.js";
+import type { WorkflowImprovementBoardContent, WorkflowImprovementBoardView, WorkflowImprovementUseRecord,
+  WorkflowImprovementPublishOwner, WorkflowImprovementDispatchPolicy, WorkflowImprovementAdoption,
+  WorkflowImprovementSelection } from "../runtime/improvement-contracts.js";
 import { workflowImprovementGrantSuffix, workflowImprovementRecordId } from "../runtime/improvement-identities.js";
 import { workflowAssetSelfVisibility, workflowAssetVisibilityIndex, workflowForgottenAssetIds } from "../runtime/asset-visibility.js";
 import { parseWorkflowResearchCheckpoint, type WorkflowResearchHead } from "../runtime/research-state.js";
@@ -26,9 +29,51 @@ function scopeOf(content: WorkflowImprovementBoardContent): string {
     : content.type === "workflow_improvement_use" ? content.use.task.scope : content.feedback.task.scope;
 }
 
+/** A checker can outlive its original read. Validate the subject and the single
+ * model report under this writer; user assessments remain separate records. */
+type FeedbackOrigin = "business_report" | "host";
+
+function feedbackConflict(state: BoardState, feedback: WorkflowImprovementFeedback, origin: FeedbackOrigin) {
+  const visibility = workflowAssetVisibilityIndex(state);
+  let matched = false;
+
+  for (const asset of state.assets) {
+    const content = asset.content;
+    if (asset.kind !== "workflow" || asset.scope !== feedback.task.scope || !record(content)) continue;
+
+    if (content.type === "workflow_improvement_feedback" && record(content.feedback)) {
+      if (content.feedback.feedbackId === feedback.feedbackId) {
+        return workflowFailure("workflow_improvement_conflict", "A feedback identity cannot be rewritten");
+      }
+      if (content.feedback.useId === feedback.useId && content.feedback.userAssessment === undefined && feedback.userAssessment === undefined) {
+        // A delayed host verdict can complete or dispute an existing report.
+        // A second model report must not win a race by claiming to be a checker.
+        const prior = content.feedback;
+        const corroborated = origin === "host" && feedback.quality !== "unknown"
+          && prior.executionId === feedback.executionId && prior.exposure === feedback.exposure
+          && Array.isArray(prior.evidenceRefs) && prior.evidenceRefs.some(ref => feedback.evidenceRefs.includes(ref));
+        if (!corroborated) return workflowFailure("workflow_feedback_already_recorded", "This use already has a final model report");
+      }
+    }
+
+    if (content.type !== "workflow_improvement_use" || !record(content.use) || content.use.useId !== feedback.useId) continue;
+
+    const parsed = parseContent(content);
+    const status = visibility.get(asset.versionId);
+    if (matched || status === "forgotten" || status === "unknown" || workflowAssetSelfVisibility(state, asset.versionId) !== "available"
+      || !parsed.ok || parsed.value.type !== "workflow_improvement_use" || workflowImprovementRecordId(parsed.value) !== asset.versionId
+      || contentHashOf(parsed.value) !== asset.contentHash || !workflowFeedbackMatchesUse(feedback, parsed.value)) {
+      return workflowFailure("workflow_use_unavailable", "Feedback requires one retained use with the original version, session and task");
+    }
+    matched = true;
+  }
+
+  return matched ? undefined : workflowFailure("workflow_use_unavailable", "The frozen use is no longer available");
+}
+
 /** Shared Board remains the only writer. These data records never create an active pointer. */
 export async function saveWorkflowImprovementRecord(store: BoardStore, content: WorkflowImprovementBoardContent, issuedAt: string,
-  mayCommit?: () => boolean): Promise<WorkflowLearningResult<{ readonly versionId: string }>> {
+  mayCommit?: () => boolean, origin: FeedbackOrigin = "host"): Promise<WorkflowLearningResult<{ readonly versionId: string }>> {
   const parsed = parseContent(content);
   if (!parsed.ok) return parsed;
 
@@ -49,6 +94,11 @@ export async function saveWorkflowImprovementRecord(store: BoardStore, content: 
     && previous.contentHash === hash && contentHashOf(previous.content) === hash
     ? { ok: true, value: { versionId } } : workflowFailure("workflow_improvement_conflict", "An immutable record differs or was withdrawn");
 
+  if (content.type === "workflow_improvement_feedback") {
+    const conflict = feedbackConflict(loaded.state, content.feedback, origin);
+    if (conflict !== undefined) return conflict;
+  }
+
   const proposalId = `proposal:${versionId}`;
   const commands: readonly BoardCommand[] = [
     { type: "submit_proposal", commandId: `${proposalId}:submit`, issuedAt, proposal: {
@@ -68,14 +118,16 @@ export async function saveWorkflowImprovementRecord(store: BoardStore, content: 
   return { ok: true, value: { versionId } };
 }
 
-export async function commitWorkflowImprovementRecord(boardRoot: string, content: WorkflowImprovementBoardContent, issuedAt: string, signal?: AbortSignal) {
-  const saved = await withBoardWriter(boardRoot, store => saveWorkflowImprovementRecord(store, content, issuedAt, () => signal?.aborted !== true));
+export async function commitWorkflowImprovementRecord(boardRoot: string, content: WorkflowImprovementBoardContent, issuedAt: string,
+  signal?: AbortSignal, origin: FeedbackOrigin = "host") {
+  const saved = await withBoardWriter(boardRoot, store => saveWorkflowImprovementRecord(store, content, issuedAt, () => signal?.aborted !== true, origin));
   return "reason" in saved ? workflowFailure(saved.reason, saved.detail) : saved;
 }
 
 /** Selection and use commit share a snapshot; a late correction cannot be missed at the handoff. */
 export async function commitWorkflowImprovementUse(boardRoot: string, record: WorkflowImprovementUseRecord, issuedAt: string, signal?: AbortSignal,
-  dispatchPolicy?: WorkflowImprovementDispatchPolicy, centralScope?: string) {
+  dispatchPolicy?: WorkflowImprovementDispatchPolicy, centralScope?: string,
+  selection: WorkflowImprovementSelection = { versionId: record.use.versionId }) {
   const saved = await withBoardWriter(boardRoot, async (store): Promise<WorkflowLearningResult<WorkflowImprovementAdoption>> => {
     if (signal?.aborted) return workflowFailure("cancelled", "The handoff closed before adoption");
 
@@ -90,8 +142,8 @@ export async function commitWorkflowImprovementUse(boardRoot: string, record: Wo
 
     if (policy?.ok && policy.value.kind !== "allowed") return workflowFailure("workflow_improvement_dispatch_deferred", "Current host governance does not allow this handoff");
 
-    const current = selectWorkflowImprovement(view.value, record.use.task, { versionId: record.use.versionId });
-    if (current === undefined) return workflowFailure("workflow_improvement_handoff_stale", "The selected procedure no longer meets the current lineage, correction floor or observed standing");
+    const current = selectWorkflowImprovement(view.value, record.use.task, selection);
+    if (current?.versionId !== record.use.versionId) return workflowFailure("workflow_improvement_handoff_stale", "The selected procedure no longer meets the current lineage, correction floor or observed standing");
 
     const written = await saveWorkflowImprovementRecord(store, record, issuedAt, () => signal?.aborted !== true);
 
@@ -129,7 +181,9 @@ export async function commitWorkflowImprovementRevision(boardRoot: string, artif
     const latest = latestWorkflowImprovement(view.value.versions, artifact.opportunity);
     if (latest?.versionId !== artifact.parentVersionId) return workflowFailure("workflow_improvement_stale_parent", "A newer problem revision committed before this worker");
 
-    if (!workflowCorrectionAllows(view.value.versions, view.value.opportunities, artifact.opportunity, artifact.parentVersionId)) {
+    const corrections = workflowCorrectionPolicy(view.value);
+    if (artifact.evidence.some(item => corrections.retired.has(item.ref))
+      || !corrections.allows(artifact.opportunity, artifact.parentVersionId)) {
       return workflowFailure("workflow_correction_pending", "A later correction must be incorporated before publishing older research");
     }
 
@@ -257,8 +311,7 @@ export function workflowImprovementsFromBoard(state: BoardState, scope: string, 
 
   for (const item of retainedFeedback) {
     const use = uses.find(candidate => candidate.use.useId === item.useId);
-    if (use === undefined || item.versionId !== use.use.versionId || contentHashOf(item.task) !== contentHashOf(use.use.task)
-      || !item.executionId.startsWith(`${use.sessionId}/`)) {
+    if (use === undefined || !workflowFeedbackMatchesUse(item, use)) {
       return workflowFailure("workflow_improvement_corrupt", "Feedback differs from its real session, frozen version or task contract");
     }
   }

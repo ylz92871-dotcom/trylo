@@ -54,6 +54,7 @@ export function buildCheckerPrompt(input: CheckerPromptInput): CheckV2Result<str
     "source 必须是 CommonJS：module.exports = function(input) { ... }; 接收 JSON CheckInput，返回严格 {status:'pass'|'fail'|'not_applicable',findings:[{requirementRef,message}]}。",
     "仅 fail 必须有1到16条 findings，每条必须引用 input.task.requirementRef；pass/not_applicable 的 findings 必须为空。消息最多512字符。",
     "input 包含 task:{instruction,requirementRef,requirementDigest},phase,output，可有 tool:{name,args,result}；检查只使用这些宿主事实，不能 require/import/process/文件/网络/动态代码。",
+    "若验收要求精确整数运算，安全整数要在运算前转为 BigInt 并精确比较，避免中间结果被 Number 舍入。输入本身的原始整数值无法可靠确定时，如实返回 not_applicable，不用舍入值判定通过或不合格。返回值仍须为 JSON。",
     "检查器抛错、超时或输出坏协议属于 checker_error，绝不等同被检查对象不合格。正常不合格必须显式返回 fail。",
     "sourceRefs 必须是经历 id、requirements.ref 或 assessment.sourceRef 中真实出现的引用；不能自造来源或声称新权限。",
     "如在修改已有方法，保留未被明确纠正的原验收要求，只对有证据的问题改动，并使用宿主提供的父版本坐标。",

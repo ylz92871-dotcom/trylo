@@ -36,14 +36,15 @@ export function journalSkillExperience(input: {
   if (!Number.isSafeInteger(maxChars) || maxChars < 2048 || maxChars > 40_000) throw new Error("hermes_experience_budget_invalid");
 
   const records = journalExperiencePrefix(input.records, input.source), start = journalSourceStart(records, input.source);
-  const historySequences = new Set(records.filter(record => record.type === "transcript_item").map(record => record.payload.sequence));
-  const history = input.history.filter(item => historySequences.has(item.sequence));
+  const turns = new Map(records.flatMap(record => record.type === "transcript_item" && typeof record.payload.sequence === "number"
+    ? [[record.payload.sequence, record.turnId] as const] : []));
+  const history = input.history.filter(item => turns.has(item.sequence));
   const priorRecords = records.filter(record => record.sequence < start);
   const priorSequences = new Set(priorRecords.filter(record => record.type === "transcript_item").map(record => record.payload.sequence));
   const priorHistory = history.filter(item => priorSequences.has(item.sequence));
   const tasks = journalDelegatedTasks(records, history), priorTasks = journalDelegatedTasks(priorRecords, priorHistory);
   const priorChildren = delegatedTaskExperiences(priorRecords, input.source.sessionId, priorTasks);
-  const priorLoadedSkills = [...new Set([...names(skillExperience(priorHistory)), ...childNames(priorChildren)])].slice(-32);
+  const priorLoadedSkills = [...new Set([...names(skillExperience(priorHistory, undefined, turns)), ...childNames(priorChildren)])].slice(-32);
   const priorProvidedSkills = [...new Set(childProvidedNames(priorChildren))].slice(-32);
   const children = [...delegatedTaskExperiences(records, input.source.sessionId, tasks)];
   const totalChildren = children.length;
@@ -70,7 +71,7 @@ export function journalSkillExperience(input: {
 
   if (totalChildren === 0) {
     const overhead = JSON.stringify(permanent).length - 1;
-    return { experience: { ...skillExperience(history, maxChars - overhead), ...permanent }, priorLoadedSkills, priorProvidedSkills, sourceContext };
+    return { experience: { ...skillExperience(history, maxChars - overhead, turns), ...permanent }, priorLoadedSkills, priorProvidedSkills, sourceContext };
   }
 
   const childBudget = Math.min(16_000, maxChars - 1023 - JSON.stringify(permanent).length + 1);
@@ -80,5 +81,5 @@ export function journalSkillExperience(input: {
   const extras = { ...permanent, ...childFields() };
   const parentBudget = maxChars - JSON.stringify(extras).length + 1;
 
-  return { experience: { ...skillExperience(history, parentBudget), ...extras }, priorLoadedSkills, priorProvidedSkills, sourceContext };
+  return { experience: { ...skillExperience(history, parentBudget, turns), ...extras }, priorLoadedSkills, priorProvidedSkills, sourceContext };
 }

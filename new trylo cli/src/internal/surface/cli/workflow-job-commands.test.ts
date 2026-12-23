@@ -51,6 +51,30 @@ function classifyInput(ctx: CliContext) {
     turnId: `input:${promptHash}`, promptHash, allowance: { grantId: "classify-op-grant", maxCalls: 1, maxTokens: 4000 } };
 }
 
+test("terminal job queries show real pending state without dumping the input or changing JSON", async () => fixture(async (ctx, output) => {
+  const tty = { ...ctx, stdoutIsTty: true, env: { ...ctx.env, NO_COLOR: "1" } };
+  const boardRoot = workflowBoardRoot(ctx), issuedAt = new Date(0).toISOString();
+  const read = async (args: readonly string[], human = true) => {
+    assert.equal(await handleWorkflowLearning(human ? tty : ctx, args), EXIT_CODES.OK);
+    return output.splice(0).join("");
+  };
+  assert.match(await read(["jobs"]), /暂无/);
+  assert.ok((await enqueueWorkflowLearningJob({ boardRoot, input: classifyInput(ctx), issuedAt })).ok);
+  const queued = await read(["jobs"]);
+  assert.match(queued, /排队/);
+  assert.match(queued, /classify-op/);
+  assert.match(queued, /trylo workflow job /);
+  assert.doesNotMatch(queued, /promptHash|\x1b|classify-op-grant/);
+  assert.equal(await read(["jobs", "--json"]), await read(["jobs"], false));
+  assert.ok((await claimWorkflowLearningJob({ boardRoot, jobId: "classify-op", issuedAt })).ok);
+  const running = await read(["job", "classify-op"]);
+  assert.match(running, /运行中/);
+  assert.match(running, /session-op/);
+  assert.equal(await read(["job", "classify-op", "--json"]), await read(["job", "classify-op"], false));
+  assert.equal(await handleWorkflowLearning(tty, ["job", "missing"]), EXIT_CODES.CONFIG);
+  assert.match(output.join(""), /job_not_found/);
+}));
+
 test("operator verbs route through the learning boundary and execution flags are refused", () => {
   for (const verb of ["jobs", "job", "recover", "retry", "work", "learn-session"]) assert.equal(parseWorkflow([verb]).kind, "workflow_learning");
   assert.equal(parseWorkflowProviderFlags(["--provider", "fixture"]).ok, true);

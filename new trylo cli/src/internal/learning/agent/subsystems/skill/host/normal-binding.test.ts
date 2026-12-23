@@ -7,6 +7,32 @@ const profile: HermesToolProfile = { name: "normal", command: "python", args: []
   allowedTools: ["mcp__normal__skills_list", "mcp__normal__skill_view"] };
 const nativePrompt = "Load with skill_view(name).\n<available_skills>\n  - current: current procedure\n</available_skills>";
 
+test("discovery passes both kinds of tentative evidence and current exclusions in one scoped read", async () => {
+  const version = (name: string) => ({ name, instructionHash: "a".repeat(64) });
+  const outcomes = { passed: [version("current")], caution: [version("fragile")], withheld: [version("obsolete")] };
+  let reads = 0;
+  const binding = bindHermesNormalContext(profile, { async context(input) {
+    assert.deepEqual(input, { ...outcomes, maxPromptChars: 15_000, availableTools: profile.allowedTools, availableToolsets: [] });
+    return { ok: true, prompt: nativePrompt, upstreamPromptHash: "sha256:" + "0".repeat(64) };
+  }, recordView: async () => ({ ok: true }) }, () => { throw new Error("unexpected warning"); }, async () => {
+    reads++;
+    return outcomes;
+  });
+  assert.equal(await binding.promptForTools([]), "");
+  assert.equal(reads, 0);
+  assert.match(await binding.promptForTools(profile.allowedTools), /current procedure/);
+  assert.equal(reads, 1);
+});
+
+test("a legacy exclusions-only binding still filters failed versions and offers other skills", async () => {
+  const withheld = [{ name: "superseded", instructionHash: "f".repeat(64) }];
+  const binding = bindHermesNormalContext(profile, { async context(input) {
+    assert.deepEqual(input?.withheld, withheld);
+    return { ok: true, prompt: nativePrompt, upstreamPromptHash: "sha256:" + "0".repeat(64) };
+  }, recordView: async () => ({ ok: true }) }, () => { throw new Error("unexpected warning"); }, async () => withheld);
+  assert.match(await binding.promptForTools(profile.allowedTools), /current procedure/);
+});
+
 test("mounted binding forwards exact visibility only when both native read tools survived selection", async () => {
   let calls = 0;
   const binding = bindHermesNormalContext(profile, { async context(input, signal) {

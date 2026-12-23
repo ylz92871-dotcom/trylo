@@ -8,6 +8,17 @@ import {
 import type { ValidateErr, ValidateFailureCode, ValidateResult } from "./result.js";
 
 export function parseEnvelope(value: unknown): ValidateResult {
+  return parseEnvelopeWithLimit(value, MAX_PAYLOAD_BYTES);
+}
+
+/** Committed native journal events can contain the complete tool input or a
+ * member update. These bodies never relax the public transport limit. */
+export function parseJournalEnvelope(value: unknown): ValidateResult {
+  const nativeBody = isRecord(value) && (value.kind === "tool_use" || value.kind === "subagent_update");
+  return parseEnvelopeWithLimit(value, nativeBody ? Infinity : MAX_PAYLOAD_BYTES);
+}
+
+function parseEnvelopeWithLimit(value: unknown, maximumPayloadBytes: number): ValidateResult {
   if (!isRecord(value)) {
     return fail("not_object");
   }
@@ -41,7 +52,7 @@ export function parseEnvelope(value: unknown): ValidateResult {
     return fail("invalid_kind");
   }
 
-  const payload = parsePayload(value.payload);
+  const payload = parsePayload(value.payload, maximumPayloadBytes);
   if (payload === "too_large") {
     return fail("payload_too_large");
   }
@@ -92,13 +103,12 @@ export function freezeEnvelope(envelope: Envelope): Envelope {
   return Object.freeze(envelope);
 }
 
-function parsePayload(value: unknown): JsonObject | "too_large" | undefined {
+function parsePayload(value: unknown, maximumBytes: number): JsonObject | "too_large" | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
 
-  const size = Buffer.byteLength(JSON.stringify(value), "utf8");
-  if (size > MAX_PAYLOAD_BYTES) {
+  if (maximumBytes !== Infinity && Buffer.byteLength(JSON.stringify(value), "utf8") > maximumBytes) {
     return "too_large";
   }
 

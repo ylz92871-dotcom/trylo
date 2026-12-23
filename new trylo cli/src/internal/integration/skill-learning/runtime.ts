@@ -1,7 +1,8 @@
 import { admitContentEvidence } from "../contract/gateway.js";
 import { canonicalJson } from "../../learning/control/hash.js";
 import { selectSkillCandidate } from "./candidate.js";
-import { completeSkillTrialJob, startSkillTrialJob } from "./trial-job.js";
+import { matchesFirstTrial } from "./first-trial.js";
+import { completeSkillTrialJob, skillTrialBlocker, startSkillTrialJob } from "./trial-job.js";
 import { applySkillCommand, applySkillFeedback, loadSkillBoard, prepareSkillTrial, SkillBoardError, skillCandidateScope } from "./board.js";
 import type { SkillCandidate, SkillLearningDependencies, SkillLearningGrant, SkillLearningResult, SkillLearningUsage, SkillOpportunity, SkillTrialResult } from "./runtime-contract.js";
 
@@ -131,11 +132,16 @@ async function admitTrial(deps: SkillLearningDependencies, candidate: SkillCandi
   issuedAt: string, usage: SkillLearningUsage): Promise<SkillLearningResult> {
   const evidence = trial.evidence;
   if (evidence.proposalId !== candidate.draft.id || evidence.candidateRef !== candidate.versionId
-    || evidence.replay.candidateRef !== candidate.versionId || evidence.generatorRoleId === evidence.evaluatorRoleId) {
+    || evidence.baselineRef !== evidence.replay.baselineRef
+    || (candidate.baselineVersionId !== undefined && evidence.baselineRef !== candidate.baselineVersionId)
+    || evidence.replay.candidateRef !== candidate.versionId || evidence.generatorRoleId === evidence.evaluatorRoleId
+    || !matchesFirstTrial(candidate, evidence)) {
     return result("failed", "trial_binding_mismatch", usage, candidate);
   }
 
   if (evidence.verdict !== "recommend_shadow" || !evidence.externalPass || !evidence.shadowRecommended) {
+    const beforeRejection = skillTrialBlocker(await loadSkillBoard(deps.board), candidate);
+    if (beforeRejection !== undefined) return result("waiting", beforeRejection, usage, candidate);
     await applySkillCommand(deps.board, { type: "reject", proposalId: candidate.draft.id, commandId: `${candidate.draft.id}:reject`, issuedAt, reason: evidence.verdict });
     return result("waiting", "trial_rejected", usage, candidate);
   }
@@ -146,8 +152,13 @@ async function admitTrial(deps: SkillLearningDependencies, candidate: SkillCandi
     failureSamples: candidate.draft.negativeExamples.map(item => item.episodeId) });
   if (!mapped.ok) return result("failed", mapped.reason, usage, candidate);
 
+  // The evaluator and authority may both yield to a newer revision or correction.
+  const beforeEvidence = skillTrialBlocker(await loadSkillBoard(deps.board), candidate);
+  if (beforeEvidence !== undefined) return result("waiting", beforeEvidence, usage, candidate);
   for (const command of mapped.value) await applySkillCommand(deps.board, command);
 
+  const beforeShadow = skillTrialBlocker(await loadSkillBoard(deps.board), candidate);
+  if (beforeShadow !== undefined) return result("waiting", beforeShadow, usage, candidate);
   await applySkillCommand(deps.board, { type: "enter_shadow", commandId: `${candidate.draft.id}:shadow`, issuedAt,
     proposalId: candidate.draft.id, versionId: candidate.versionId });
 

@@ -1,4 +1,6 @@
 import { type ChildProcess } from "node:child_process";
+import { emitWarning } from "node:process";
+import { terminateProcessTree, type TreeKillDeps } from "./process-tree.js";
 
 import type { ProcessSessionEndReason, ProcessSessionStatus } from "../../ports/process-session.js";
 import { isTerminalProcessStatus } from "../../ports/process-session.js";
@@ -65,6 +67,7 @@ export type PtySidecarHostOptions = {
   readonly helperPath: string;
   readonly spawnHelper: (helperPath: string) => ChildProcess;
   readonly now: () => number;
+  readonly treeKill: TreeKillDeps;
 };
 
 export type PtySidecarHost = {
@@ -85,7 +88,7 @@ export type PtySidecarHost = {
   get(sessionId: string): PtySessionRecord | undefined;
   /** Every session with a terminal state, from this or a previous helper. */
   terminalSessions(): ReadonlyArray<PtySessionRecord>;
-  shutdown(): void;
+  shutdown(): Promise<void>;
 };
 
 /**
@@ -119,6 +122,9 @@ export function terminalize(
  */
 export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecarHost {
   let sidecar: PtySidecar | undefined;
+  let connecting: Promise<PtySidecar> | undefined;
+  let reaping: Promise<void> = Promise.resolve();
+  let closed = false;
   let waiters: Array<{ resolve: () => void; reject: (reason: Error) => void }> = [];
   /**
    * Terminal sessions outlive the helper that reported them. Keyed by id, and
@@ -142,20 +148,21 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
     }
   };
 
-  const failAll = (reason: string): void => {
-    const current = sidecar;
-
+  const failAll = (current: PtySidecar, reason: string): void => {
+    if (sidecar !== current) return;
     sidecar = undefined;
+    reaping = reapHelper(current.child, options.treeKill);
+    // Background exits observe the rejection immediately. The same rejected
+    // cleanup remains available to shutdown and replacement acquisition.
+    void reaping.catch(error => {
+      emitWarning(error instanceof Error ? error.message : String(error), { code: "pty_cleanup_failed" });
+    });
 
     for (const waiter of waiters) {
       waiter.reject(new Error(`PTY helper: ${reason}`));
     }
 
     waiters = [];
-
-    if (current === undefined) {
-      return;
-    }
 
     // Marked *and retained*, not cleared. The earlier version marked them and
     // then dropped the only structure holding them, so the state existed and
@@ -169,11 +176,12 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
   };
 
   const onFrame = (current: PtySidecar, type: number, payload: Buffer): void => {
+    if (sidecar !== current) return;
     switch (type) {
       case PTY_EVENT.hello: {
         const hello = parsePtyHello(payload);
         if (hello === undefined) {
-          failAll("the hello frame could not be parsed, so it is not speaking this protocol");
+          failAll(current, "the hello frame could not be parsed, so it is not speaking this protocol");
           return;
         }
 
@@ -197,6 +205,7 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
         const record = current.sessions.get(ready.id);
         if (record !== undefined) {
           record.pid = ready.pid;
+          for (const wake of [...record.waiters]) wake();
         }
 
         return;
@@ -250,12 +259,12 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
       case PTY_EVENT.error: {
         const error = parsePtyError(payload);
         if (error === undefined) {
-          failAll("an error frame could not be parsed, so it is not speaking this protocol");
+          failAll(current, "an error frame could not be parsed, so it is not speaking this protocol");
           return;
         }
 
         if (error.code === "pty_protocol_mismatch") {
-          failAll(`protocol mismatch: ${error.message}`);
+          failAll(current, `protocol mismatch: ${error.message}`);
           return;
         }
 
@@ -281,11 +290,9 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
     }
   };
 
-  const ready = async (): Promise<PtySidecar> => {
-    if (sidecar !== undefined) {
-      return sidecar;
-    }
-
+  const launch = async (): Promise<PtySidecar> => {
+    await reaping;
+    if (closed) throw new Error("PTY helper: the owner shut down");
     const child = options.spawnHelper(options.helperPath);
     const current: PtySidecar = { child, sessions: new Map(), protocol: 0, version: "unknown" };
     const decode = createFrameDecoder(
@@ -293,23 +300,22 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
         onFrame(current, frame.type, frame.payload);
       },
       (reason) => {
-        failAll(reason);
+        failAll(current, reason);
       },
     );
 
     child.stdout?.on("data", decode);
     child.stderr?.resume();
-    child.stdin?.on("error", () => {
-      // The pipe broke. `close` on the child carries the real end, and handling
-      // both would report one death twice.
-    });
+    child.stdin?.on("error", error => failAll(current, `the helper input pipe closed: ${error.message}`));
+    child.stdout?.on("error", error => failAll(current, `the helper output pipe closed: ${error.message}`));
+    child.once("exit", code => failAll(current, `the helper exited with code ${code ?? -1}`));
     child.once("error", (err: Error) => {
-      failAll(`the helper could not be started: ${err.message}`);
+      failAll(current, `the helper could not be started: ${err.message}`);
     });
     child.once("close", (code) => {
       // Its stdin closing is what makes the helper kill what it owns, so by the
       // time this arrives those processes are already gone.
-      failAll(`the helper exited with code ${code ?? -1}`);
+      failAll(current, `the helper exited with code ${code ?? -1}`);
     });
     sidecar = current;
 
@@ -317,12 +323,19 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
       waiters.push({ resolve, reject });
     });
 
-    child.stdin?.write(encodeJsonFrame(PTY_OP.hello, { protocol: PTY_PROTOCOL_VERSION }));
-    await handshake;
+    const deadline = setTimeout(() => failAll(current, "the helper did not complete its handshake"), 10_000);
+    try {
+      if (child.stdin === null) failAll(current, "the helper has no command pipe");
+      else child.stdin.write(encodeJsonFrame(PTY_OP.hello, { protocol: PTY_PROTOCOL_VERSION }));
+      await handshake;
+    } finally {
+      clearTimeout(deadline);
+    }
 
+    if (sidecar !== current) throw new Error("PTY helper: connection ended during startup");
     if (current.protocol !== PTY_PROTOCOL_VERSION) {
       const detail = `helper ${current.version} speaks protocol ${current.protocol}, this build speaks ${PTY_PROTOCOL_VERSION}`;
-      failAll(detail);
+      failAll(current, detail);
       throw new Error(`pty_protocol_mismatch: ${detail}`);
     }
 
@@ -330,7 +343,13 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
   };
 
   return {
-    ready,
+    ready() {
+      if (closed) return Promise.reject(new Error("PTY helper: the owner shut down"));
+      if (connecting !== undefined) return connecting;
+      if (sidecar !== undefined) return Promise.resolve(sidecar);
+      connecting = launch().finally(() => { connecting = undefined; });
+      return connecting;
+    },
     send(frame: Buffer): void {
       sidecar?.child.stdin?.write(frame);
     },
@@ -347,40 +366,26 @@ export function createPtySidecarHost(options: PtySidecarHostOptions): PtySidecar
     terminalSessions(): ReadonlyArray<PtySessionRecord> {
       return [...retired.values()];
     },
-    shutdown(): void {
-      const current = sidecar;
-
-      sidecar = undefined;
-
-      for (const waiter of waiters) {
-        waiter.reject(new Error("PTY helper: the owner shut down"));
-      }
-
-      waiters = [];
-
-      if (current === undefined) {
-        return;
-      }
-
-      // Closing the helper's stdin *is* the shutdown: it kills every session it
-      // owns on the way out, which is stronger than asking each one politely.
-      current.child.stdin?.end();
-      current.child.kill();
-
-      for (const record of current.sessions.values()) {
-        terminalize(
-          record,
-          { kind: "lost", reason: "the session owner went away before the process ended" },
-          options.now,
-        );
-      }
-
-      // Cleared here and only here: the owner is gone, so there is nobody left
-      // to ask. Everywhere else a terminal session stays readable.
-      current.sessions.clear();
+    async shutdown(): Promise<void> {
+      closed = true;
+      if (sidecar !== undefined) failAll(sidecar, "the session owner went away before the process ended");
       retired.clear();
+      await reaping;
     },
   };
+}
+
+async function reapHelper(child: ChildProcess, treeKill: TreeKillDeps): Promise<void> {
+  try {
+    const result = await terminateProcessTree(child, treeKill, { includeExitedGroup: true });
+    if (!result.ok) throw new Error(`${result.code}: ${result.message}`);
+  } catch (error) {
+    throw new Error(`pty_cleanup_failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  } finally {
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }
 }
 
 /** The frame ceiling, re-exported so the registry can refuse an oversized write. */

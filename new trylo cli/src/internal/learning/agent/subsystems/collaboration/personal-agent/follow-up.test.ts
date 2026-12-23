@@ -44,6 +44,36 @@ async function fixture() {
   return { state: () => state, experience, publish, dispatch };
 }
 
+test("current team dispatches are visible before paging repeated PA continuations", async () => {
+  const h = await fixture(), member = await h.publish("handoff", "Include the source.");
+  const pa = { kind: "personal_agent", experienceKey: "trylo.personal_agent.v1" } as const;
+  const current = h.state().learningIssues![0]!;
+  const plan = await h.experience.publishExperience({ issueId: current.issueId, owner: pa, familyId: "allocation", situation: "Assign work.",
+    responsibilities: ["assign"], practice: "Require a versioned handoff.", sourceRefs: ["report:follow-up"] });
+  assert.ok(plan.ok);
+  for (const round of [1, 2]) {
+    assert.ok((await h.experience.recordDispatch({ receiptId: `pa:${round}`, owner: pa, versionIds: [plan.versionId], recordedAt: NOW,
+      boundary: { executionId: "execution:pa", taskId: "task:parent", round, role: "personal_agent",
+        configurationRef: "personal-agent:v1", requestId: `request:pa:${round}` } })).ok);
+  }
+  await h.dispatch("child", "task:child", [member], "team:current");
+  const input = { scope, currentTaskId: "task:parent", currentTeamRunId: "team:current", limit: 2 };
+  const first = collaborationFollowUp(h.state(), input);
+  assert.equal(first.totalPending, 3);
+  assert.deepEqual(first.items.map(item => item.usageReceiptId), ["child", "pa:1"]);
+  const second = collaborationFollowUp(h.state(), { ...input, afterReceiptId: first.page.nextAfterReceiptId! });
+  assert.deepEqual(second.items.map(item => item.usageReceiptId), ["pa:2"]);
+});
+
+test("the same task name reused in a different frozen team cannot outrank current member work", async () => {
+  const h = await fixture(), member = await h.publish("handoff", "Include the source.");
+  await h.dispatch("previous", "task:reused", [member], "team:previous");
+  await h.dispatch("current", "task:reused", [member], "team:current");
+  const page = collaborationFollowUp(h.state(), { scope, currentTaskId: "task:reused", currentTeamRunId: "team:current" });
+  assert.equal(page.currentTaskPending, 1);
+  assert.deepEqual(page.items.map(item => item.usageReceiptId), ["current", "previous"]);
+});
+
 test("pending actual uses survive recent-receipt truncation and page across tasks without rewriting evidence", async () => {
   const h = await fixture(), oldVersion = await h.publish("handoff", "Include the original source.");
 

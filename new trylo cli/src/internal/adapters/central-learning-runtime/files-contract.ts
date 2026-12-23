@@ -1,5 +1,5 @@
 import { fields, identity, sequence, text } from "../../validation/json-shape.js";
-import { isCanonicalRuntimeRoot, isRuntimeConfiguration, isRuntimeWake, runtimeSourceWorkspaceRoots,
+import { isCanonicalRuntimeRoot, isRuntimeConfiguration, isRuntimeWake, MAX_RUNTIME_WAKE_REFS, runtimeSourceWorkspaceRoots,
   runtimeSourceWorkspaceRootsMatchScope, type CentralRuntimeScope } from "./contracts.js";
 
 export { canonicalRuntimeRoot, runtimePathIdentity } from "./contracts.js";
@@ -9,6 +9,8 @@ export type RuntimeIntent = {
   readonly enabled: boolean; readonly configuration: Readonly<Record<string, unknown>>;
   readonly wakeSequence: number; readonly consumedSequence: number;
   readonly wakeReason: string; readonly sourceRefs: readonly string[];
+  /** Remaining source references after the next bounded driver batch. */
+  readonly sourceBacklog?: readonly string[];
   readonly sourceWorkspaceRoots?: readonly string[];
   /** Absent in legacy intents; automatic recovery must never guess an old pause. */
   readonly recoveryPolicy?: "eligible" | "paused";
@@ -54,11 +56,15 @@ export function runtimeSuccess(): RuntimeResult<true> { return { ok: true, value
 
 export function isRuntimeIntent(value: unknown): value is RuntimeIntent {
   return storedFields(value, ["schemaVersion", "homeRoot", "workspaceRoot", "enabled", "configuration", "wakeSequence",
-    "consumedSequence", "wakeReason", "sourceRefs"], ["sourceWorkspaceRoots", "recoveryPolicy"])
+    "consumedSequence", "wakeReason", "sourceRefs"], ["sourceWorkspaceRoots", "recoveryPolicy", "sourceBacklog"])
     && value.schemaVersion === 1 && isCanonicalRuntimeRoot(value.homeRoot) && isCanonicalRuntimeRoot(value.workspaceRoot)
     && typeof value.enabled === "boolean" && isRuntimeConfiguration(value.configuration)
     && sequence(value.wakeSequence) && sequence(value.consumedSequence) && value.consumedSequence <= value.wakeSequence
     && isRuntimeWake({ reason: value.wakeReason, sourceRefs: value.sourceRefs })
+    && (!Object.hasOwn(value, "sourceBacklog") || value.wakeSequence > value.consumedSequence
+      && Array.isArray(value.sourceRefs) && value.sourceRefs.length === MAX_RUNTIME_WAKE_REFS
+      && Array.isArray(value.sourceBacklog) && value.sourceBacklog.length > 0
+      && Object.keys(value.sourceBacklog).length === value.sourceBacklog.length && value.sourceBacklog.every(ref => text(ref, 512)))
     && (!Object.hasOwn(value, "recoveryPolicy") || value.recoveryPolicy === "eligible" || value.recoveryPolicy === "paused")
     && (!Object.hasOwn(value, "sourceWorkspaceRoots") || runtimeSourceWorkspaceRoots(value.sourceWorkspaceRoots)
       && runtimeSourceWorkspaceRootsMatchScope(value.sourceWorkspaceRoots, value.workspaceRoot));

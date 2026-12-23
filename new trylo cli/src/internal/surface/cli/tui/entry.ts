@@ -3,8 +3,11 @@ import type { SessionLearningOptions } from "../session-learning-options.js";
 import { EXIT_CODES, type ExitCode } from "../../../protocol/cli-stream.js";
 import type { CliContext } from "../context.js";
 import { handleRepl } from "../repl.js";
-import { reportFailure, runOneTurn, type RunScaffold } from "../run-command.js";
+import { reportFailure, type RunScaffold } from "../run-command.js";
 import type { CliSink } from "../render.js";
+import { runInteractiveWork, type WorkIntent } from "../interactive-work.js";
+import { workMenu, restoreWork } from "./work-menu.js";
+import { parseWorkCommand } from "./work-commands.js";
 import { parseSlash } from "../slash.js";
 import { newTuiSessionOptions, openTuiSession, tuiSlash } from "./slash-actions.js";
 import { readMultiLine } from "../multiline.js";
@@ -20,8 +23,9 @@ import { createMidRunInput, type MidRunInputFactory } from "./mid-run-input.js";
 import { wireComposer } from "./composer-wiring.js";
 import { answerQuestionInput } from "../question-input.js";
 import { tuiTurn, type TuiTurnRunner } from "./turn.js";
-import { colorPaint, colorsEnabled, noPaint, type TuiPaint } from "./theme.js";
-import { fitText, projectName } from "./text.js";
+import type { TuiPaint } from "./theme.js";
+import { createThemeSession } from "./theme-picker.js";
+import { fitText, projectName, singleLine } from "./text.js";
 
 // The runner contract moved to `turn.ts` with the per-turn execution itself; the
 // entry re-exports it because the shell's callers have always named it here.
@@ -113,6 +117,9 @@ export async function handleTui(
   hubRef?: { current?: InterruptHub | undefined },
   learningOptions: SessionLearningOptions = {},
 ): Promise<ExitCode> {
+  const theme = io.theme ?? createThemeSession(ctx);
+  const paint = io.paint ?? theme.paint;
+  io = { ...io, paint, theme };
   const options = newTuiSessionOptions(ctx.newId("repl"), learning, learningOptions);
   const startup = await runConnectionStartup(ctx, io, options, (openOptions) =>
     openTuiSession(ctx, io, openOptions),
@@ -127,10 +134,10 @@ export async function handleTui(
     hubRef.current = hub;
   }
 
-  const paint = paintFor(ctx);
-
-  // Keep the opening compact; the prompt loop owns the live status beneath it.
-  io.write(`${openingLines(startup.scaffold, io.size().columns, paint).join("\n")}\n`);
+  // Readline hosts have no redraw surface. Raw terminals draw the home view with the draft.
+  if (io.captureView === undefined) {
+    io.write(`${openingLines(startup.scaffold, io.size().columns, paint).join("\n")}\n`);
+  }
   let scaffold = startup.scaffold;
 
   try {
@@ -140,18 +147,6 @@ export async function handleTui(
   } finally {
     await scaffold.close();
   }
-}
-
-/**
- * How the shell paints a line: with colour on a terminal that wants it, and
- * with nothing at all anywhere else.
- *
- * The decision is made once, here, and handed down — the state machine and the
- * renderer never ask. That is what keeps the frame a pure function of the turn
- * rather than of the machine it happens to be running on.
- */
-function paintFor(ctx: CliContext): TuiPaint {
-  return colorsEnabled(ctx.env, ctx.stdinIsTty) ? colorPaint() : noPaint;
 }
 
 /** The project and model first, then the operations needed to start typing. */
@@ -165,24 +160,15 @@ function openingLines(
   // type, not after the first answer comes back wrong.
   return [
     paint("user", fitText(`Trylo · ${projectName(scaffold.workspaceRoot)} · ${scaffold.providerId}/${scaffold.model}`, columns - 1)),
-    paint("system", fitText("输入需求即可开始 · / 命令 · /models 模型 · /settings 设置", columns - 1)),
+    paint("system", fitText("/ 命令 · /workflow 工作流 · /tasks 任务 · /models 模型 · /settings 设置", columns - 1)),
     paint("system", fitText("Enter 发送 · \\ + Enter 换行 · Ctrl+R 历史 · Ctrl+G 编辑 · /exit 退出", columns - 1)),
     "",
   ];
 }
 
 function realTurnRunner(ctx: CliContext): TuiTurnRunner {
-  return (scaffold, text, sink, cancel, pendingInput) =>
-    runOneTurn(
-      ctx,
-      { ...scaffold, format: "stream-json" },
-      text,
-      sink,
-      "interactive",
-      {},
-      cancel,
-      pendingInput,
-    );
+  return (scaffold, text, sink, signal, pending, intent) =>
+    runInteractiveWork(ctx, { scaffold, text, sink, signal, pending, intent });
 }
 
 function factsOf(scaffold: RunScaffold): TuiFacts {
@@ -211,10 +197,11 @@ async function tuiLoop(
   idleDispatch?: IdleDispatchSource,
 ): Promise<TuiStop> {
   let scaffold = start;
-  let state = emptyTuiState(factsOf(scaffold));
+  let state = await restoreWork(ctx, io, scaffold, emptyTuiState(factsOf(scaffold)));
   // Empty input changes nothing, so the bar already on screen is still the
   // truth and re-writing it stacked a duplicate line for every plain Enter.
   let redrawBar = true;
+  let home = true;
   /**
    * Lines already spoken, waiting to be read at the prompt.
    *
@@ -270,13 +257,11 @@ async function tuiLoop(
       }
     }
 
-    if (redrawBar) {
-      io.write(`${statusBar(state, io.size().columns)}\n`);
+    if (redrawBar && io.captureView === undefined) {
+      io.write(`${statusBar(state, io.size().columns - 1)}\n`);
     }
 
-    // The prompt must come from the line reader, not from us: `rl.question("")`
-    // refreshes its own line and erased a hand-written "> " before it was ever
-    // seen. Continuation lines keep the old empty prompt.
+    // Readline owns the prompt, including the empty continuation prefix.
     let promptShown = false;
     const line =
       queued?.text ??
@@ -287,7 +272,7 @@ async function tuiLoop(
               promptShown = true;
               return io.readLine(prompt);
             })
-          : await mid.takeLine()));
+          : await mid.takeLine({ kind: home ? "home" : "conversation", state, notice: io.theme?.takeNotice() })));
 
     if (queued === undefined) {
       pending = pending.slice(1);
@@ -305,17 +290,31 @@ async function tuiLoop(
       continue;
     }
 
-    /**
-     * What the run host receives. Usually the prepared text (mentions expanded,
-     * the file's contents inlined) and only that; a queued message is already
-     * the words to say, so it goes as typed.
-     */
-    let turnText = input;
+    home = false;
 
-    if (queued === undefined) {
+    let turnText = input;
+    let intent: WorkIntent | undefined;
+    const work = queued === undefined ? parseWorkCommand(input) : undefined;
+    if (work) {
+      const step = await workMenu(ctx, io, scaffold, state, work);
+      if (step.kind === "stop") return { exitCode: step.exitCode, scaffold };
+      if (step.kind === "updated") {
+        scaffold = step.scaffold;
+        state = step.state;
+        continue;
+      }
+      if (step.kind === "stay") {
+        home = io.screen?.isEmpty() === true && state.lines.length === 0;
+        continue;
+      }
+      intent = step.intent;
+      turnText = step.text;
+      if (intent.kind === "file") state = { ...state, fileWorkflow: { name: intent.name, status: "running" } };
+      if (intent.kind === "workflow") state = { ...state, fileWorkflow: undefined };
+    } else if (queued === undefined) {
       const slash = parseSlash(input);
       if (slash.kind === "unknown") {
-        io.write(`unknown command ${slash.token}; /help for the list\n`);
+        io.write(`  未知命令 ${singleLine(slash.token)}。输入 /help 查看命令列表。\n`);
         continue;
       }
 
@@ -331,7 +330,10 @@ async function tuiLoop(
         }
 
         scaffold = step.scaffold;
-        state = step.state;
+        state = step.state.facts.sessionId === state.facts.sessionId
+          ? step.state : await restoreWork(ctx, io, scaffold, step.state);
+        // A dismissed selector has no transcript. Return to the welcome prompt in that case.
+        home = io.screen?.isEmpty() === true && state.lines.length === 0;
         continue;
       }
 
@@ -363,12 +365,12 @@ async function tuiLoop(
     }
 
     state = pushUserLine(state, input);
-    turnText = await answerQuestionInput(scaffold.questions, turnText, mid === undefined ? io.readLine : async prompt => {
+    if (!intent) turnText = await answerQuestionInput(scaffold.questions, turnText, mid === undefined ? io.readLine : async prompt => {
       if (prompt !== undefined) io.write(prompt);
       return mid.takeLine();
     }, state.waiting?.kind === "question" ? state.waiting.requestId : undefined);
 
-    if (turnText !== input && state.waiting?.kind === "question") state = { ...state, waiting: undefined };
+    if (!intent && turnText !== input && state.waiting?.kind === "question") state = { ...state, waiting: undefined };
 
     hub.phase = "running";
     const turn = await tuiTurn(
@@ -381,6 +383,7 @@ async function tuiLoop(
       paint,
       painterRef,
       mid,
+      intent,
     );
 
     state = turn.state;

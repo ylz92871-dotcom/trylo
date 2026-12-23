@@ -1,4 +1,4 @@
-import type { ConversationOutputRecovery } from './recovered-team-output'
+import { IncompleteTeamOutputError, type ConversationOutputRecovery } from './recovered-team-output'
 import type { PersistedRecoveryRun } from './recovery-output-selection'
 
 export interface RestoredConversationRuntime {
@@ -46,6 +46,7 @@ export function watchRestoredConversation(input: WatchRestoredConversationInput)
   let reading = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let lastError: string | undefined
+  let pendingConfirmedGap: string | undefined
   let localOwner = input.runtime.hasLocalOwner(input.projectKey, input.conversationId)
   let unsubscribe: () => void = () => {}
   const dispose = (): void => {
@@ -92,6 +93,7 @@ export function watchRestoredConversation(input: WatchRestoredConversationInput)
           'detached'
       }
       lastError = undefined
+      pendingConfirmedGap = undefined
       input.onReady?.()
     } catch (error) {
       if (disposed) return
@@ -104,13 +106,24 @@ export function watchRestoredConversation(input: WatchRestoredConversationInput)
         /* The native ownership owner retains the typed failure. */
       }
       const message = error instanceof Error ? error.message : String(error)
-      if (message !== lastError) {
+      // After a local Stop the terminal result may still be finalizing. Give
+      // the next observation a chance to confirm the gap before alarming.
+      if (
+        error instanceof IncompleteTeamOutputError &&
+        error.confirmedExited &&
+        pendingConfirmedGap !== message
+      ) {
+        pendingConfirmedGap = message
+      } else if (message !== lastError) {
+        pendingConfirmedGap = undefined
         lastError = message
         try {
           input.onError(error)
         } catch {
           /* Native ownership remains retained even if its view callback fails. */
         }
+      } else {
+        pendingConfirmedGap = undefined
       }
     } finally {
       reading = false

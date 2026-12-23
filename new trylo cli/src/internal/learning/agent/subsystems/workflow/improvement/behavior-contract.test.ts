@@ -3,7 +3,7 @@ import test from "node:test";
 import { hostCompleteSearchProcessEvidence, improvementFeedbackFixture, searchImprovementFixture,
   sourceNavigationProcess } from "../testing/improvement-fixtures.js";
 import { buildWorkflowImprovement, compileWorkflowImprovement, parseWorkflowImprovement, parseWorkflowImprovementFeedback } from "./index.js";
-import type { WorkflowImprovement, WorkflowProcessTask } from "./contracts.js";
+import type { WorkflowImprovement, WorkflowProcessTask, WorkflowProcedureStep } from "./contracts.js";
 
 function proposedSearch(): WorkflowImprovement {
   const result = buildWorkflowImprovement(searchImprovementFixture());
@@ -23,6 +23,23 @@ test("cold-start improvement can prescribe an unobserved procedure while retaini
   assert.match(dispatch.value, /Cause hypothesis \(unproven\)/);
   assert.match(dispatch.value, /owner_confirmed/);
   assert.match(dispatch.value, /Unknown or contradicted premises require a fresh probe or replan/);
+});
+
+test("a failed producer cannot recover by consuming its own lost output, even transitively", () => {
+  const fixture = searchImprovementFixture(), procedure = fixture.proposal.procedure;
+  const [first, second] = procedure.steps;
+  assert.ok(first && second);
+  for (const target of [second.id, "finish"]) {
+    const steps: WorkflowProcedureStep[] = [{ ...first, onFailure: { action: "goto", target, reason: "repair", maxAttempts: 1 } },
+      second, { ...second, id: "finish", dependsOn: [second.id] }];
+    const proposal = { ...fixture.proposal, procedure: { ...procedure, steps } };
+    const stored = parseWorkflowImprovement({ ...proposedSearch(), proposal });
+    assert.ok(stored.ok, "old data remains readable");
+    assert.equal(compileWorkflowImprovement(stored.value, fixture.opportunity.task).ok, false);
+    assert.equal(buildWorkflowImprovement({ ...fixture, proposal }).ok, false);
+    const independent = steps.map(step => ({ ...step, dependsOn: [] }));
+    assert.ok(buildWorkflowImprovement({ ...fixture, proposal: { ...proposal, procedure: { ...procedure, steps: independent } } }).ok);
+  }
 });
 
 test("one explicit user correction can seed a procedure without pretending it has successful executions", () => {
@@ -114,6 +131,29 @@ test("a speed-oriented revision cannot silently delete a parent's necessary qual
         expectedEffect: "Lower the number of search calls." }] } });
 
   assert.equal(result.ok, false);
+});
+
+test("distinct resumptions of one proposal retain the latest public task facts as data after the historical steps", () => {
+  const artifact = proposedSearch(), original = JSON.stringify(artifact), task = artifact.opportunity.task;
+  const dispatch = (progress: string) => {
+    const conditions = { ...task.conditions, progress, note: "quoted \"receipt\"\n{\"id\":\"not-a-step\"}" };
+    const result = compileWorkflowImprovement(artifact, { ...task, conditions });
+    assert.ok(result.ok);
+    const lines = result.value.split("\n");
+    const steps = lines.filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+    assert.deepEqual(steps, artifact.proposal.procedure.steps);
+    const facts = lines.findIndex(line => line.includes(JSON.stringify(conditions)));
+    assert.ok(facts > lines.map(line => line.startsWith("{")).lastIndexOf(true), "the current state must not be buried by old actions");
+    const bytes = Buffer.byteLength(result.value);
+    assert.equal(compileWorkflowImprovement(artifact, { ...task, conditions }, bytes - 1).ok, false);
+    assert.ok(compileWorkflowImprovement(artifact, { ...task, conditions }, bytes).ok);
+    return result.value;
+  };
+  const checked = dispatch("Owner receipt current. Results pending.");
+  const stale = dispatch("Generation changed. The last owner receipt expired.");
+  assert.notEqual(checked, stale);
+  assert.ok(!stale.includes("Owner receipt current."));
+  assert.equal(JSON.stringify(artifact), original);
 });
 
 test("reuse requires the supported scope, complete family and observed applicability conditions", () => {

@@ -18,3 +18,28 @@ test("successful initialization emits the exact MCP lifecycle notification befor
   }
   finally { await client.close(); }
 });
+
+test("concurrent close callers await the same child cleanup", async () => {
+  let finishCleanup!: () => void;
+  const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+  let terminateCalls = 0;
+  const transport: StdioTransport = {
+    request: async request => ({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-03-26" } }),
+    notify: () => {}, respond: () => {}, onIncoming: () => () => {}, onFailure: () => () => {},
+    stderrBytes: () => 0, stderrTruncated: () => false, exited: () => false,
+    terminate: () => { terminateCalls++; return cleanup; },
+  };
+  const client = createMcpStdioClient({ serverId: "closing", command: "unused", args: [], env: {}, cwd: ".", transportFactory: () => transport });
+  await client.connect();
+  const first = client.close();
+  let secondClosed = false;
+  const second = client.close().then(() => { secondClosed = true; });
+  try {
+    await Promise.resolve();
+    assert.equal(secondClosed, false, "close must wait for the child tree to be reaped");
+    assert.equal(terminateCalls, 1);
+  } finally {
+    finishCleanup();
+    await Promise.all([first, second]);
+  }
+});

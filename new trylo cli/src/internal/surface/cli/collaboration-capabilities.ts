@@ -16,12 +16,15 @@ import type { PermissionGrantCache } from "../../loop/permission-grants.js";
 import { createProjectToolSelection } from "../../adapters/settings-tool-selection.js";
 import { configureBusinessTools } from "./collaboration-tool-configuration.js";
 import type { ToolLibraryOptions } from "../../tooling/library/index.js";
+import { decodeLibraryResult, isCapabilityResponse } from "../../tooling/library/wire.js";
 import { learningUsageSettlement, type LearningUsageBoundary } from "../../learning/control/usage-settlement.js";
+import { workspaceIdentity } from "./workspace-identity.js";
 
 export type CollaborationCapabilitiesOptions = {
   readonly homeRoot: string; readonly boardRoot: string; readonly scope: string; readonly taskId: string;
   readonly tools: ToolPort; readonly workspaceTools: ToolPort; readonly provider: ProviderPort; readonly model: string;
   readonly learningProvider?: ProviderPort;
+  readonly onToolRequestQueued?: (requestId: string) => Promise<void>;
   readonly catalogTools?: ToolPort; readonly toolSelectionCeiling?: readonly string[];
   readonly signal?: AbortSignal;
   readonly permission: PermissionPort; readonly sandbox: ToolSandbox; readonly grants: PermissionGrantCache;
@@ -32,6 +35,7 @@ export type CollaborationCapabilitiesOptions = {
 /** Composition only: library identities, permissions, tools and stores keep their original owners. */
 export function createCollaborationCapabilities(options: CollaborationCapabilitiesOptions) {
   const catalog = options.catalogTools ?? options.tools;
+  const workspaceId = workspaceIdentity(options.scope);
   const selection = createProjectToolSelection({ workspaceRoot: options.scope, profileRoot: options.homeRoot });
   const configuredNames = () => options.toolSelectionCeiling === undefined ? selection.read()
     : { ok: true as const, value: options.toolSelectionCeiling };
@@ -77,7 +81,7 @@ export function createCollaborationCapabilities(options: CollaborationCapabiliti
   };
   const toolLibraryOptions: ToolLibraryOptions = {
     sources: [createRuntimeToolSource({ tools: catalog, builtinNames: new Set(options.workspaceTools.snapshot().map(t => t.name)),
-      production: { boardRoot: options.boardRoot, workspaceId: options.scope } })],
+      production: { boardRoot: options.boardRoot, workspaceId } })],
 
     access: async context => {
       if (context.scope !== options.scope) return { ok: false, code: "scope_mismatch", message: "Library workspace differs from the active task" };
@@ -98,7 +102,7 @@ export function createCollaborationCapabilities(options: CollaborationCapabiliti
 
     configure: (context, names) => configureBusinessTools({ permission: options.permission, selection,
       ...(options.signal === undefined ? {} : { signal: options.signal }) }, context, names),
-    learning: createBoardToolLearning({ boardRoot: options.boardRoot, permission: () => options.permission, now: () => Date.parse(options.now()) }),
+    learning: createBoardToolLearning({ boardRoot: options.boardRoot, workspaceId, permission: () => options.permission, now: () => Date.parse(options.now()) }),
   };
   const toolLibrary = createToolLibrary(toolLibraryOptions);
   let activeBuild: { requestId: string; funding: CentralFundingPort } | undefined;
@@ -143,11 +147,16 @@ export function createCollaborationCapabilities(options: CollaborationCapabiliti
   return {
     toolLibrary, expertHost, executeAuthorized, configuredTools,
 
-    executeTool: (memberId: string, command: unknown, signal: AbortSignal) => {
+    executeTool: async (memberId: string, command: unknown, signal: AbortSignal) => {
       const scopedSignal = options.signal === undefined ? signal : AbortSignal.any([signal, options.signal]);
       const library = createToolLibrary({ ...toolLibraryOptions, configure: (context, names) => configureBusinessTools({
         permission: options.permission, selection, signal: scopedSignal }, context, names) });
-      return createToolLibraryCommandHandler(library)({ memberId, scope: options.scope }, command, scopedSignal);
+      const result = await createToolLibraryCommandHandler(library)({ memberId, scope: options.scope }, command, scopedSignal);
+      const response = decodeLibraryResult(result, isCapabilityResponse);
+      if (response.ok && response.value.kind === "request" && response.value.request.state === "queued") {
+        await options.onToolRequestQueued?.(response.value.request.requestId);
+      }
+      return result;
     },
 
     async buildExpert(requestId: string, funding: CentralFundingPort, signal: AbortSignal) {

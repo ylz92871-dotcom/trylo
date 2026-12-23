@@ -10,7 +10,7 @@ import type { SessionPort } from "../../ports/session.js";
 import { executeTurn, isTurnFailure, type TurnHostInput } from "./host.js";
 
 for (const failure of ["read", "window", "append"] as const) {
-  test("live compaction " + failure + " failure stops the durable finish with its original classification", async () => {
+  test("live compaction " + failure + " failure degrades to a warning without discarding the completed turn", async () => {
     const root = mkdtempSync(join(os.tmpdir(), "trylo-compact-failure-"));
     const store = createNdjsonSessionStore({ path: join(root, "s.ndjson") });
     const output: string[] = [];
@@ -47,15 +47,16 @@ for (const failure of ["read", "window", "append"] as const) {
       const result = await executeTurn(input);
 
       assert.equal(reached, true, "the real loop must author a window before injecting persistence failure");
-      assert.equal(isTurnFailure(result), true);
+      assert.equal(isTurnFailure(result), false, "the finished answer survives an unstored window");
 
-      if (!isTurnFailure(result)) return;
+      if (isTurnFailure(result)) return;
 
-      assert.equal(result.exitCode, 52);
       const code = failure === "read" ? "checksum_mismatch" : failure === "window" ? "window_not_on_journal" : "disk_full";
 
-      assert.match(result.message, new RegExp("execution_progress_failed.*" + code));
-      assert.equal(output.some(line => line.includes('"type":"run_result"')), false);
+      assert.equal(result.exitCode, 0);
+      assert.ok(result.warnings.some(warning => warning.startsWith("session_append_failed:") && warning.includes(code)),
+        "the unstored window is reported, never swallowed");
+      assert.equal(output.some(line => line.includes('"type":"run_result"') && line.includes('"status":"completed"')), true);
     } finally {
       await store.release();
       rmSync(root, { recursive: true, force: true });

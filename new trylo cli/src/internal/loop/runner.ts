@@ -21,11 +21,13 @@ import { applyTurnRepairs } from "./turn-repairs.js";
 import { budgetIteration } from "./budget-final-report.js";
 import { repeatedTruncation, reportInterruption, reportUnknownSettlement, type IterationPurpose } from "./interruption-report.js";
 import { goalBoundary, stopInactiveGoal } from "./goal-boundary.js";
+import { prematureStopGuard } from "./premature-stop-guard.js";
 import { capturePromptMeasurement, measureNativeRequestIdentity } from "./prompt-measurement.js";
 import { recordMainUsage } from "./auxiliary-usage.js";
 import { recordPromptInputObservation, observePromptInputSelection } from "./prompt-input-lifecycle.js";
 import { capturePersistableInputIdentity } from "./prompt-input-identity.js";
 import { type LoopPorts, type RunTurnRequest, type RunTurnResult } from "./runner-contract.js";
+import { MAX_RATE_LIMIT_WAITS, MAX_RATE_LIMIT_WAIT_MS, rateLimitWaitMs } from "./rate-limit-recovery.js";
 export type { LoopPorts, RunTurnRequest, RunTurnResult } from "./runner-contract.js";
 
 export async function runTurn(ports: LoopPorts, request: RunTurnRequest): Promise<RunTurnResult> {
@@ -113,7 +115,7 @@ async function runIterations(
       return;
     }
 
-    const decision = await goalBoundary(engine, ports, decideIterationEnd({
+    const rawDecision = await goalBoundary(engine, ports, decideIterationEnd({
       providerFinished: outcome.finished,
       unsettledToolInputCount: engine.state.openToolInputIds.length,
       unsettledToolCallCount: unsettledToolCallCount(engine.state),
@@ -121,6 +123,7 @@ async function runIterations(
       budgetVerdict: { kind: "within_budget" },
       pendingUserInputCount: drainPendingInput(gapHostFor(engine, ports, views), engine.state.turnId),
     }), iteration.purpose);
+    const decision = prematureStopGuard(engine, outcome, rawDecision, iteration.purpose);
 
     if (cancellationStanding(cancelled, engine)) {
       await dispatch(engine, ports, { type: "cancel", eventId: nextId(engine) });
@@ -190,10 +193,18 @@ async function settleIteration(
  * Whether the turn continues, and the proposal this beat's channel extracted. */
 type IterationOutcome = {
   readonly finished: boolean;
+  readonly finishReason?: string;
+  readonly toolCallCount: number;
+  readonly availableToolCount: number;
+  readonly assistantText: string;
   readonly toolResultsProduced?: boolean;
   readonly method: MethodChannelTake | undefined;
   readonly toolGap: ToolGapTake | undefined;
 };
+
+function emptyIterationOutcome(): IterationOutcome {
+  return { finished: false, toolCallCount: 0, availableToolCount: 0, assistantText: "", method: undefined, toolGap: undefined };
+}
 
 /** True when the provider stream reached a terminal `finish`. */
 async function runOneIteration(
@@ -202,6 +213,7 @@ async function runOneIteration(
   cancelled: CancelWatch,
   purpose: IterationPurpose,
   recovery?: PreparedIterationRequest,
+  rateLimitWaits = 0,
 ): Promise<IterationOutcome> {
   await dispatch(engine, ports, { type: "begin_stream", eventId: nextId(engine) });
 
@@ -214,7 +226,7 @@ async function runOneIteration(
   }
 
   if (currentPhase(engine) === "terminal") {
-    return { finished: false, method: undefined, toolGap: undefined };
+    return emptyIterationOutcome();
   }
 
   engine.iterations += 1;
@@ -227,15 +239,15 @@ async function runOneIteration(
     ports.toolGap,
     engine.state.turnId,
     engine.iterations,
-    ports.tools, engine.transcript,
+    ports.tools, engine.transcript, purpose === "final_report",
   );
   const prepared = recovery ?? await prepareIterationRequest({ engine, ports, purpose, teaching });
-  if (prepared === undefined) return { finished: false, method: undefined, toolGap: undefined };
+  if (prepared === undefined) return emptyIterationOutcome();
 
   if (cancellationStanding(cancelled, engine)) { await dispatch(engine, ports, { type: "cancel", eventId: nextId(engine) });
-    return { finished: false, method: undefined, toolGap: undefined }; }
+    return emptyIterationOutcome(); }
 
-  if (await callerBudgetSpent(engine, ports)) return { finished: false, method: undefined, toolGap: undefined };
+  if (await callerBudgetSpent(engine, ports)) return emptyIterationOutcome();
 
   const request = prepared.request;
   const requestMeasurement = prepared.requestMeasurement
@@ -255,8 +267,8 @@ async function runOneIteration(
     // call: the same object decides what the tool is handed and what the
     // transcript records.
     normalizeArguments: createToolArgumentNormalizer(ports.tools),
-    onTranscriptItems: items => flushStreamItems(ports.progress, items),
-    onPartial: partials => preserveOpenBlocks(ports.progress, partials),
+    onTranscriptItems: async items => { await flushStreamItems(engine, ports.progress, items); },
+    onPartial: async partials => { await preserveOpenBlocks(engine, ports.progress, partials); },
     onInput: async input => {
       if (input.type !== "text_delta" && input.type !== "reasoning_delta") return;
       // Stream visible deltas through the canonical reducer immediately. Tool
@@ -313,7 +325,29 @@ async function runOneIteration(
   // text the stream produced before the cut is kept — it really was produced.
   if (cancellationStanding(cancelled, engine)) {
     await dispatch(engine, ports, { type: "cancel", eventId: nextId(engine) });
-    return { finished: false, method: undefined, toolGap: undefined };
+    return emptyIterationOutcome();
+  }
+
+  // A rate limit refused before any response bytes is a temporary provider
+  // window, not a task failure: wait for the provider's own Retry-After window
+  // and resend the same request instead of ending the turn or subagent.
+  const rateLimitWait = observation.rateLimitRecovery === undefined || observation.sawStreamStart
+    ? undefined : rateLimitWaitMs(observation.rateLimitRecovery, engine.now());
+  if (rateLimitWait !== undefined && rateLimitWait <= MAX_RATE_LIMIT_WAIT_MS && rateLimitWaits < MAX_RATE_LIMIT_WAITS) {
+    emitRaw(engine, "observation", { component: "provider", reason: "rate_limit_wait", wait_ms: rateLimitWait,
+      retry: rateLimitWaits + 1 });
+    await engine.providerWait(rateLimitWait, engine.abort.signal);
+    if (cancellationStanding(cancelled, engine)) {
+      await dispatch(engine, ports, { type: "cancel", eventId: nextId(engine) });
+      return emptyIterationOutcome();
+    }
+
+    await dispatch(engine, ports, { type: "finish", eventId: nextId(engine), requiresFollowUp: true });
+    if (currentPhase(engine) === "terminal") return emptyIterationOutcome();
+    const retry = typeof purpose === "object" ? { purpose, ports } : budgetIteration(engine, ports);
+
+    return runOneIteration(engine, retry.ports, cancelled, retry.purpose,
+      retry.purpose === purpose ? recovery : undefined, rateLimitWaits + 1);
   }
 
   // The provider refused the request itself (WP09.3/L06). Before the failure
@@ -326,19 +360,19 @@ async function runOneIteration(
     ports.compaction !== undefined
   ) {
     const recovery = await recoverIterationRequest(engine, ports, prepared);
-    if (recovery.kind === "stopped") return { finished: false, method: undefined, toolGap: undefined };
+    if (recovery.kind === "stopped") return emptyIterationOutcome();
 
     if (recovery.kind === "retry") {
       if (cancellationStanding(cancelled, engine)) {
         await dispatch(engine, ports, { type: "cancel", eventId: nextId(engine) });
-        return { finished: false, method: undefined, toolGap: undefined };
+        return emptyIterationOutcome();
       }
 
       // This call stopped without a provider finish. Close that logical stream
       // before another begin_stream; it is neither a successful answer nor a new attempt.
       await dispatch(engine, ports, { type: "finish", eventId: nextId(engine), requiresFollowUp: true });
 
-      if (currentPhase(engine) === "terminal") return { finished: false, method: undefined, toolGap: undefined };
+      if (currentPhase(engine) === "terminal") return emptyIterationOutcome();
 
       emitRaw(engine, "observation", { component: "provider", reason: "prompt_too_long", recovery: "compaction" });
       const retry = typeof purpose === "object" ? { purpose, ports } : budgetIteration(engine, ports);
@@ -361,7 +395,7 @@ async function runOneIteration(
     finish = await applyStreamInputs(engine, ports, observation.inputs.filter(input => !streamedInputs.has(input.eventId)));
   } catch (error) {
     if (purpose !== "work" || !await reportUnknownSettlement(engine, ports, cancelled, error, observation.inputs, runOneIteration)) throw error;
-    return { finished: false, method: undefined, toolGap: undefined };
+    return emptyIterationOutcome();
   }
   if (finish !== undefined && currentPhase(engine) !== "terminal") {
     await dispatch(engine, ports, finish);
@@ -371,9 +405,24 @@ async function runOneIteration(
     await reportInterruption(engine, ports, cancelled, "output_continuation_no_progress", runOneIteration);
   }
 
+  const turnItems = engine.transcript.slice(requestTranscriptLength);
+  const toolCallCount = turnItems.filter(item => item.kind === "tool_call").length;
+  const assistantText = turnItems
+    .filter((item): item is Extract<typeof item, { readonly kind: "assistant_text" }> => item.kind === "assistant_text")
+    .map(item => item.text)
+    .join("");
+  if (toolCallCount > 0) {
+    engine.prematureStopRecoveries = 0;
+    delete engine.lastPrematureStopFingerprint;
+  }
+
   return {
     finished: finish?.type === "finish" && isSuccessfulStreamFinish(finish.reason),
-    toolResultsProduced: engine.transcript.slice(requestTranscriptLength).some(item => item.kind === "tool_result"),
+    ...(finish?.type === "finish" ? { finishReason: finish.reason } : {}),
+    toolCallCount,
+    availableToolCount: request.tools.length,
+    assistantText,
+    toolResultsProduced: turnItems.some(item => item.kind === "tool_result"),
     method: teaching.channel?.take(),
     toolGap: teaching.toolGapChannel?.take(),
   };

@@ -12,8 +12,9 @@ export function fileWorkflowImprovementPorts(options: Pick<FileWorkflowImproveme
 } {
   return { funding: createWorkflowImprovementFunding({ ...options, research: true }), store: {
     read: () => readWorkflowImprovements(options.boardRoot, options.scope, options.centralScope),
-    save: (content, issuedAt, signal) => commitWorkflowImprovementRecord(options.boardRoot, content, issuedAt, signal),
-    adopt: (record, issuedAt, signal, policy) => commitWorkflowImprovementUse(options.boardRoot, record, issuedAt, signal, policy, options.centralScope),
+    save: (content, issuedAt, signal) => commitWorkflowImprovementRecord(options.boardRoot, content, issuedAt, signal, "business_report"),
+    adopt: (record, issuedAt, signal, policy, selection) =>
+      commitWorkflowImprovementUse(options.boardRoot, record, issuedAt, signal, policy, options.centralScope, selection),
     publish: (artifact, issuedAt, owner) => commitWorkflowImprovementRevision(options.boardRoot, artifact, issuedAt,
       { ...owner, ...(options.centralScope === undefined ? {} : { centralScope: options.centralScope }) }),
     saveResearch: (checkpoint, owner) => commitWorkflowResearchCheckpoint(options.boardRoot, checkpoint,

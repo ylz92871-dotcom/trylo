@@ -4,6 +4,9 @@ import type { PermissionPort } from "../../ports/permission.js";
 /** v1: additive fields are compatible. IDs are opaque; only this library creates references. */
 export type ToolLibraryContext = { readonly memberId: string; readonly scope: string };
 
+/** One catalog page and member selection ceiling: fits a full Office + browser + CAD/EDA tool profile. */
+export const TOOL_LIBRARY_LIMIT = 1024;
+
 export type LibraryFailure = { readonly ok: false; readonly code: string; readonly message: string };
 
 export type LibraryResult<T> = { readonly ok: true; readonly value: T } | LibraryFailure;

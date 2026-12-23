@@ -19,6 +19,7 @@ export function viewportBounds(value) {
 export function createNativeViewport({ record, target, native, cdp }) {
   const settings = new Map();
   const nativePanels = new Map();
+  const applied = new Map();
   let panel, fault = '';
   const bounds = () => panel ?? record().bounds;
   function snapshot(label = record().activeLabel) {
@@ -36,6 +37,7 @@ export function createNativeViewport({ record, target, native, cdp }) {
   async function apply(label, config) {
     const page = target(label);
     if (!page) throw new Error('页面不属于当前原生浏览器会话');
+    applied.set(label, page.socket);
     if (!bounds()) {
       const size = await measured(page.socket), zoom = record().zoom ?? 1;
       panel = { x: 0, y: 0, width: size.width * zoom, height: size.height * zoom };
@@ -80,14 +82,30 @@ export function createNativeViewport({ record, target, native, cdp }) {
     settings.set(label, config.mode === 'fixed' ? { ...config, restoreZoom } : config);
     return snapshot(label);
   }
+  const needsSync = label => (label === record().activeLabel && !!fault)
+    || settings.get(label)?.mode === 'fixed' && applied.get(label) !== target(label)?.socket;
+  function forget(socket) {
+    for (const [label, url] of applied) {
+      if (url !== socket) continue;
+      applied.delete(label);
+      nativePanels.delete(label);
+      return label;
+    }
+  }
   return {
-    snapshot, set, error: () => fault,
-    invalidate() { nativePanels.clear(); fault = '页面尺寸控制连接已断开，请重新连接浏览器'; },
-    async capture(label, params) {
+    snapshot, set, needsSync, forget, error: () => fault,
+    invalidate(socket) {
+      if (forget(socket) !== record().activeLabel) return false;
+      fault = '页面尺寸控制连接已断开，请重新连接浏览器';
+      return true;
+    },
+    async prepareCapture(label, params, repair = true) {
       const page = target(label);
       if (!page) throw new Error('页面不属于当前原生浏览器会话');
-      if (fault) await apply(label, settings.get(label) ?? { mode: 'panel' });
-      return cdp(page.socket, 'Page.captureScreenshot', params);
+      if (repair && needsSync(label)) {
+        await apply(label, settings.get(label) ?? { mode: 'panel' });
+      }
+      return { result: cdp(page.socket, 'Page.captureScreenshot', params) };
     },
     async layout(value, visible, nativeApplied = false) {
       const next = value === undefined ? bounds() : viewportBounds(value);
@@ -100,7 +118,7 @@ export function createNativeViewport({ record, target, native, cdp }) {
     },
     async sync(label) { if (bounds() || settings.has(label)) await apply(label, settings.get(label) ?? { mode: 'panel' }); },
     retain(labels) {
-      for (const map of [settings, nativePanels])
+      for (const map of [settings, nativePanels, applied])
         for (const label of map.keys()) if (!labels.includes(label)) map.delete(label);
     },
   };

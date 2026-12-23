@@ -1,4 +1,9 @@
-import type { ToolTaskFeedback } from "./task-feedback.js";
+import { toolFeedbackIsExternal } from "./task-feedback.js";
+import { effectiveAssessments, type ToolUsageAssessment } from "./assessment-evidence.js";
+import { GUIDANCE_LINE_LENGTH } from "./feedback-advice.js";
+import { matchSituation, situationKey, situationOf } from "./situation-match.js";
+export type { ToolUsageAssessment } from "./assessment-evidence.js";
+export { toolFeedbackGuidance } from "./feedback-advice.js";
 
 export type ToolUsageLesson = {
   readonly decisionVersionId: string;
@@ -9,14 +14,6 @@ export type ToolUsageLesson = {
   readonly exclusions: readonly string[];
   readonly evidenceRefs: readonly string[];
   readonly order: number;
-};
-
-export type ToolUsageAssessment = {
-  readonly feedbackVersionId: string;
-  readonly feedback: ToolTaskFeedback;
-  readonly order: number;
-  /** Host-derived from returned use records, never a model's claim of having applied advice. */
-  readonly observedLessonRefs?: readonly string[];
 };
 
 export type ToolUsageStanding = "proposed" | "supported" | "contested" | "withdrawn" | "superseded";
@@ -36,15 +33,17 @@ export function assessToolUsageLessons(lessons: readonly ToolUsageLesson[], asse
   return lessons.map(lesson => {
     const later = lessons.filter(other => other.toolVersionId === lesson.toolVersionId && other.order > lesson.order);
     const conditionStandings = lesson.situations.map(situation => {
+      const key = situationKey(situation);
       const relevant = assessments.filter(entry => entry.order > lesson.order && entry.feedback.versionId === lesson.toolVersionId
-        && situation === entry.feedback.situation && (entry.feedback.source === "user" || entry.feedback.source === "verifier"))
+        && key === situationKey(entry.feedback.situation) && toolFeedbackIsExternal(entry.feedback))
         .sort((left, right) => left.order - right.order);
-      let standing: ToolUsageStanding = later.some(other => other.situations.includes(situation)) ? "superseded" : "proposed";
+      let standing: ToolUsageStanding = later.some(other => other.situations.some(item => situationKey(item) === key)) ? "superseded" : "proposed";
 
-      for (const { feedback, observedLessonRefs } of relevant) {
+      for (const { feedback, observedLessonRefs } of effectiveAssessments(relevant)) {
         if (standing === "superseded") break;
-        if (feedback.recommendation === "avoid") standing = "withdrawn";
-        else if (feedback.attribution === "usage" && (feedback.recommendation === "change_usage" || feedback.outcome === "unsolved" || feedback.outcome === "partial")) standing = "contested";
+        if (feedback.recommendation === "avoid" || feedback.recommendation === "replace") standing = "withdrawn";
+        else if (feedback.recommendation === "change_usage" || (feedback.attribution === "usage"
+          && (feedback.outcome === "unsolved" || feedback.outcome === "partial"))) standing = "contested";
         else if (feedback.recommendation === "retain" && feedback.outcome === "solved"
           && observedLessonRefs?.includes(lesson.decisionVersionId)) standing = "supported";
       }
@@ -72,9 +71,19 @@ export function toolUsageLessonGuidance(lessons: readonly AssessedToolUsageLesso
 }
 
 export function toolUsageLessonAdvice(lessons: readonly AssessedToolUsageLesson[], taskSituation?: string): readonly { readonly decisionVersionId: string; readonly text: string }[] {
-  const eligible = lessons.filter(lesson => lesson.standing === "proposed" || lesson.standing === "supported")
-    .sort((left, right) => Number(right.effectiveSituations.includes(taskSituation ?? "")) - Number(left.effectiveSituations.includes(taskSituation ?? "")) || right.order - left.order);
-  return eligible.flatMap(lesson => {
+  if (lessons.length === 0) return [];
+  const task = taskSituation === undefined ? undefined : situationOf(taskSituation);
+  const eligible = lessons.flatMap(lesson => {
+    if (lesson.standing !== "proposed" && lesson.standing !== "supported") return [];
+    if (task === undefined) return [{ lesson, score: 0 }];
+    if (lesson.exclusions.some(exclusion => matchSituation(task, situationOf(exclusion)) > 0)) return [];
+
+    const score = Math.max(...lesson.effectiveSituations.map(value => matchSituation(task, situationOf(value))));
+    if (lesson.conditionStandings.some(condition => !lesson.effectiveSituations.includes(condition.situation)
+      && matchSituation(task, situationOf(condition.situation)) >= score)) return [];
+    return score > 0 ? [{ lesson, score }] : [];
+  }).sort((left, right) => right.score - left.score || right.lesson.order - left.lesson.order);
+  return eligible.flatMap(({ lesson }) => {
     const status = lesson.standing === "supported" ? "task feedback supports this proposal" : "model proposal";
     const text = `Conditional usage (${status}; ${lesson.decisionVersionId.slice(-12)}): when ${lesson.effectiveSituations.join("; ")}, ${lesson.usage}`
     + (lesson.exclusions.length === 0 ? "" : ` Do not apply when ${lesson.exclusions.join("; ")}.`)
@@ -82,22 +91,6 @@ export function toolUsageLessonAdvice(lessons: readonly AssessedToolUsageLesson[
 
     // Never truncate an exception away to fit the provider description. Oversized
     // lessons remain in the explicit context view with all of their conditions.
-    return text.length <= 384 ? [{ decisionVersionId: lesson.decisionVersionId, text }] : [];
+    return text.length <= GUIDANCE_LINE_LENGTH ? [{ decisionVersionId: lesson.decisionVersionId, text }] : [];
   }).slice(0, 2).reverse();
-}
-
-/** Exact matching is only a preference for the display budget. Counterexamples and
- * corrections remain conditional text for the normal model to interpret semantically. */
-export function toolFeedbackGuidance(assessments: readonly ToolUsageAssessment[], taskSituation?: string): readonly string[] {
-  const relevant = [...assessments].sort((left, right) => Number(right.feedback.situation === taskSituation)
-    - Number(left.feedback.situation === taskSituation) || right.order - left.order);
-  const latestBySituation = new Map<string, ToolUsageAssessment>();
-
-  for (const entry of relevant) if ((entry.feedback.source === "user" || entry.feedback.source === "verifier")
-    && !latestBySituation.has(entry.feedback.situation)) latestBySituation.set(entry.feedback.situation, entry);
-
-  const chosen = [...latestBySituation.values()].find(entry => entry.feedback.recommendation === "avoid" || entry.feedback.recommendation === "change_usage"
-    || entry.feedback.outcome === "unsolved" || entry.feedback.outcome === "partial") ?? relevant[0];
-
-  return chosen === undefined ? [] : [`Task feedback ${chosen.feedback.feedbackId} (${chosen.feedback.source}; ${chosen.feedback.outcome}; situation=${chosen.feedback.situation}; attribution=${chosen.feedback.attribution}; recommendation=${chosen.feedback.recommendation}): ${chosen.feedback.summary}`];
 }

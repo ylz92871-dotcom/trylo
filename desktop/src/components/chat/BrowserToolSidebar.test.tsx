@@ -34,6 +34,20 @@ function controller(over: Partial<BrowserPreviewController> = {}): BrowserPrevie
     start: vi.fn(async () => {}), stop: vi.fn(async () => {}), navigate: vi.fn(async () => {}), input: vi.fn(async () => {}), setVisible: vi.fn(), setViewportSize: vi.fn(), setBounds: vi.fn(async () => {}), setZoom: vi.fn(async () => {}), takeControl: vi.fn(async () => {}), releaseControl: vi.fn(async () => {}), selectTab: vi.fn(async () => {}), createTab: vi.fn(async () => {}), ...over }
 }
 describe('native browser sidebar', () => {
+  it('keeps profile, recovery, and ownership controls disabled during a native lifecycle action', () => {
+    const preview = controller({
+      lifecycleBusy: true, profileMode: 'project', setProfileMode: vi.fn(async () => {}), clearProfile: vi.fn(async () => {}),
+      recoverPage: vi.fn(async () => {}), processFailures: [{ scope: 'one', label: 'view-one', kind: 'renderer', recovery: 'rebuild' }],
+    })
+    render(<BrowserToolSidebar state={state} preview={preview} width={320} onClose={() => {}} />)
+    expect((screen.getByRole('button', { name: '我来接管' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '恢复页面' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '页面显示设置' }))
+    expect((screen.getByLabelText('浏览器登录配置') as HTMLSelectElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '清除站点数据' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('complementary', { name: '浏览器侧栏' }).getAttribute('aria-busy')).toBe('true')
+  })
+
   it('disables page size changes during an active tool and surfaces rejected custom dimensions', async () => {
     const base = controller(), setPageViewport = vi.fn(async () => { throw new Error('页面尺寸过大') })
     const { rerender } = render(<BrowserToolSidebar state={state} preview={{ ...base, nativeState: { ...base.nativeState!, inFlight: 1 }, setPageViewport }} width={480} onClose={() => {}} />)

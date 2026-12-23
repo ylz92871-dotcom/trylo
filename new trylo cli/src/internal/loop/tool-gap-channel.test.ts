@@ -60,6 +60,22 @@ test("I2 闭合并是 JSON → 抽出自报，可见流里不留围栏", () => {
   assert.equal(disposition.visible.includes(REPORT), false);
 });
 
+test("a short Tool report stays hidden when the same text block has a long deliverable", () => {
+  const annex = fenced(REPORT);
+  const answer = `\n${JSON.stringify({ records: Array.from({ length: 120 }, (_, index) => ({ index, accepted: true })) })}`;
+  assert.ok(answer.length > MAX_TOOL_GAP_HELD_CHARS);
+  assert.deepEqual(dispositionOfToolGap(annex + answer), { visible: answer, selfReport: REPORT });
+
+  const channel = createToolGapChannel();
+  const blockId = "long-deliverable";
+  const delta = (text: string) => channel.rewrite({ type: "text_delta", blockId, text });
+  const beforeEnd = emittedText([...delta(annex), ...delta(answer.slice(0, 10)), ...delta(answer.slice(10))]);
+  const end = channel.rewrite({ type: "text_end", blockId });
+  assert.equal(beforeEnd, answer);
+  assert.equal(emittedText(end), "");
+  assert.deepEqual(channel.take(), { selfReport: REPORT });
+});
+
 test("I3 反例：围栏不闭合 → 原样外发，只报一个码（不许吞字）", () => {
   const text = `half an answer\n${MARKER}\n${REPORT}`;
   const disposition = dispositionOfToolGap(text);

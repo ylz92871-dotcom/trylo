@@ -14,7 +14,8 @@ export type RewardExposureBinding = {
 };
 
 export type FeedbackInvestigationQuestion = {
-  readonly kind: "missing_qualifying_close" | "unresolved_failure_meaning" | "revision_target" | "revision_reveal";
+  readonly kind: "missing_qualifying_close" | "unresolved_failure_meaning" | "pre_execution_refusal_meaning"
+    | "revision_target" | "revision_reveal";
   readonly unitId: string;
   readonly evidenceIds: readonly string[];
   readonly feedbackIds: readonly string[];
@@ -134,6 +135,14 @@ function legacyQuestions(binding: RewardExposureBinding,
   if (binding.unit.status === "failure" && unresolved.length > 0) questions.push(question(binding,
     "unresolved_failure_meaning", unresolved.map(entry => entry.feedback),
     "该失败状态是否就是预期诊断结果；哪个原任务目标或验收事实支持其好坏含义与责任判断？"));
+
+  // A call rejected before execution is still a failure, but the tool never ran.
+  // Ask what the refusal proves about use and instructions rather than silently
+  // pinning it on tool reliability.
+  const preExecution = history.filter(entry => entry.state === "active" && entry.feedback.attribution.kind === "external");
+  if (binding.unit.status === "failure" && preExecution.length > 0) questions.push(question(binding,
+    "pre_execution_refusal_meaning", preExecution.map(entry => entry.feedback),
+    "该调用在执行前被拒，工具没有运行；这证明参数用法、工具说明还是预期内的拒绝？"));
 
   const revisions = history.filter(entry => entry.feedback.supersedes !== undefined).map(entry => entry.feedback);
   if (revisions.length > 0) {

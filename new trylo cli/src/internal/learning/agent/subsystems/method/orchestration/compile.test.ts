@@ -22,7 +22,7 @@ import {
  * 「上场是编译，不是检索」这件事在这里是可测的：没有 provider、没有磁盘、没有
  * 随机——同一份档编译两次必然得到同一个槽，而三道硬顶（张数、字符、单卡）各自
  * 都有一条用例。反方那一栏（「超预算上场」「空钩子导致全库上场」）分别由
- * 「谁先到谁封」与「没有钩子就不因标签过滤」两条钉住。
+ * 「谁先到谁封」与「有标签条件就需要当前钩子」两条钉住。
  */
 
 const LINEAGE = { createdFrom: { turnId: "trn-c", beat: 1, reason: "containment" as const } };
@@ -100,11 +100,12 @@ test("a card only applies in the failure family it names", () => {
   assert.deepEqual(compileSlot(request({ archive, currentFamily: "budget" })).hints, []);
 });
 
-test("the previous beat's hook filters candidates, and no hook filters nothing", () => {
+test("explicit label conditions require an observed hook, unrelated notes remain available", () => {
   const archive = [variant("v1", "prefer relative paths", { labels: ["containment"] })];
 
-  // 没有钩子：不因标签过滤。「没有依据就什么都不选」会把一次普通的注入变成空槽。
-  assert.deepEqual(compileSlot(request({ archive })).hints, ["prefer relative paths"]);
+  assert.deepEqual(compileSlot(request({ archive })).hints, []);
+  assert.deepEqual(compileSlot(request({ archive: [...archive, variant("v2", "unconditional")], hookLabels: [] })).hints,
+    ["unconditional"]);
   assert.deepEqual(
     compileSlot(request({ archive, hookLabels: ["containment"] })).hints,
     ["prefer relative paths"],
@@ -121,7 +122,7 @@ test("slot A is the most specific card, and it sits first", () => {
   });
   const wide = variant("wide", "mention the tool name", { labels: ["repeat_call"] });
   const compiled = compileSlot(
-    request({ archive: [wide, narrow], currentFamily: "containment" }),
+    request({ archive: [wide, narrow], currentFamily: "containment", hookLabels: ["repeat_call"] }),
   );
 
   assert.deepEqual(compiled.hints[0], "keep the write inside the root");
@@ -131,7 +132,7 @@ test("slot A is the most specific card, and it sits first", () => {
   );
 });
 
-test("slot B orders by uses, then by supports", () => {
+test("independent notes use exposure to break evidence ties", () => {
   const base = [
     variant("a", "alpha"),
     variant("b", "beta"),

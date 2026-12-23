@@ -2,6 +2,7 @@ import type { CentralDeliberationRequest, CentralRuntimeMaterial } from "../../l
 import { canonicalJson } from "../../learning/control/hash.js";
 import { CentralDeliberationError } from "./deliberation-contract.js";
 import { centralMaterialDeliveryPlan } from "./deliberation-delivery.js";
+import { relatedFeedbackBodies } from "./deliberation-feedback-delivery.js";
 import { centralMaterialNavigation } from "./deliberation-navigation.js";
 import { activePurposeAgendaVersion, createActivePurposeOriginal, parseActivePurposeReadRef, readActivePurposeDelivery } from "./active-purpose-delivery.js";
 import { isCentralUnreadNavigationMaterial } from "../../learning/central/runtime/material-role.js";
@@ -219,7 +220,7 @@ export function packCentralDeliberationContext(request: CentralDeliberationReque
     if (mandatory.has(material.ref) || selected.get(material.ref)?.ref === material.ref) return;
 
     const variants = delivery(material).packet === undefined && delivery(material).sourceNotices === undefined
-      && delivery(material).nativeNotices === undefined && delivery(material).businessSource === undefined
+      && delivery(material).toolDiscovery === undefined && delivery(material).nativeNotices === undefined && delivery(material).businessSource === undefined
       ? ["address"] as const : ["semantic", "compact", "address"] as const;
 
     for (const detail of variants) {
@@ -258,6 +259,13 @@ export function packCentralDeliberationContext(request: CentralDeliberationReque
         || row.material.sourceRefs.some(ref => currentSources.has(ref))
         || currentSources.has(centralBusinessSourceBodyNotice(row.material, inputMaterials) ?? ""));
     if (currentCorrection || currentReadBody) offerBody(row.material);
+  }
+
+  // A batch of use addresses must not crowd out its own external verdict.
+  // Keep the original fallback to navigation if the complete body cannot fit.
+  for (const material of relatedFeedbackBodies(request)) {
+    const plan = delivery(material);
+    if (plan.priority === 1 && !plan.navigationOnly) offerBody(material);
   }
 
   // Other current semantic alternatives and related history keep their original

@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react';
 import { SEAT_STATUS_LABEL } from '../shared/status';
-import { TEAM_ROLE_DISPLAY_NAME } from '../team/team-profile-types';
+import { teamMemberDisplayName, teamMemberSummary } from '../../domain/team-role-names';
 import { clampText } from '../shared/format';
-import type { TeamRun, TryloTeamSeatId } from '../team/team-types';
+import type { TeamRun } from '../team/team-types';
 
 export interface PersonTeamStatusBarProps {
   /** The TeamRun attached to the current Person conversation. */
@@ -23,15 +23,13 @@ export function PersonTeamStatusBar(props: PersonTeamStatusBarProps): ReactEleme
 
   const live = run.seats.filter((s) => s.status === 'running' || s.status === 'waiting_approval');
   const activeSeat = live.find((s) => s.seat !== 'person') ?? live[0];
-  const memberName = (seat: { displayName?: string; seat: TryloTeamSeatId }): string =>
-    seat.displayName ?? TEAM_ROLE_DISPLAY_NAME[seat.seat];
 
   return (
     <div className="person-team-status-bar" role="region" aria-label="团队状态">
       <span className="person-team-status-bar__text">
         团队进行中
         {activeSeat
-          ? ` · ${memberName(activeSeat)} ${SEAT_STATUS_LABEL[activeSeat.status]} · ${clampText(activeSeat.summary, 24)}`
+          ? ` · ${teamMemberDisplayName(activeSeat.seat, activeSeat.displayName)} ${SEAT_STATUS_LABEL[activeSeat.status]} · ${clampText(teamMemberSummary(activeSeat.seat, activeSeat.summary), 24)}`
           : ' · 等待开始'}
       </span>
       <button

@@ -37,7 +37,7 @@ describe('connected dual-view workspace', () => {
     expect(header.querySelectorAll('[role=tab]')).toHaveLength(2);
     expect(screen.getByRole('button', { name: '停止' }).closest('details')?.open).toBe(false);
     fireEvent.click(screen.getByLabelText('查看所有成员及当前任务'));
-    fireEvent.click(screen.getByRole('button', { name: '打开完整 Person 对话' }));
+    fireEvent.click(screen.getByRole('button', { name: '打开与 Personal Agent 的对话' }));
     expect(openPerson).toHaveBeenCalledTimes(1);
     expect(header.querySelector('details')?.open).toBe(false);
     fireEvent.click(screen.getByLabelText('查看所有成员及当前任务'));

@@ -2,18 +2,42 @@ import type { BoardState } from "../../../../control/state.js";
 import { contentHashOf } from "../../../../control/hash.js";
 import { withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { decodeToolLearningDecision } from "../domain/evolution/learning-plan.js";
-import { decodeDiscoverySummary, decodeToolLearningResult, type ToolDiscoverySummary, type ToolLearningPlan } from "../domain/evolution/pipeline.js";
+import { decodeDiscoverySummary, decodeToolLearningResult, resultVersionId, toolLearningJobId,
+  type ToolDiscoverySummary, type ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { decodeToolInspectionReport, decodeToolResearchStep, decodeToolLibraryInvestigation, toolGenerationResearchReference, MAX_TOOL_RESEARCH_STEPS, type ToolInspectionRequest,
   type ToolPlanningHistory, type ToolResearchRequest, type ToolResearchStep } from "../domain/evolution/research.js";
 import { recordOf } from "../domain/evolution/parse.js";
 import { assetAvailable, pipelineFailure, savePipelineAsset } from "./pipeline-assets.js";
-import type { ToolPipelineServices } from "./pipeline-services.js";
+import type { ToolPipelineServices, ToolPlanningSupplement } from "./pipeline-services.js";
 import { isToolPipelineCounter } from "../domain/evolution/pipeline-lifetime.js";
 import { readToolResearchLineage } from "../domain/evolution/research-lineage.js";
-import { toolLearningJobId } from "../domain/evolution/pipeline.js";
+import { originalDecisionReceipt } from "../domain/evolution/managed-continuation.js";
+import { resultForJob } from "./pipeline-records.js";
+
+type PlanningStage = Pick<ToolPlanningSupplement, "projectEvidenceRequest"> & { readonly attempt: number; readonly grantId: string };
+
+/** A quote precedes the claim. A worker has already advanced the job. In both
+ * cases only the preceding return of this job can supply prior questions. */
+function previousQuestions(state: BoardState, plan: ToolLearningPlan, jobId: string, stage?: PlanningStage) {
+  if (!stage?.projectEvidenceRequest || stage.attempt <= 1 || jobId !== toolLearningJobId(plan)) return undefined;
+
+  const attempt = stage.attempt - 1;
+  const job = state.jobs.find(item => item.jobId === jobId);
+  if (job?.domain !== "tool" || job.scope !== plan.scope || !["waiting_evidence", "queued", "running"].includes(job.state)
+    || job.attempt !== (job.state === "running" ? stage.attempt : attempt)) return undefined;
+
+  const result = resultForJob(state, jobId, attempt);
+  if (result?.outcome !== "waiting_evidence" || result.code !== "more_evidence" || result.decisionVersionId === undefined
+    || result.decision?.action !== "defer" || result.decision.reason !== result.code || result.decision.neededEvidence.length === 0
+    || result.candidateVersionId !== undefined || result.contractProposalId !== undefined || result.generation !== undefined
+    || !originalDecisionReceipt(state, { job, grant: stage, result })) return undefined;
+
+  const request = stage.projectEvidenceRequest({ resultRef: resultVersionId(jobId, attempt), neededEvidence: result.decision.neededEvidence });
+  return request === undefined ? undefined : { ...request, attempt, decisionVersionId: result.decisionVersionId };
+}
 
 /** Reuse research facts, including negative findings, without creating a second mutable knowledge store. */
-export function toolPlanningResearch(state: BoardState, plan: ToolLearningPlan, jobId: string) {
+export function toolPlanningResearch(state: BoardState, plan: ToolLearningPlan, jobId: string, stage?: PlanningStage) {
   const research: ToolResearchStep[] = [], history: ToolPlanningHistory[] = [];
   const lineage = plan.researchOrigin === undefined ? undefined : readToolResearchLineage(state, plan);
   if (plan.researchOrigin !== undefined && lineage === undefined) return pipelineFailure("invalid_tool_funding_origin", "The preceding research must remain inspectable");
@@ -50,7 +74,9 @@ export function toolPlanningResearch(state: BoardState, plan: ToolLearningPlan, 
   const remaining = MAX_TOOL_RESEARCH_STEPS - own.length;
   const related = remaining === 0 ? [] : research.filter(step => step.jobId !== jobId).slice(-remaining);
 
-  return { ok: true as const, research: [...related, ...own], history: history.slice(-MAX_TOOL_RESEARCH_STEPS) };
+  const previousEvidenceRequest = previousQuestions(state, plan, jobId, stage);
+  return { ok: true as const, research: [...related, ...own], history: history.slice(-MAX_TOOL_RESEARCH_STEPS),
+    ...(previousEvidenceRequest === undefined ? {} : { previousEvidenceRequest }) };
 }
 
 export function researchRequest(decision: Extract<import("../domain/evolution/learning-plan.js").ToolLearningDecision, { readonly action: "research" }>): ToolResearchRequest {

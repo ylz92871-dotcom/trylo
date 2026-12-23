@@ -1,3 +1,6 @@
+import { isLearningIssueReport } from "../../../../control/coordination-parse.js";
+import { reportLineageSignal } from "../experience/report-lineage.js";
+
 type Row = Record<string, unknown>;
 
 const row = (value: unknown): value is Row => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -50,17 +53,26 @@ export function compactPersonalAgentSignals(inspection: unknown, maxChars = 1400
       versionIds: array(use.pendingVersionIds).filter(text) });
   }
 
+  const annotatedIssues = new Map<Row, readonly Row[]>();
   for (const issue of pendingIssues.slice().reverse()) {
     const reports = array(issue.reports).filter(row), latest = reports[reports.length - 1];
     const decision = row(issue.decision) ? issue.decision.kind : "unknown";
-    add(issueRows, { issueId: issue.issueId, revision: issue.revision, decision, reportCount: reports.length,
+    const signal = { issueId: issue.issueId, revision: issue.revision, decision, reportCount: reports.length,
       ...(decision === "resolved" ? { reportsAfterResolution: true } : {}),
-      ...(latest === undefined ? {} : { latestReportId: latest.reportId, source: latest.source }) });
+      ...(latest === undefined ? {} : { latestReportId: latest.reportId, source: latest.source }) };
+    if (add(issueRows, signal) && reports.length > 1) annotatedIssues.set(signal, reports);
     if (issueRows.length >= 3) break;
   }
 
   for (const plan of plans.slice(-2).reverse()) if (text(plan.versionId) && row(plan.content) && text(plan.content.issueId)) {
     add(proposalRows, { issueId: plan.content.issueId, versionId: plan.versionId });
+  }
+
+  // Never displace an existing receipt, issue or plan reference for a derived annotation.
+  for (const [signal, reports] of annotatedIssues) {
+    if (!reports.every(isLearningIssueReport)) continue;
+    signal.reportLineage = reportLineageSignal(reports);
+    if (JSON.stringify(summary).length > maxChars) delete signal.reportLineage;
   }
 
   return JSON.stringify(summary);

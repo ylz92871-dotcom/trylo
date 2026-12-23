@@ -12,7 +12,7 @@ import type { ToolUsageContext } from "../domain/evolution/learning-plan.js";
 import type { AssessedToolUsageLesson } from "../domain/evolution/usage-learning.js";
 
 /** Retrieve only scoped usage choices; consumers assess applicability, never receive asset source or grant authority. */
-export async function readToolUsageContext(boardRoot: string, scope: string, query?: string) {
+export async function readToolUsageContext(boardRoot: string, scope: string, query?: string, workspaceId?: string) {
   const loaded = await createBoardReader(boardRoot).load();
   if (!loaded.ok) return pipelineFailure(loaded.reason, loaded.detail);
 
@@ -35,7 +35,7 @@ export async function readToolUsageContext(boardRoot: string, scope: string, que
     const versionId = typeof asset.content.selectedToolVersionId === "string" ? asset.content.selectedToolVersionId : undefined;
     if (versionId !== undefined && decision.usageContext !== undefined) {
       if (!assessments.has(versionId)) {
-        const assessed = assessedUsageLessonsFromBoard(loaded.state, versionId);
+        const assessed = assessedUsageLessonsFromBoard(loaded.state, versionId, workspaceId);
         if (!assessed.ok) return assessed;
         assessments.set(versionId, assessed.lessons);
       }
@@ -57,7 +57,7 @@ export async function readToolUsageContext(boardRoot: string, scope: string, que
     if (rows.length === 8) break;
   }
 
-  const feedback = readScopedFeedback(loaded.state, scope, query);
+  const feedback = readScopedFeedback(loaded.state, scope, query, workspaceId);
   if (!feedback.ok) return feedback;
 
   return { ok: true as const, guidance: rows.length === 0 ? fallback : rows, feedback: feedback.rows,
@@ -66,7 +66,7 @@ export async function readToolUsageContext(boardRoot: string, scope: string, que
 
 /** Proposed usage and observed assessments are separate channels. Consumers can
  * reason about the reported situation without turning one failure into a ban. */
-function readScopedFeedback(state: BoardState, scope: string, query?: string) {
+function readScopedFeedback(state: BoardState, scope: string, query?: string, workspaceId?: string) {
   const rows: { readonly versionId: string; readonly capability: string; readonly toolId: string;
     readonly evidence: string; readonly authority: "task_assessments" }[] = [];
   const visited = new Set<string>();
@@ -85,7 +85,7 @@ function readScopedFeedback(state: BoardState, scope: string, query?: string) {
     if (visited.has(parent.versionId)) continue;
 
     visited.add(parent.versionId);
-    const feedback = taskFeedbackForCandidate(state, parent.versionId);
+    const feedback = taskFeedbackForCandidate(state, parent.versionId, workspaceId);
     if (!feedback.ok) return feedback;
 
     // Once a version is retrieved, retain its contrary assessments. Filtering each

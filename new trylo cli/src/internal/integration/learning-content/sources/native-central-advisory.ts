@@ -16,6 +16,7 @@ export interface TaskCentralAdvisory extends ContentAdvisoryRef {
 }
 
 export interface TaskCentralAdvisoryCandidate {
+  readonly fields: { readonly claims: readonly string[]; readonly conditions: readonly string[] };
   readonly description: ContentRecallCandidate;
   readonly advisory: TaskCentralAdvisory;
 }
@@ -53,7 +54,8 @@ export async function nativeCentralAdvisoryCandidates(board: BoardState, input: 
       instruction: "Choose whether this knowledge applies to the current task. Report an actual advisory use with central_learning report_advisory_use using this ref and version. Delivery and a use report do not prove benefit." });
     const description = [view.statement, view.conditions, ...view.purposeConditions, view.whenRelevant, view.uncertainty].join("\n");
 
-    result.push({ description: { id: view.id, kind: "central_advisory", subsystem: "central_advisory", active: false,
+    result.push({ fields: { claims: [view.statement], conditions: [view.conditions, ...view.purposeConditions, view.whenRelevant] },
+      description: { id: view.id, kind: "central_advisory", subsystem: "central_advisory", active: false,
       sequence: view.sequence, description: description.slice(0, 2000), descriptionOmittedChars: Math.max(0, description.length - 2000),
       sourceRefs: [view.version, view.purposeHeadRef, ...view.sourceRefs] },
     advisory: { ...identity, intentId: view.intentId, purposeHeadRef: view.purposeHeadRef, sourceRefs: view.sourceRefs,

@@ -1,4 +1,4 @@
-import { displayWidth } from "./frame.js";
+import { displayWidth } from "./columns.js";
 import type { MarkdownLine } from "./markdown.js";
 
 /**

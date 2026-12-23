@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import type { ChatMessage } from '../components/chat/types';
 import {
+  applyGeneratedConversationTitle,
   archiveConversation,
   createConversation,
   deleteConversation,
@@ -521,5 +522,103 @@ describe('conversation history: PR-4 tool-result migration', () => {
     ]);
     expect(legacy.version).toBe(2);
     expect(legacy.conversations['c1']).toBeDefined();
+  });
+});
+
+describe('session title layer (generated vs manual)', () => {
+  function started(): { history: WorkspaceConversationHistory; id: string } {
+    const created = createConversation(emptyWorkspaceHistory(), { kind: 'code', now: 100 });
+    const id = created.session.id;
+    const history = updateConversationMessages(created.history, id, [
+      user('u1', '帮我做一个介绍长沙的PPT，要有岳麓山和橘子洲', 100),
+    ], 100);
+    return { history, id };
+  }
+
+  it('fallback title still tracks the first user message while no better title exists', () => {
+    const created = createConversation(emptyWorkspaceHistory(), { kind: 'code', now: 100 });
+    const id = created.session.id;
+    const first = updateConversationMessages(created.history, id, [user('u1', '第一句', 100)], 100);
+    expect(first.conversations[id]!.session.title).toBe('第一句');
+    expect(first.conversations[id]!.session.titleSource).toBeUndefined();
+  });
+
+  it('generated title replaces the fallback and survives later message updates without reordering', () => {
+    const { history, id } = started();
+    const updated = applyGeneratedConversationTitle(history, id, '  制作长沙介绍 PPT  ');
+    expect(updated.conversations[id]!.session.title).toBe('制作长沙介绍 PPT');
+    expect(updated.conversations[id]!.session.titleSource).toBe('generated');
+    expect(updated.conversations[id]!.session.updatedAt).toBe(100);
+
+    const more = updateConversationMessages(updated, id, (prev) => [...prev, user('u2', '继续', 300)], 500);
+    expect(more.conversations[id]!.session.title).toBe('制作长沙介绍 PPT');
+    expect(more.conversations[id]!.session.titleSource).toBe('generated');
+  });
+
+  it('a manual rename wins over a later generated title and survives message updates', () => {
+    const { history, id } = started();
+    const renamed = renameConversation(history, id, '长沙 PPT', 150);
+    const late = applyGeneratedConversationTitle(renamed, id, '生成的名字');
+    expect(late).toBe(renamed);
+
+    const more = updateConversationMessages(renamed, id, (prev) => [...prev, user('u2', '继续', 300)], 300);
+    expect(more.conversations[id]!.session.title).toBe('长沙 PPT');
+    expect(more.conversations[id]!.session.titleSource).toBe('manual');
+  });
+
+  it('generated titles ignore blank input and round-trip through the normalizer', () => {
+    const { history, id } = started();
+    const generated = applyGeneratedConversationTitle(history, id, '修复登录页崩溃');
+    expect(applyGeneratedConversationTitle(generated, id, '   ')).toBe(generated);
+
+    const reloaded = normalizeWorkspaceHistory(JSON.parse(JSON.stringify(generated)));
+    expect(reloaded.conversations[id]!.session.title).toBe('修复登录页崩溃');
+    expect(reloaded.conversations[id]!.session.titleSource).toBe('generated');
+  });
+
+  it('old histories: a title that differed from the first message is treated as a manual rename', () => {
+    const { history, id } = started();
+    const record = history.conversations[id]!;
+    const legacyManual = {
+      ...history,
+      conversations: {
+        ...history.conversations,
+        [id]: { ...record, session: { ...record.session, title: '我自己起的名字' } },
+      },
+    };
+    const reloaded = normalizeWorkspaceHistory(JSON.parse(JSON.stringify(legacyManual)));
+    expect(reloaded.conversations[id]!.session.titleSource).toBe('manual');
+    expect(applyGeneratedConversationTitle(reloaded, id, '自动标题')).toBe(reloaded);
+
+    const legacyFallback = normalizeWorkspaceHistory(JSON.parse(JSON.stringify(history)));
+    expect(legacyFallback.conversations[id]!.session.titleSource).toBeUndefined();
+  });
+});
+
+describe('conversation history: slash-command receipts', () => {
+  it('keeps structured command receipts across a reload', () => {
+    const created = createConversation(emptyWorkspaceHistory(), { kind: 'code', now: 100 });
+    const receipt: ChatMessage = {
+      id: 'command:t1',
+      kind: 'command',
+      role: 'system',
+      createdAt: 120,
+      command: '/status',
+      label: '会话状态',
+      summary: '',
+      details: [
+        { label: '模式', value: 'Code · 执行' },
+        { label: '模型', value: 'pool-model' },
+      ],
+      status: 'info',
+    };
+    const history = updateConversationMessages(
+      created.history,
+      created.session.id,
+      [user('u1', '查看状态', 110), receipt],
+      200,
+    );
+    const reloaded = normalizeWorkspaceHistory(JSON.parse(JSON.stringify(history)));
+    expect(reloaded.conversations[created.session.id]!.messages).toContainEqual(receipt);
   });
 });

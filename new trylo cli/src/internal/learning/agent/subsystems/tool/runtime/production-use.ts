@@ -1,6 +1,7 @@
 import { createBoardReader } from "../../../../../adapters/learning-store/file-event-store.js";
 import { contentHashOf } from "../../../../control/hash.js";
 import { toolProductionScope } from "../domain/evolution/production-plan.js";
+import { candidateToolName } from "../domain/evolution/use.js";
 import type { VerificationAuthorityReader } from "../../../../verification-authority/contracts.js";
 import type { ToolPort } from "../../../../../ports/tools.js";
 import { activeProductionFromBoard, readActiveProductionTool } from "./production-reader.js";
@@ -73,11 +74,12 @@ export async function openToolProductionUse(options: ProductionUseOptions) {
 }
 
 /** Bounded workspace inventory. Candidate and foreign assets never enter the provider catalog. */
-export async function openWorkspaceProductionTools(options: Omit<ProductionUseOptions, "versionId">) {
+export async function openWorkspaceProductionTools(options: Omit<ProductionUseOptions, "versionId"> & { readonly selectedToolNames?: readonly string[] }) {
   const loaded = await createBoardReader(options.boardRoot).load();
   if (!loaded.ok) return pipelineFailure(loaded.reason, loaded.detail);
 
   const mounts: FrozenUseMount[] = [];
+  const selectedNames = options.selectedToolNames === undefined ? undefined : new Set(options.selectedToolNames);
 
   for (const pointer of loaded.state.activations) {
     if (pointer.assetKind !== "tool_package" || pointer.pointer !== "active" || !pointer.scope.startsWith("tool-production:v1:")) continue;
@@ -87,6 +89,8 @@ export async function openWorkspaceProductionTools(options: Omit<ProductionUseOp
       if (selected.code !== "production_workspace_mismatch") options.warn(`${selected.code}: approved tool omitted`);
       continue;
     }
+
+    if (selectedNames !== undefined && !selectedNames.has(candidateToolName(selected.plan.candidate.identity, contentHashOf(selected.plan)))) continue;
 
     if (mounts.length >= 32) {
       for (const mount of mounts) await mount.close();

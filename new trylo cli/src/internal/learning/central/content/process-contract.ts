@@ -70,6 +70,14 @@ export type ContentProcessFailure = "content_json_invalid" | "content_shape_inva
 export type ContentResult<T> = { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly reason: ContentProcessFailure };
 
+/** Stage-local compiler guidance contains field coordinates and rules only. */
+export interface ContentSubmissionDiagnostic {
+  readonly field: string;
+  readonly expected: string;
+}
+
+export type ReportContentSubmissionDiagnostic = (diagnostic: ContentSubmissionDiagnostic) => void;
+
 export interface ContentSemanticRequest {
   readonly stage: "apply_known" | "residual_review";
   readonly inputHash: string;

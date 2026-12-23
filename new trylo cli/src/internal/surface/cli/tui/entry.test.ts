@@ -14,6 +14,9 @@ import type { RunScaffold } from "../run-command.js";
 import { handleReplEntry, handleTui, type TuiTurnRunner } from "./entry.js";
 import { lineIoOf, type TuiIo } from "./io.js";
 import { createMidRunInput } from "./mid-run-input.js";
+import { wireComposer } from "./composer-wiring.js";
+import { interruptHubOf } from "./interrupt-hub.js";
+import { stripAnsi } from "./theme.js";
 
 /**
  * The entry contracts.
@@ -110,6 +113,29 @@ test("TUI closes after a durable session failure and cannot dispatch the queued 
     const result = await handleTui(fx.ctx, lineIoOf(fx.ctx), runner);
     assert.equal(result, EXIT_CODES.CONFIG);
     assert.equal(dispatched, 1);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test("settings and /theme update one running shell without dispatching a model request", async () => {
+  const fx = scriptedCtx(["/settings", "/theme mint", "/exit"], true);
+  const saved: string[] = [];
+  const ctx = { ...fx.ctx, writeFile: (path: string, text: string) => {
+    if (path.endsWith("/theme.json")) saved.push(JSON.parse(text).theme);
+    return true;
+  } };
+  const io = lineIoOf(ctx);
+  const choices = ["theme", "blue"];
+  try {
+    const result = await handleTui(ctx, { ...io, choose: async request => {
+      const id = choices.shift();
+      assert.ok(request.items.some(item => item.id === id));
+      return id;
+    } }, async () => { throw new Error("a local preference must not start a turn"); });
+    assert.equal(result, 0);
+    assert.deepEqual(saved, ["blue", "mint"]);
+    assert.equal(io.theme?.label(), "薄荷绿");
   } finally {
     cleanup(fx);
   }
@@ -363,16 +389,58 @@ test("the TUI shell consumes the event stream and threads the transcript", async
     const flat = io.written.join("");
 
     assert.match(flat, /hello from the model/);
-    assert.match(flat, /-> read_file/);
+    assert.match(flat, /读取/);
     // The status line shows the budget the run actually resolved, which is the
     // packaged default — read from it rather than pinned a second time here.
     assert.equal(scaffolds[0]?.maxIterations, PACKAGED_DEFAULTS.maxIterations);
     assert.match(flat, /fixture\/default/);
-    assert.match(flat, /last completed/);
+    assert.match(flat, /已完成/);
     assert.equal(scaffolds.length, 2);
     assert.deepEqual(scaffolds[1]?.resumeTranscript, THREADING_TRANSCRIPT);
   } finally {
     cleanup(scripted);
+  }
+});
+
+test("raw composer margins and markdown tables agree on available columns", async () => {
+  const fixture = scriptedCtx([], true);
+  const io = fakeIo(["table", "/exit"]);
+  const cell = "word ".repeat(10);
+  const runner: TuiTurnRunner = async (scaffold, _text, sink) => {
+    const table = "| one | two |\n| --- | --- |\n| " + cell + " | " + cell + " |";
+    for (const event of [{ type: "message_start" }, { type: "message_delta", text: table }, { type: "message_end" }]) {
+      sink.stdout(JSON.stringify(event) + "\n");
+    }
+    return finishTurn(scaffold, sink, "completed");
+  };
+
+  try {
+    await handleTui(fixture.ctx, { ...io, captureView: () => undefined }, runner);
+    const rows = stripAnsi(io.written.join("")).split("\n").filter(row => row.includes("│"));
+    assert.ok(rows.length >= 3);
+    assert.ok(rows.every(row => row.trimEnd().endsWith("│") && row.split(/[│┼]/).length === 4), rows.join("\n"));
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test("an ordinary key disarms the previous Ctrl+C in a live composer", async () => {
+  const fx = scriptedCtx([], true);
+  let feed = (_chunk: string) => {};
+  const keys = { start: (send: (chunk: string) => void) => { feed = send; }, stop: () => {}, suspend: () => {}, resume: () => {} };
+  const wired = wireComposer({ ...fx.ctx, keys }, {});
+  const hub = interruptHubOf(wired.io, wired.ctx);
+  wired.hubRef.current = hub;
+  try {
+    const prompt = wired.composer?.compose("> ");
+    feed("A\x03B\x03");
+    assert.equal(hub.exitRequested, false);
+    feed("\x03");
+    assert.equal(hub.exitRequested, true);
+    wired.composer?.stop();
+    await prompt;
+  } finally {
+    cleanup(fx);
   }
 });
 
@@ -405,7 +473,7 @@ test("empty input at the idle prompt does not stack another status bar", async (
 
   try {
     await handleTui(scripted.ctx, io, runner);
-    const bars = io.written.filter((chunk) => chunk.includes("| idle")).length;
+    const bars = io.written.filter((chunk) => chunk.includes("就绪")).length;
     assert.equal(bars, 1, `three empty Enters drew ${bars} idle status bars; expected 1`);
   } finally {
     cleanup(scripted);
@@ -429,7 +497,7 @@ test("the start page is compact and puts project and model before commands", asy
     assert.match(screen[0] ?? "", /Trylo.*workspace.*fixture\/default/);
     assert.match(screen[1] ?? "", /\/settings/);
     const hint = screen.findIndex((r) => r.includes("/exit"));
-    const bar = screen.findIndex((r) => r.includes("idle"));
+    const bar = screen.findIndex((r) => r.includes("就绪"));
 
     assert.ok(hint <= 3, "startup instructions must fit within four rows");
     assert.equal(screen.some(row => row.includes("█")), false);
@@ -516,6 +584,32 @@ function finishTurn(scaffold: RunScaffold, sink: CliSink, status: "completed" | 
   return outcome;
 }
 
+test("a chosen workflow uses the current session exactly once and its text never becomes a local command or attachment", async () => {
+  const fx = scriptedCtx([], true);
+  const io = fakeIo(["/mode read-only", "/workflow review", "/workflow review", "继续", "/exit"]);
+  const folder = join(fx.ctx.cwd, ".trylo", "workflows");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "review.md"), "/exit\n@missing.txt 保留原文");
+  const ctx: CliContext = { ...fx.ctx, readDir: dir => dir.endsWith("/workflows")
+    ? [{ name: "review.md", bytes: 0, modifiedAtMs: 0 }] : [] };
+  const selected = ["cancel", "run"];
+  const turns: string[] = [];
+  const sessions = new Set<string>();
+  try {
+    const code = await handleTui(ctx, { ...io, choose: async () => selected.shift() }, async (scaffold, text, sink) => {
+      assert.equal(scaffold.permissions?.snapshot().mode, "read-only");
+      sessions.add(scaffold.sessionId);
+      turns.push(text);
+      return finishTurn(scaffold, sink, "completed");
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(turns, ["/exit\n@missing.txt 保留原文", "继续"]);
+    assert.equal(sessions.size, 1);
+  } finally {
+    cleanup(fx);
+  }
+});
+
 test("a wired interrupt hub cancels in place once and exits on the second press", async () => {
   const scripted = scriptedCtx([], true);
   const handlers: Array<() => void> = [];
@@ -570,8 +664,8 @@ test("a wired interrupt hub cancels in place once and exits on the second press"
 
     // Turn 1: cancel requested, process alive. Turn 2: second press exits,
     // so the trailing "/exit" line is never read.
-    assert.match(flat, /cancel was requested during the turn/);
-    assert.equal(flat.split("cancel was requested").length - 1, 1);
+    assert.match(flat, /已请求停止，但本轮已先结束/);
+    assert.equal(flat.split("已请求停止").length - 1, 1);
     assert.equal(io.reads.count, 2);
     // Both turns were handed a cancel signal and the shell cut the one that was
     // open. This runner ignores it on purpose: an unresponsive runner is
@@ -590,9 +684,9 @@ test("a TTY session runs a real fixture turn through the one run host", async ()
     const code = await handleReplEntry(scripted.ctx, sinkOf(scripted));
     assert.equal(code, 0);
     const flat = [...scripted.out, ...scripted.err].join("");
-    assert.match(flat, /-> read_file/);
+    assert.match(flat, /读取/);
     assert.match(flat, /The package name is unknown\./);
-    assert.match(flat, /last completed/);
+    assert.match(flat, /已完成/);
   } finally {
     cleanup(scripted);
   }
@@ -633,8 +727,8 @@ test("the first interrupt cancels the turn in flight and the session keeps going
     assert.equal(io.reads.count, 3);
     const flat = io.written.join("");
 
-    assert.match(flat, /turn cancelled/);
-    assert.equal(flat.includes("finished before it could be stopped"), false);
+    assert.match(flat, /本轮已取消/);
+    assert.equal(flat.includes("本轮已先结束"), false);
     assert.equal(signals[0]?.aborted, true);
     assert.equal(signals[1]?.aborted, false);
   } finally {

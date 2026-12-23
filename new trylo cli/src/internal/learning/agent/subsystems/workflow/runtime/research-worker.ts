@@ -106,7 +106,8 @@ export async function workWorkflowResearch(options: WorkflowImprovementRuntimeOp
     lastReservation = reserved.value;
     let result: Awaited<ReturnType<NonNullable<WorkflowImprovementModelPort["research"]>>>;
 
-    try { result = await decide({ ...context, observations: boundWorkflowResearchObservations(observations) }, signal, reserved.value.maxTokens); }
+    const visible = boundWorkflowResearchObservations(observations);
+    try { result = await decide({ ...context, observations: visible }, signal, reserved.value.maxTokens); }
     catch { result = workflowFailure("workflow_worker_unavailable", "The research model did not return a confirmed action"); }
 
     const usage = model.researchUsage();
@@ -141,8 +142,8 @@ export async function workWorkflowResearch(options: WorkflowImprovementRuntimeOp
 
         checkpoint = { ...base, status: "continue", observation };
       } else if (action.kind === "record_finding") {
-        const read = [...observations].reverse().find(item => item.kind === "material_read")?.evidenceRefs ?? [];
-        const compared = [...observations].reverse().find(item => item.kind === "versions_compared")?.versionIds ?? [];
+        const read = [...visible].reverse().find(item => item.kind === "material_read")?.evidenceRefs ?? [];
+        const compared = [...visible].reverse().find(item => item.kind === "versions_compared")?.versionIds ?? [];
         checkpoint = action.finding.sourceRefs.every(ref => read.includes(ref) || compared.includes(ref))
           ? { ...base, status: "continue", observation: { kind: "finding_recorded", finding: action.finding } }
           : { ...base, status: "continue", observation: { kind: "invalid_response", code: "workflow_finding_source_unexposed",
@@ -172,7 +173,10 @@ export async function workWorkflowResearch(options: WorkflowImprovementRuntimeOp
 
     if (checkpoint.status === "waiting_evidence" || checkpoint.status === "stopped") return handBack(checkpoint.status, checkpoint.reason);
 
-    if (checkpoint.status === "continue") observations.push(checkpoint.observation);
+    if (checkpoint.status === "continue") {
+      // Match the durable resume view, including eviction of stale read receipts.
+      observations.splice(0, observations.length, ...visible, checkpoint.observation);
+    }
   }
 
   return handBack("yielded", "workflow_research_step_capacity");

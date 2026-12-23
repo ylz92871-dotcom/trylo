@@ -5,7 +5,7 @@ import { isRuntimeConfiguration, isRuntimeProgress, isRuntimeWake, isRuntimeWake
 import type { RuntimeIntent } from "./files.js";
 import { canonicalRuntimeRoot, runtimePathIdentity } from "./files-contract.js";
 import { centralRuntimeFailure, type CentralRuntimeFailure } from "./failure-contract.js";
-import { pendingRuntimeWake } from "./startup-wake.js";
+import { consumeRuntimeWake, pendingRuntimeWake, queueRuntimeWake } from "./startup-wake.js";
 
 export type RuntimeIntentWriter = {
   owns(): boolean;
@@ -17,7 +17,7 @@ export type CentralRuntimeCloseRequest = {
   readonly closed: Promise<void>;
 };
 
-/** One live scope owner. Its only queue is a durable coalesced wake cursor, never a second learning job ledger. */
+/** One live scope owner. The durable wake cursor retains source batches; the Board owns learning jobs. */
 export function createCentralScopeOwner(options: { readonly scope: CentralRuntimeScope; readonly ownerId: string;
   readonly intent: RuntimeIntent; readonly store: RuntimeIntentWriter; readonly driver: CentralRuntimeDriver;
   readonly now?: () => number; readonly schedule?: (run: () => void, milliseconds: number) => () => void }) {
@@ -99,7 +99,7 @@ export function createCentralScopeOwner(options: { readonly scope: CentralRuntim
 
         if (cancel.signal.aborted) return;
 
-        if (!save({ ...intent, consumedSequence: claimed })) return;
+        if (!save(consumeRuntimeWake(intent, claimed, wakeInput.sourceRefs))) return;
 
         state = "waiting";
         reason = result.reason;
@@ -139,13 +139,8 @@ export function createCentralScopeOwner(options: { readonly scope: CentralRuntim
       if (roots.length > MAX_RUNTIME_SOURCE_WORKSPACE_ROOTS) return { ok: false, reason: "runtime_source_workspace_roots_capacity" };
     }
 
-    // Coalescing scheduling reasons must retain every accepted source in the
-    // unconsumed batch. Consumed batches do not accumulate into later work.
-    const sourceRefs = [...new Set([...(intent.consumedSequence < intent.wakeSequence ? intent.sourceRefs : []), ...input.sourceRefs])];
-    if (!isRuntimeWake({ ...input, sourceRefs })) return { ok: false, reason: "runtime_wake_source_refs_capacity" };
-
-    if (!save({ ...intent,
-      wakeSequence: intent.wakeSequence + 1, wakeReason: input.reason, sourceRefs,
+    if (!save({
+      ...queueRuntimeWake(intent, input),
       ...(roots === undefined ? {} : { sourceWorkspaceRoots: roots }) })) {
       return { ok: false, reason: reason ?? "runtime_write_failed" };
     }

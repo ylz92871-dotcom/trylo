@@ -44,6 +44,13 @@ export type RunCommandOptions = PermissionChoice & RunExecutionOptions & {
    */
   readonly resumeLast?: boolean;
   /**
+   * `--session-title`: for a newly started session, summarize its first prompt
+   * into a short title with one tool-free auxiliary model call and emit it as
+   * a `session_title` stream event. Presence-only; absent means the feature is
+   * never constructed (no request, no extra cost).
+   */
+  readonly sessionTitle?: true;
+  /**
    * `--migrate provider,model,catalog`: explicitly accepted connection drift,
    * recorded in the session sidecar. Workspace identity never migrates.
    * Provider+model migration also moves ordinary team execution to that model;

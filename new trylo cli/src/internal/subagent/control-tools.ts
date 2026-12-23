@@ -12,7 +12,7 @@ import { ControlAgentSessions, AGENT_CLEANUP_WAIT_MS, type SubagentControlOption
 import { spawnSettings, inputMode, resultCursors, dependencyIds, controlFlag, controlText as text } from "./control-input.js";
 import { handoffMessage, isSubagentHandoff } from "../protocol/subagent-handoff.js";
 import { chooseSubagentRouting } from "./routing.js";
-import { fixedTeamModel } from "./team.js";
+import { fixedTeamModel, teamMemberReceipt } from "./team.js";
 import { memberConfigurationReceipt } from "./member-configuration.js";
 
 export type { SubagentControlOptions } from "./control-session.js";
@@ -33,12 +33,19 @@ function ok(value: JsonObject, output: string): ToolOutcome {
   return { outcome: "result", value, output, truncated: false };
 }
 
+// Existing clients parse the first line. Only output reaches the model, so append
+// a machine-readable receipt without duplicating host metadata in the transcript.
+function actionReceipt(summary: string, visible: JsonObject, metadata: JsonObject = {}): ToolOutcome {
+  return ok({ ...visible, ...metadata }, `${summary}\n${JSON.stringify(visible)}`);
+}
+
 function refuse(code: string, message: string): ToolOutcome {
   return { outcome: "error", code, message };
 }
 
 export function createSubagentControlTool(options: SubagentControlOptions): ToolPort {
   const agents = new ControlAgentSessions(options);
+  const canListAgents = options.team !== undefined || options.checkpoints !== undefined;
   const observers = new Map<string, AbortController>();
   let submissions = 0;
 
@@ -46,7 +53,7 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
     const args = call.arguments;
     switch (call.name) {
       case LIST_AGENTS_TOOL: {
-        if (options.checkpoints === undefined) return refuse("unknown_tool", "Durable task recovery is unavailable in this run");
+        if (!canListAgents) return refuse("unknown_tool", "Task listing is unavailable in this run");
 
         const offset = args["offset"] ?? 0;
         if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 128) return refuse("invalid_arguments", "offset must be an integer between 0 and 128");
@@ -84,8 +91,10 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
 
         if (signal.aborted) return { outcome: "cancelled" };
 
-        if (configured !== undefined && configured.kind !== "ready") return ok({ status: configured.kind, reason: configured.reason,
-          configuration_ref: configurationRef! }, "Expert configuration is not ready; no member was started.");
+        if (configured !== undefined && configured.kind !== "ready") {
+          return actionReceipt("Expert configuration is not ready; no member was started.",
+            { status: configured.kind }, { reason: configured.reason, configuration_ref: configurationRef! });
+        }
 
         const settings = spawnSettings(args);
         const dependencies = agents.assertDependencies(dependencyIds(args["depends_on"]));
@@ -119,16 +128,19 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
           ...(configured?.kind === "ready" ? { configuration: configured.configuration, agentType: configured.agentType, memberId: configured.memberId } : {}),
         });
 
-        return ok(
+        return actionReceipt(
+          `agent ${entry.agentId}`,
           {
-            ...(entry.routingObserver === undefined ? {} : { routing: entry.routingObserver.report() }),
             agent_id: entry.agentId,
-            nickname: entry.nickname,
-            budget: entry.observation.budgetSnapshot(options.runtime.getGovernance().snapshot(entry.agentId)),
-            idle_timeout_ms: entry.idleTimeoutMs,
             task_id: entry.taskId,
             role: entry.resolved.role.name,
-            ...(entry.teamMember === undefined ? {} : { team_run_id: entry.teamMember.teamRunId, member_id: entry.teamMember.memberId }),
+            ...teamMemberReceipt(entry.teamMember),
+            budget: entry.observation.budgetSnapshot(options.runtime.getGovernance().snapshot(entry.agentId)),
+            idle_timeout_ms: entry.idleTimeoutMs,
+          },
+          {
+            ...(entry.routingObserver === undefined ? {} : { routing: entry.routingObserver.report() }),
+            nickname: entry.nickname,
             allowed_tools: [...entry.resolved.allowedTools],
             dependencies: entry.dependencies,
             ...memberConfigurationReceipt(entry.configuration),
@@ -136,7 +148,6 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
             // parent cannot grant, and narrowing is the safe direction.
             ...(entry.resolved.withheld.length === 0 ? {} : { withheld: [...entry.resolved.withheld] }),
           },
-          `agent ${entry.agentId}`,
         );
       }
 
@@ -152,10 +163,14 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
         const next = await agents.reconfigure(entry, reference, message, handoff, call.toolCallId, signal, spawnSettings(args).governance);
         if (next === "cancelled") return { outcome: "cancelled" };
 
-        if ("kind" in next) return ok({ status: next.kind, reason: next.reason, task_id: entry.taskId }, "No configuration was applied; wait for the stated boundary or resource.");
+        if ("kind" in next) {
+          return actionReceipt("No configuration was applied; wait for the stated boundary or resource.",
+            { status: next.kind, task_id: entry.taskId }, { reason: next.reason });
+        }
 
-        return ok({ status: "configured", agent_id: next.agentId, task_id: next.taskId, member_id: next.teamMember?.memberId ?? "",
-          ...memberConfigurationReceipt(next.configuration) }, `configured ${next.taskId} after handoff`);
+        return actionReceipt(`configured ${next.taskId} after handoff`,
+          { status: "configured", agent_id: next.agentId, task_id: next.taskId, member_id: next.teamMember?.memberId ?? "" },
+          memberConfigurationReceipt(next.configuration));
       }
 
       case SEND_INPUT_TOOL: {
@@ -194,8 +209,8 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
             ...(isSubagentHandoff(handoff) ? { handoff } : {}) });
           if (next === "cancelled") return { outcome: "cancelled" };
 
-          return ok({ submission_id: receipt.submissionId, agent_id: next.agentId, task_id: next.taskId,
-            delivery: mode === "restart" ? "restarted" : "continued" }, `continued ${next.taskId}`);
+          return actionReceipt(`continued ${next.taskId}`, { submission_id: receipt.submissionId,
+            agent_id: next.agentId, task_id: next.taskId, delivery: mode === "restart" ? "restarted" : "continued" });
         }
 
         const interrupt = mode === "replace_queued";
@@ -208,8 +223,9 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
         agents.inputQueued(entry);
         entry.observation.requestInput();
 
-        return ok({ submission_id: receipt.submissionId, agent_id: entry.agentId, task_id: entry.taskId,
-          delivery: interrupt ? "replaced_queued" : "queued", active_round_interrupted: false }, `queued for ${target}`);
+        return actionReceipt(`queued for ${target}`, { submission_id: receipt.submissionId,
+          agent_id: entry.agentId, task_id: entry.taskId, delivery: interrupt ? "replaced_queued" : "queued",
+          active_round_interrupted: false });
       }
 
       case WAIT_AGENT_TOOL: {
@@ -269,7 +285,7 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
             dependencies: entry.dependencies,
             ...memberConfigurationReceipt(entry.configuration),
             ...(entry.routingObserver === undefined ? {} : { routing: entry.routingObserver.report() }),
-            ...(entry.teamMember === undefined ? {} : { team_run_id: entry.teamMember.teamRunId, member_id: entry.teamMember.memberId }),
+            ...teamMemberReceipt(entry.teamMember),
             ...(cleanup === undefined ? {} : { cleanup }) }) });
         }
 
@@ -312,9 +328,10 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
         if (entry === undefined) {
           const restored = await agents.restore(target, text(args, "message"), call.toolCallId, signal, spawnSettings(args).governance);
           if (restored === "cancelled") return { outcome: "cancelled" };
-          return ok({ agent_id: restored.agentId, task_id: restored.taskId, nickname: restored.nickname,
-            ...memberConfigurationReceipt(restored.configuration),
-            recovery: "canonical_checkpoint", cursor_reset: true, resumed_from: target }, `recovered ${restored.taskId}; discard prior wait cursors`);
+          return actionReceipt(`recovered ${restored.taskId}; discard prior wait cursors`,
+            { agent_id: restored.agentId, task_id: restored.taskId, recovery: "canonical_checkpoint",
+              cursor_reset: true, resumed_from: target },
+            { nickname: restored.nickname, ...memberConfigurationReceipt(restored.configuration) });
         }
 
         const current: SubagentStatus = entry.handle.status();
@@ -329,9 +346,9 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
         const entry2 = await agents.resume(entry, text(args, "message"), call.toolCallId, signal, { governance: settings.governance });
         if (entry2 === "cancelled") return { outcome: "cancelled" };
 
-        return ok({ agent_id: entry2.agentId, task_id: entry2.taskId, nickname: entry2.nickname,
-          ...memberConfigurationReceipt(entry2.configuration),
-          resumed_from: entry.agentId }, `resumed ${entry2.taskId}`);
+        return actionReceipt(`resumed ${entry2.taskId}`,
+          { agent_id: entry2.agentId, task_id: entry2.taskId, resumed_from: entry.agentId },
+          { nickname: entry2.nickname, ...memberConfigurationReceipt(entry2.configuration) });
       }
 
       default:
@@ -339,12 +356,12 @@ export function createSubagentControlTool(options: SubagentControlOptions): Tool
     }
   };
 
-  return {
+  const port: ToolPort = {
     // Codex does the same thing at `spec_plan.rs:753`: the spawn tool's
     // description carries whatever roles this run has, so the model chooses from
     // the configured set. With no roles the text is the plain one, unchanged.
     snapshot: () => {
-      const recoveryBindings = options.checkpoints === undefined ? SUBAGENT_CONTROL_BINDINGS : [...SUBAGENT_CONTROL_BINDINGS, LIST_AGENTS_BINDING];
+      const recoveryBindings = canListAgents ? [...SUBAGENT_CONTROL_BINDINGS, LIST_AGENTS_BINDING] : SUBAGENT_CONTROL_BINDINGS;
       const bindings = options.memberConfigurations === undefined ? recoveryBindings : [...recoveryBindings, RECONFIGURE_AGENT_BINDING];
       const roles = [...new Map((options.team?.members.map(member => member.role) ?? options.roles ?? [])
         .map(role => [role.name, role])).values()];
@@ -414,5 +431,52 @@ ${catalog}`,
       // Cancel the observation, not a child that may have other waiters.
       observers.get(toolCallId)?.abort("tool_call_cancelled");
     },
+  };
+  sessionsByPort.set(port, agents);
+  return port;
+}
+
+/** One host-initiated task, started through the same session registry as a model
+ *  `spawn_agent` call so wait/send/close/cancel and persistence stay unified.
+ *  Never forks parent context: the explorer receives only the host-built message. */
+const sessionsByPort = new WeakMap<ToolPort, ControlAgentSessions>();
+
+export type HostInitiatedAgentReceipt = {
+  readonly agentId: string;
+  readonly taskId: string;
+  readonly role: string;
+  readonly allowedTools: ReadonlyArray<string>;
+};
+
+export function startHostInitiatedAgent(
+  port: ToolPort,
+  request: {
+    readonly message: string;
+    readonly toolCallId: string;
+    readonly agentType: string;
+    readonly allowedTools?: ReadonlyArray<string>;
+  },
+): HostInitiatedAgentReceipt {
+  const agents = sessionsByPort.get(port);
+  if (agents === undefined) {
+    throw new Error("host_agent_start_unavailable");
+  }
+  const entry = agents.start({
+    message: request.message,
+    toolCallId: request.toolCallId,
+    forkMessages: undefined,
+    governance: { timeoutMode: "active" },
+    idleTimeoutMs: undefined,
+    allowedTools: request.allowedTools,
+    dependencies: [],
+    agentType: request.agentType,
+    model: undefined,
+    memberId: undefined,
+  });
+  return {
+    agentId: entry.agentId,
+    taskId: entry.taskId,
+    role: entry.resolved.role.name,
+    allowedTools: entry.resolved.allowedTools,
   };
 }

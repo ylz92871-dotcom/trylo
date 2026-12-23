@@ -200,6 +200,7 @@ __pycache__/
 !/desktop-services/toolchain/computer-control/Windows-MCP/server.json
 # 2026-11-11：software-workspace 运行时是发行输入（stage/verify-builtin-tools 直接依赖），按 Windows-MCP 同样的精确白名单公开
 !/desktop-services/toolchain/software-workspace/
+!/desktop-services/toolchain/physical-design/
 /desktop-services/toolchain/software-workspace/*
 !/desktop-services/toolchain/software-workspace/*.py
 !/desktop-services/toolchain/software-workspace/guard/

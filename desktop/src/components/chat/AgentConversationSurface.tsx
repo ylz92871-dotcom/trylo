@@ -1,3 +1,4 @@
+import { SubagentDrafts } from './subagent-drafts'
 import { RuntimeNotice } from './RuntimeNotice'
 import { viewStateLabel } from './view-state'
 // Trylo Desktop — AgentConversationSurface.
@@ -180,7 +181,7 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
   const [dismissedTurnId, setDismissedTurnId] = useState<string | null>(null)
   const [reasoningWidth, setReasoningWidth] = useState(readReasoningWidth)
   const rightDockActiveRef = useRef(false)
-  const drafts = useRef(new Map<string, string>())
+  const [drafts] = useState(() => new SubagentDrafts())
   const opener = useRef<HTMLElement | null>(null)
   const selected = props.messages.find(
     (message) => message.id === selectedId && message.kind === 'subagent',
@@ -438,7 +439,7 @@ export function AgentConversationSurface(props: AgentConversationSurfaceProps): 
           <SubagentConversation
             key={selected.id}
             agent={selected}
-            drafts={drafts.current}
+            drafts={drafts}
             onClose={() => setSelectedId(null)}
             onSend={props.running && selectedIsCurrent ? props.onSubagentInput : undefined}
             onOpenArtifact={props.onOpenArtifact}

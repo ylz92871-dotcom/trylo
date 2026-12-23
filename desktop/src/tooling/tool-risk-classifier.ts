@@ -33,6 +33,8 @@ import { playwrightClassifier } from './classifiers/playwright-classifier';
 import { windowsClassifier } from './classifiers/windows-mcp-classifier';
 import { macosComputerClassifier } from './classifiers/macos-computer-classifier';
 import { chromeDevtoolsClassifier } from './classifiers/chrome-devtools-classifier';
+import { videoClassifier } from './classifiers/video-classifier';
+import { physicalDesignClassifier } from './physical-design';
 import { modelPreviewClassifier } from './classifiers/model-preview-classifier';
 import { softwareWorkspaceClassifier } from './classifiers/software-workspace-classifier';
 import { CAD_EDA_CLASSIFIERS } from './classifiers/cad-eda-classifier';
@@ -123,6 +125,7 @@ export interface ToolRiskContext {
 /** One package's classifier: the renderer-side twin of the manifest's
  *  `classifierId` / `mcp.serverName` / `mcp.expectedTools` triple. */
 export interface PackageRiskClassifier {
+  readonly requiresActiveProfile?: boolean;
   /** Matches the manifest's `classifierId`. */
   readonly id: string;
   /** The MCP server this classifier owns (`mcp__<server>__*`). */
@@ -192,6 +195,8 @@ export function createToolRiskClassifier(
     macosComputerClassifier,
     chromeDevtoolsClassifier,
     modelPreviewClassifier,
+    videoClassifier,
+    physicalDesignClassifier,
     softwareWorkspaceClassifier,
     // CAD/EDA adapters (TRYLO-CAD-EDA-TOOL-ADAPTER §7): six explicit policy
     // tables over the audited tool surfaces.
@@ -218,8 +223,8 @@ export function createToolRiskClassifier(
       // §4.3: only a package the Profile actually activated may be
       // auto-decided. No list (legacy runs) also routes to a human.
       if (
-        request.managedPackageIds !== undefined &&
-        !request.managedPackageIds.includes(classifier.id)
+        (request.managedPackageIds !== undefined || classifier.requiresActiveProfile) &&
+        !request.managedPackageIds?.includes(classifier.id)
       ) {
         return unmanaged();
       }

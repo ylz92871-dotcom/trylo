@@ -10,6 +10,8 @@ import { SubagentGovernanceTracker } from "./governance.js";
 import { SubagentRuntime } from "./runtime.js";
 import type { SubagentRole } from "./role.js";
 import type { TimerScheduler } from "./scheduler.js";
+import type { SubagentTeam } from "./team.js";
+import { settleToolOutcome } from "../loop/tool-execution.js";
 
 function clock() {
   const timers = new Set<() => void>();
@@ -25,7 +27,7 @@ function clock() {
 
 const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
-function harness(roles: ReadonlyArray<SubagentRole> = [], failing = false) {
+function harness(roles: ReadonlyArray<SubagentRole> = [], failing = false, team?: SubagentTeam) {
   const timer = clock();
   const requests: ProviderRequest[] = [];
   const tools: ToolPort = {
@@ -57,7 +59,7 @@ function harness(roles: ReadonlyArray<SubagentRole> = [], failing = false) {
     governance: new SubagentGovernanceTracker({ timeoutMs: 0 }), idGenerator: () => `agent-${++sequence}` });
   const options = { runtime, provider, model: "parent-model", roles, scheduler: timer.scheduler,
     permission: { request: async () => { throw new Error("unexpected approval"); }, awaitDecision: async () => { throw new Error("unexpected approval"); } } };
-  const control = createSubagentControlTool(options);
+  const control = createSubagentControlTool({ ...options, ...(team === undefined ? {} : { team }) });
   const call = (name: string, args: JsonObject, signal = new AbortController().signal) => control.execute({ toolCallId: `call-${++sequence}`, name, arguments: args }, signal);
   const spawn = async (args: JsonObject): Promise<string> => {
     const result = await call("spawn_agent", args);
@@ -76,6 +78,96 @@ function value(result: ToolOutcome): JsonObject {
   assert.equal(result.outcome, "result");
   return result.outcome === "result" ? result.value : {};
 }
+
+const reviewers: SubagentTeam = {
+  runId: "team",
+  members: ["left", "right"].map(memberId => ({ memberId, baseRole: "reviewer", displayName: "Reviewer",
+    role: { name: "reviewer", description: "Review the assigned change" } })),
+};
+
+test("standalone controls without a team or checkpoints still omit listing", async t => {
+  const h = harness();
+  t.after(h.cleanup);
+  assert.equal(h.control.snapshot().some(binding => binding.name === "list_agents"), false);
+  const result = await h.call("list_agents", {});
+  assert.equal(result.outcome === "error" && result.code, "unknown_tool");
+  assert.equal(h.requests.length, 0);
+});
+
+test("a team without checkpoints can locate same-role tasks and distinguish idle, parked and closed members", async t => {
+  const h = harness([], false, reviewers);
+  t.after(h.cleanup);
+  assert.ok(h.control.snapshot().some(binding => binding.name === "list_agents"));
+  const left = await h.spawn({ message: "slow", member_id: "left" });
+  const right = await h.spawn({ message: "check", member_id: "right" });
+  await flush();
+
+  const busy = await h.call("spawn_agent", { member_id: "right", message: "duplicate" });
+  assert.equal(busy.outcome === "error" && busy.code, "team_member_busy");
+  const list = async () => {
+    const page = value(await h.call("list_agents", {}));
+    assert.deepEqual(page.recoverable, []);
+    return (page.live as JsonObject[]).map(row =>
+      [row.team_run_id, row.member_id, row.task_id, row.phase, row.input_state]);
+  };
+  assert.deepEqual(await list(), [
+    ["team", "left", left, "working", "open"],
+    ["team", "right", right, "awaiting_input", "open"],
+  ]);
+  await h.call("wait_agent", { targets: [right], timeout_ms: 0, release_on_ready: true });
+  await h.call("close_agent", { target: left, force: true });
+  await flush();
+  assert.deepEqual(await list(), [
+    ["team", "left", left, "terminal", "closed"],
+    ["team", "right", right, "terminal", "parked"],
+  ]);
+  assert.equal(h.requests.length, 2);
+});
+
+test("the parent transcript receives stable task, execution and submission ids across follow-up and resume", async t => {
+  const h = harness([], false, reviewers);
+  t.after(h.cleanup);
+  let sequence = 0;
+  const receipt = async (name: string, args: JsonObject) => {
+    const call = { name, arguments: args, toolCallId: `receipt-${++sequence}` };
+    const result = await h.control.execute(call, new AbortController().signal);
+    const structured = value(result);
+    let output = "";
+    await settleToolOutcome({ emit: () => {}, dispatch: async () => {}, nextEventId: () => "event",
+      recordResult: record => { output = record.output; } }, call, result);
+    const [summary, details] = output.split("\n");
+    if (name === "spawn_agent") assert.equal(/^agent (\S+)/.exec(output)?.[1], structured.agent_id);
+    if (name === "send_input") assert.equal(summary, `queued for ${String(args.target)}`);
+    if (name === "resume_agent") assert.equal(summary, `resumed ${String(structured.task_id)}`);
+    assert.ok(details);
+    const visible = JSON.parse(details) as JsonObject;
+    assert.equal(visible.agent_id, structured.agent_id);
+    assert.equal(visible.task_id, structured.task_id);
+    assert.ok(!output.includes("PRIVATE_ASSIGNMENT"));
+    return visible;
+  };
+
+  const started = await receipt("spawn_agent", { message: "PRIVATE_ASSIGNMENT", member_id: "left" });
+  assert.equal(started.member_id, "left");
+  assert.equal(typeof started.task_id, "string");
+  const target = String(started.task_id);
+  await flush();
+  const followUp = await receipt("send_input", { target, message: "review again" });
+  assert.equal(followUp.delivery, "queued");
+  assert.equal(typeof followUp.submission_id, "string");
+  await flush();
+  const answers = value(await h.call("wait_agent", { targets: [target], timeout_ms: 0 })).results as JsonObject;
+  const delivery = (answers[target] as JsonObject).delivery as JsonObject;
+  assert.equal(delivery.submissionId, followUp.submission_id);
+  assert.equal(delivery.state, "answered");
+
+  await h.call("close_agent", { target });
+  await flush();
+  const resumed = await receipt("resume_agent", { target, message: "finish" });
+  assert.equal(resumed.task_id, target);
+  assert.equal(resumed.resumed_from, started.agent_id);
+  assert.notEqual(resumed.agent_id, started.agent_id);
+});
 
 test("a finished round is collected without closing the agent and without blocking on another agent", async t => {
   const h = harness();

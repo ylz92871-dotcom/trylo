@@ -7,11 +7,15 @@ import { test } from "node:test";
 import { contentHashOf } from "../../../../../control/hash.js";
 import { requirementDigest } from "../../domain/v2/parse.js";
 import type { CheckExperience, CheckInput, CheckRequirements, LearnedChecker } from "../../domain/v2/contracts.js";
+import { createCheckTurn } from "../../application/turn.js";
+import { DEFAULT_CHECK_ALLOWANCE } from "../../application/turn-contracts.js";
 import { createBoardReader } from "../../../../../../adapters/learning-store/file-event-store.js";
+import { EMPTY_PROFILE } from "../../../../../../contract/profile.js";
 import type { CheckerEngineOptions, CheckerOutcome, CheckerVersion } from "./contracts.js";
 import { decodeCheckerCatalog, readCheckerBoard, saveCheckerRecord } from "../../adapters/board/store.js";
 import { recoverCheckerRuns, reserveCheckerRun, runClaimedChecker } from "./run-claims.js";
 import type { CheckerRunRequest } from "./run-identity.js";
+import { createExecutableCheckLearning } from "./runtime.js";
 
 const ROOT = testScratchPath("checker-run-claims-tests");
 const AT = "2026-11-03T00:00:00.000Z";
@@ -23,7 +27,7 @@ const PASS: CheckerOutcome = { kind: "checked", verdict: { status: "pass", findi
 function input(total = 1): CheckInput { return { task: { instruction: "Check invoice total.", requirementRef: REQUIREMENTS.ref,
   requirementDigest: REQUIREMENTS.digest }, phase: "before_completion", output: { total } }; }
 
-async function fixture(t: { after(run: () => Promise<void>): void }) {
+async function fixture(t: { after(run: () => Promise<void>): void }, timing: LearnedChecker["timing"] = ["before_completion"]) {
   await mkdir(ROOT, { recursive: true });
   const root = await mkdtemp(path.join(ROOT, "case-"));
 
@@ -35,7 +39,7 @@ async function fixture(t: { after(run: () => Promise<void>): void }) {
   assert.ok(saved.ok, JSON.stringify(saved));
   const checker: LearnedChecker = { schemaVersion: 2, type: "learned_checker", question: "Is the invoice total valid?", claim: "Check the task total requirement.",
     applicability: { scope: SCOPE, requirementRef: REQUIREMENTS.ref, requirementDigest: REQUIREMENTS.digest,
-      requiredKeys: ["total"], excludedKeys: [], instructionIncludes: [] }, timing: ["before_completion"],
+      requiredKeys: ["total"], excludedKeys: [], instructionIncludes: [] }, timing,
     source: 'module.exports = input => ({status:"pass",findings:[]});', sourceRefs: [experience.id] };
   const version: CheckerVersion = { schemaVersion: 2, type: "checker_version", checker, requirements: REQUIREMENTS,
     experienceRefs: [saved.versionId], generation: { requestId: "generation:unit", model: "test-only", usage: { inputTokens: 1, outputTokens: 1 } } };
@@ -51,6 +55,80 @@ async function fixture(t: { after(run: () => Promise<void>): void }) {
 
   return { root, boardRoot, options, request, states };
 }
+
+test("daily checking keeps one durable slot for a matching completion checker and reports skipped coverage", async t => {
+  const fx = await fixture(t, ["after_tool", "before_completion"]);
+  const executed: string[] = [];
+  const runtime = createExecutableCheckLearning({ ...fx.options, executor: { async execute(_, facts) {
+    assert.ok(facts !== null && typeof facts === "object" && "phase" in facts);
+    executed.push(String(facts.phase));
+    return { kind: "value", value: { status: "pass", findings: [] } };
+  } } });
+  const signal = new AbortController().signal;
+  const checkRead = (total: number) => {
+    const { runId, scope, sessionId, turnId, requirements, input: facts } = fx.request(`read:${total}`, total);
+    return runtime.check({ runId, scope, sessionId, turnId, requirements, input: { ...facts, phase: "after_tool",
+      tool: { name: "read_file", args: { path: `invoice-${total}.json` }, result: { total } } } }, signal, "before_completion");
+  };
+
+  for (const total of [1, 2]) {
+    const result = await checkRead(total);
+    assert.ok(result.ok && result.runs.length === 1);
+  }
+  const skipped = await checkRead(3);
+  assert.deepEqual(skipped, { ok: true, runs: [], skipped: "completion_slot_reserved" });
+  const { runId, scope, sessionId, turnId, requirements, input: facts } = fx.request("complete");
+  const final = await runtime.check({ runId, scope, sessionId, turnId, requirements, input: facts }, signal);
+  assert.ok(final.ok && final.runs.length === 1);
+  assert.deepEqual(await checkRead(4), { ok: true, runs: [], skipped: "turn_budget_exhausted" });
+  assert.deepEqual(executed, ["after_tool", "after_tool", "before_completion"]);
+});
+
+test("a checker with only after-tool timing can use the full daily execution allocation", async t => {
+  const fx = await fixture(t, ["after_tool"]);
+  const runtime = createExecutableCheckLearning({ ...fx.options, executor: { async execute() {
+    return { kind: "value", value: { status: "pass", findings: [] } };
+  } } });
+  const signal = new AbortController().signal;
+
+  for (const total of [1, 2, 3]) {
+    const { runId, scope, sessionId, turnId, requirements, input: facts } = fx.request(`read:${total}`, total);
+    const result = await runtime.check({ runId, scope, sessionId, turnId, requirements, input: { ...facts, phase: "after_tool",
+      tool: { name: "read_file", args: { path: `invoice-${total}.json` }, result: { total } } } }, signal, "before_completion");
+    assert.ok(result.ok && result.runs.length === 1);
+  }
+});
+
+test("different full read subjects are checked ahead of copies in one tool batch", async t => {
+  const fx = await fixture(t, ["after_tool", "before_completion"]);
+  const signal = new AbortController().signal;
+  const seen: string[] = [];
+  const runtime = createExecutableCheckLearning({ ...fx.options, executor: { async execute() {
+    return { kind: "value", value: { status: "pass", findings: [] } };
+  } } });
+  const turn = createCheckTurn({ scope: SCOPE, sessionId: "session:one", turnId: "turn:one", text: input().task.instruction,
+    requirements: REQUIREMENTS, runtime, signal, allowance: DEFAULT_CHECK_ALLOWANCE,
+    assess: () => undefined, warn: code => seen.push(code), publishResult: () => {}, beginLearning: () => {},
+    artifacts: { same: (first, second) => first === second, read: async () => undefined },
+    ports: { provider: { async *stream() {} }, profile: { load: async () => EMPTY_PROFILE },
+      permission: { request: async () => { throw new Error("fixture only uses read results"); },
+        awaitDecision: async () => ({ resolution: "denied", scope: "once" }) },
+      tools: { snapshot: () => [], cancel: async () => {}, async execute(call) {
+        const content = JSON.stringify({ total: call.arguments.path === "distinct.json" ? 2 : 1 });
+        return { outcome: "result", output: content, truncated: false, value: { content } };
+      } } },
+  });
+
+  for (const [index, readPath] of ["first.json", "copy-1.json", "copy-2.json", "distinct.json"].entries()) {
+    await turn.ports.tools.execute({ toolCallId: `read:${index}`, name: "read_file", arguments: { path: readPath } }, signal);
+  }
+  for await (const _event of turn.ports.provider.stream({ attemptId: "next", model: "test-only", messages: [], tools: [] }, signal)) { /* drain */ }
+
+  const board = await readCheckerBoard(fx.boardRoot);
+  assert.ok(board.ok);
+  assert.deepEqual(new Set(board.catalog.runs.map(run => run.input.tool?.args.path)), new Set(["first.json", "distinct.json"]));
+  assert.ok(seen.includes("completion_slot_reserved"));
+});
 
 test("persisted claim serializes contenders and a terminal replay never executes again", async t => {
   const fx = await fixture(t);

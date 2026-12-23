@@ -21,7 +21,7 @@
 // Dock (dock slot). Everything else — empty state,
 // message timeline, run progress, composer — is shared.
 
-import { useMemo, type ReactElement, type ReactNode } from 'react'
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import type { FilePath } from '../../host-adapter/types'
 import type { TryloHandlerContext } from '../../host-adapter/trylo-message-types'
 import type { TryloSession } from '../../host-adapter/trylo-api'
@@ -34,11 +34,14 @@ import {
 } from '../../attachments/attachment-acquisition'
 import { AgentConversationSurface } from './AgentConversationSurface'
 import { EmptyState, WorkLanding } from './EmptyState'
-import { InputBar } from './InputBar'
+import { InputBar, type InputBarProps } from './InputBar'
+import type { QueuedMessageView } from './QueuedMessageRail'
 import type { ModelChoice } from './ModelSelector'
+import type { ComposerModelOptionsProps } from './ComposerModelOptions'
 import type { LearningStatusChipProps } from '../user-learning/LearningStatusChip'
 import type { LearningDirective } from '../../user-learning/types'
 import type { SendSubagentInput } from '../../host-adapter/subagent-contract'
+import type { ComposerCommandReceipt } from './composer-commands'
 
 // M4-D: Work's capability-neutral empty state. Replaces
 // the v1.16.5 reuse of Code's EmptyState plus the
@@ -53,14 +56,22 @@ import { type ConversationRunViewState, deriveConversationRunViewState } from '.
 // Work capability widget: the missing-API-key banner. 2026-09-04 (CLI 单核):
 // the WorkDiagnostics drawer retired with the workd daemon.
 import { ProviderSetupNotice } from './ProviderSetupNotice'
+import type { ToolDestination } from '../tool-library/ToolLibraryPanel'
+import type { ConversationSendIntent } from '../../domain/conversation-intent'
 
 export interface ChatPanelProps {
   readonly onGoalAction?: (action: import('../../domain/goal').GoalControl) => Promise<void>
+  readonly onOpenTools?: (destination: ToolDestination) => void
+  readonly onNewSession?: () => void
+  /** Writes slash-command outcomes into the active Code or Work transcript. */
+  readonly onCommandReceipt?: (receipt: ComposerCommandReceipt) => void
   readonly onSubagentInput?: SendSubagentInput
-  /** 2026-09-03 (run controls §UI-B): number of messages queued behind the
-   *  current Code run, and a way to interrupt (steer) the oldest one. */
-  readonly queuedCount?: number
-  readonly onInterruptQueued?: () => void
+  /** Codex-style queued messages attached above the composer (shared by Code and Work). */
+  readonly queuedMessages?: readonly QueuedMessageView[]
+  readonly queuePaused?: boolean
+  readonly onSendQueuedNow?: (id: string) => void
+  readonly onDeleteQueued?: (id: string) => void
+  readonly onResumeQueue?: () => void
   readonly workspaceRoot: FilePath
   readonly context: TryloHandlerContext
   readonly activeSession: TryloSession | null
@@ -73,7 +84,7 @@ export interface ChatPanelProps {
   // user can type "implement it" or similar.
   readonly onApplyPlan: () => void
   readonly messages: readonly ChatMessage[]
-  readonly onSend: (text: string) => void
+  readonly onSend: (text: string, intent?: ConversationSendIntent) => void
   readonly text: string
   readonly onTextChange: (text: string) => void
   // v1.16.5: the Work surface's primary "Open" artifact
@@ -110,7 +121,7 @@ export interface ChatPanelProps {
   readonly personTeamStatusBar?: ReactNode
   readonly workInput: string
   readonly onWorkInputChange: (text: string) => void
-  readonly onWorkSend: (text: string) => void
+  readonly onWorkSend: (text: string, intent?: ConversationSendIntent) => void
   /**
    * 2026-08-28 (Work chat-mode split): the explicit 任务
    * send under the composer — re-sends the composer text as
@@ -201,6 +212,7 @@ export interface ChatPanelProps {
   readonly contextUsed: number
   readonly contextWindow: number
   readonly model: string
+  readonly modelOptions?: ComposerModelOptionsProps
   /** Requested Tool Profile id for the Work composer chip (which MCP
    *  servers this run sees). App derives it from settings. Absent ⇒
    *  the Work composer shows no chip. Spreads into WorkSurface. */
@@ -252,6 +264,14 @@ function providerSetupBanner(props: ChatPanelProps): ReactNode | undefined {
 }
 
 export function ChatPanel(props: ChatPanelProps): ReactElement {
+  const scope = JSON.stringify([props.workspaceRoot, props.activeSession?.id, props.topMode])
+  return <ConversationPanel key={scope} {...props} />
+}
+
+function ConversationPanel(props: ChatPanelProps): ReactElement {
+  // The empty and populated layouts mount separate instances of the composer.
+  const [creatingTool, setCreatingTool] = useState(false)
+  const toolCreation = { active: creatingTool, onChange: setCreatingTool }
   // v1.16.5+ (spec §5.3): derive the Code run's visible
   // state once; the surface and composer both consume it.
   // Declared BEFORE the work-mode early return so the
@@ -273,7 +293,7 @@ export function ChatPanel(props: ChatPanelProps): ReactElement {
   )
 
   if (props.topMode === 'work') {
-    return <WorkSurface {...props} />
+    return <WorkSurface {...props} toolCreation={toolCreation} />
   }
   return (
     <AgentConversationSurface
@@ -293,6 +313,11 @@ export function ChatPanel(props: ChatPanelProps): ReactElement {
           onCodeModeChange={props.onCodeModeChange}
           onSend={props.onSend}
           onGoalAction={props.onGoalAction}
+          onOpenTools={props.onOpenTools}
+          onNewSession={props.onNewSession}
+          onOpenSettings={props.onOpenSettings}
+          onCommandReceipt={props.onCommandReceipt}
+          toolCreation={toolCreation}
           text={props.text}
           onTextChange={props.onTextChange}
           messages={props.messages}
@@ -302,11 +327,15 @@ export function ChatPanel(props: ChatPanelProps): ReactElement {
           viewState={codeViewState}
           canSend={!(props.sendingDisabled ?? false) || (running && props.activeProcessId !== null)}
           onStop={props.onStop}
-          queuedCount={props.queuedCount}
-          onInterruptQueued={props.onInterruptQueued}
+          queuedMessages={props.queuedMessages}
+          queuePaused={props.queuePaused}
+          onSendQueuedNow={props.onSendQueuedNow}
+          onDeleteQueued={props.onDeleteQueued}
+          onResumeQueue={props.onResumeQueue}
           contextUsed={props.contextUsed}
           contextWindow={props.contextWindow}
           model={props.model}
+          modelOptions={props.modelOptions}
           onCompact={props.onCompact}
           compactAvailable={props.compactAvailable}
           contextUnknown={
@@ -378,7 +407,7 @@ export function ChatPanel(props: ChatPanelProps): ReactElement {
  * attachments are NO LONGER Code-only — Work forwards its
  * staged partition to the same InputBar + AttachmentList.
  */
-function WorkSurface(props: ChatPanelProps): ReactElement {
+function WorkSurface(props: ChatPanelProps & Pick<InputBarProps, 'toolCreation'>): ReactElement {
   // P2-1 (spec §9): the ResultDock body is built entirely by the host from the
   // scoped result snapshot; the surface only places it in the shared slot.
   // v1.16.5+ (spec §5.3): derive the Work run's visible state once and feed
@@ -436,6 +465,11 @@ function WorkSurface(props: ChatPanelProps): ReactElement {
           onTextChange={props.onWorkInputChange}
           onSend={props.onWorkSend}
           onGoalAction={props.onGoalAction}
+          onOpenTools={props.onOpenTools}
+          onNewSession={props.onNewSession}
+          onOpenSettings={props.onOpenSettings}
+          onCommandReceipt={props.onCommandReceipt}
+          toolCreation={props.toolCreation}
           {...(props.onWorkRunAsTask ? { onRunAsTask: props.onWorkRunAsTask } : {})}
           {...(props.onWorkOpenCognition
             ? {
@@ -445,8 +479,11 @@ function WorkSurface(props: ChatPanelProps): ReactElement {
             : {})}
           canSend={props.workCanSend}
           onStop={props.onWorkStop}
-          queuedCount={props.queuedCount}
-          onInterruptQueued={props.onInterruptQueued}
+          queuedMessages={props.queuedMessages}
+          queuePaused={props.queuePaused}
+          onSendQueuedNow={props.onSendQueuedNow}
+          onDeleteQueued={props.onDeleteQueued}
+          onResumeQueue={props.onResumeQueue}
           messages={props.workMessages}
           running={props.workRunning}
           error={props.workError}
@@ -470,6 +507,7 @@ function WorkSurface(props: ChatPanelProps): ReactElement {
               : props.contextWindow
           }
           model={props.model}
+          modelOptions={props.modelOptions}
           compactAvailable={props.workCompactAvailable ?? false}
           contextUnknown={
             props.requestContextOnly && props.workMessages.length > 0 && workContextUsed === 0

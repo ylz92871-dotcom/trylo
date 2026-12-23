@@ -1,6 +1,5 @@
 import { emptyUsage, mergeUsage, type ProviderPort } from "../ports/provider.js";
 import type { SubagentContext } from "./types.js";
-import { SubagentGovernanceError } from "./governance.js";
 
 /** Charge each response before the loop can start another one in the same round. */
 export function createGovernedChildProvider(provider: ProviderPort, context: SubagentContext): ProviderPort {
@@ -9,8 +8,6 @@ export function createGovernedChildProvider(provider: ProviderPort, context: Sub
     ...(provider.prepareRequest === undefined ? {} : { prepareRequest: (request, signal) => provider.prepareRequest!(request, signal) }),
     ...(provider.continuation === undefined ? {} : { continuation: provider.continuation }),
     async *stream(request, signal) {
-      if (context.remainingTokens?.() === 0) throw new SubagentGovernanceError("token_budget_exhausted", "Subagent has no remaining token allowance");
-
       let usage = emptyUsage();
       let recorded = false;
       const record = (): void => {

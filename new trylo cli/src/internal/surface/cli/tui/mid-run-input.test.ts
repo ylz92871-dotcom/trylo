@@ -330,7 +330,7 @@ test("a turn run by the shell is handed what the person typed while it ran", asy
   assert.deepEqual(taken, ["only answer OK from here on"]);
   assert.deepEqual(step.leftover, [], "and nothing was left unheard");
   assert.ok(
-    said(step.state, "taken into this turn: only answer OK from here on"),
+    said(step.state, "本轮已追加  only answer OK from here on"),
     "and the shell says on screen that the words went into the running turn",
   );
 });
@@ -351,7 +351,7 @@ test("words a turn never took come back out for the prompt to run", async () => 
 
   assert.deepEqual(step.leftover, ["never asked for"]);
   assert.ok(
-    said(step.state, "not delivered (the turn ended first): never asked for"),
+    said(step.state, "本轮已结束，未送达  never asked for"),
     "and the shell says on screen that the words were not dropped",
   );
 });
@@ -401,7 +401,7 @@ test("what the loop took from the reader and never promoted comes back too", asy
 
   assert.deepEqual(step.leftover, ["taken by the loop, never promoted"]);
   assert.ok(
-    said(step.state, "not delivered (the turn ended first): taken by the loop, never promoted"),
+    said(step.state, "本轮已结束，未送达  taken by the loop, never promoted"),
     "the debt is said on screen rather than settling silently",
   );
 });

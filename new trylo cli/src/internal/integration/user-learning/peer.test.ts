@@ -19,6 +19,7 @@ import type { ProviderEvent, ProviderPort, ProviderRequest } from "../../ports/p
 import type { CentralRuntimeWork } from "../../learning/central/runtime/contracts.js";
 import { readPendingUserClarification } from "./clarification.js";
 import { createMemoryLedgerPort } from "../../learning/domains/user/scheduler-ports.js";
+import { deliver } from "./testing/fixtures.js";
 import { CentralRuntimeBlocked } from "../../learning/central/runtime/errors.js";
 import { fingerprintScopeV2 } from "../../learning/domains/user/scope-v2.js";
 import { contentHashOf } from "../../learning/control/hash.js";
@@ -107,6 +108,49 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, responses: r
 
   return { root, ledgerRoot, boardRoot, ledger, source, deps, peer, run, requests, records, board };
 }
+
+test("an ordinary task appended while the model runs does not discard its paid result", async t => {
+  const source = evidence(), f = await fixture(t, [draft(source.id)]);
+  const later = evidence("帮我计算这个数", "a-new-task");
+  const { provider } = f.deps;
+  const peer = createUserLearningPeer({ ...f.deps, provider: { ...provider, fork: () => {
+    const isolated = provider.fork!([]);
+    return { ...isolated, async *stream(request, signal) {
+      assert.ok(f.ledger.append([{ record: "evidence", evidence: later }]).ok);
+      yield* isolated.stream(request, signal);
+    } };
+  } } });
+  const initial = peer.inspect();
+  assert.ok(initial.ok);
+  const result = await peer.advance({ questionRef: initial.questionRef, sourcePrefixRef: initial.sourcePrefixRef,
+    purpose: "理解架构协作的适用边界", maxCalls: 1, maxTokensPerCall: 30000 }, new AbortController().signal);
+  const after = peer.inspect();
+  assert.ok(after.ok);
+  assert.equal(result.reason, "user_source_changed_at_handoff");
+  assert.equal(f.requests.length, 1);
+  assert.equal(after.policyRefs.length, 1);
+  assert.equal(after.needsLearning, true);
+  const progress = f.records().find(item => item.record === "learning_progress");
+  assert.deepEqual(progress?.progress.consumedEvidenceIds, [source.id]);
+});
+
+test("a conflicting policy arriving at the ledger write cannot be bypassed", async t => {
+  const source = evidence(), f = await fixture(t, [draft(source.id)]);
+  const correction = evidence("以后周报别先给结论", "correction");
+  const peer = createUserLearningPeer({ ...f.deps, ledger: { ...f.ledger, append(records, generation, accepts) {
+    assert.ok(f.ledger.append([{ record: "evidence", evidence: correction }, { record: "explicit_policy_change",
+      change: { id: "explicit-change", evidenceId: correction.id, userId: "local-user", workspaceId,
+        family: "status_update", behavior: "baseline", at: 20 } }]).ok);
+    return f.ledger.append(records, generation, accepts);
+  } } });
+  const initial = peer.inspect();
+  assert.ok(initial.ok);
+  const result = await peer.advance({ questionRef: initial.questionRef, sourcePrefixRef: initial.sourcePrefixRef,
+    purpose: "理解架构协作的适用边界", maxCalls: 1, maxTokensPerCall: 30000 }, new AbortController().signal);
+  assert.equal(result.reason, "user_source_changed_before_commit");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.records().some(item => item.record === "learning_version"), false);
+});
 
 test("User can finish reasoning beyond the former 8192 output ceiling within its authorized allowance", async t => {
   const source = evidence(), f = await fixture(t, [draft(source.id)], 9000);
@@ -596,4 +640,78 @@ test("malformed model output still settles actual usage and never delivers a pol
   assert.equal(result.reason, "user_learning_response_invalid");
   assert.equal(f.records().some(item => item.record === "learning_version"), false);
   assert.equal(centralBudgetProjection(await f.board(), "root")?.occupied.tokens, 150);
+});
+
+test("rephrased choices stay advisory and scoped, with a single vote per original message", async t => {
+  const first = evidence("客户周报里我更想先看风险，再看完成项。", "risk-1");
+  const second = evidence("这份客户周报又把阻塞项埋在最后了，把风险提到完成项前面吧。", "risk-2");
+  const ids = [first.id, first.id, second.id];
+  const proposed: UserSemanticDraft = {
+    schemaVersion: 1,
+    eligibility: [first, second].map(item => ({ evidenceId: item.id, classification: "personalization_candidate",
+      rationale: "风险与成果的先后次序均可接受" })),
+    conclusions: [{ key: "order", statement: "两个客户周报均要求调整风险位置", dimension: "reporting_information_density",
+      evidenceIds: ids, counterEvidenceIds: [], conditions: "客户周报" }],
+    models: [{ key: "risk", conclusionKeys: ["order"], statement: "客户关注风险的优先级可能更高",
+      distance: "D2", alternatives: ["可能只是最近有阻塞项"] }],
+    policies: [{ modelKey: "risk", instruction: "先列风险，再列完成项。", applicability: "客户周报",
+      includeTerms: ["客户周报"], excludeTerms: ["内部"], evidenceIds: ids }],
+    progress: { state: "completed", understanding: "限客户周报", remaining: "实际后效未知", nextAction: "", clarification: null },
+  };
+  const f = await fixture(t, [proposed], 0, first);
+  assert.ok(f.ledger.append([{ record: "evidence", evidence: first }, { record: "evidence", evidence: second }]).ok);
+  await f.run(1);
+  const learned = readLearnedUserPolicy({ records: f.records(), userId: "local-user", workspaceId, now: 20 });
+  assert.equal(learned.status, "ready");
+  if (learned.status !== "ready") return;
+  const { policy } = learned;
+  const inputs = JSON.parse(f.requests[0]!.messages.at(-1)!.content).evidence.map((item: { id: string }) => item.id);
+  const matches = ["写客户周报", "写团队周报", "写内部客户周报", "写客户周报，风险放在最后"].map(
+    task => selectLearnedUserPolicy(policy, task, 1200).segment);
+  t.diagnostic(JSON.stringify({ inputs, supporting: policy.conclusions[0]?.supporting, matches }));
+  assert.deepEqual(inputs, [first.id, second.id]);
+  assert.deepEqual(policy.conclusions[0]?.supporting, inputs);
+  assert.deepEqual(policy.policies[0]?.rule.sourceEvidenceIds, inputs);
+  assert.equal(policy.models[0]?.confirmation, "unconfirmed");
+  assert.equal(policy.models[0]?.effectiveness, "unknown");
+  assert.equal(policy.policies[0]?.rule.strength, "advisory");
+  assert.match(matches[0] ?? "", /推断建议.*先列风险/u);
+  assert.deepEqual(matches.slice(1), [undefined, undefined, undefined]);
+
+  const tasks = ["写客户周报", "改写团队周报", "写客户周报，风险放在最后", "更新客户周报"];
+  for (const [index, text] of tasks.entries()) {
+    const result = await deliver(f.ledgerRoot, "fresh-" + index, "follow-up-" + index, text, workspaceId);
+    t.diagnostic(JSON.stringify(result));
+    const expected = index === 0 || index === 3;
+    assert.equal(result.output.startsWith("风险"), expected);
+    assert.equal(result.policy !== undefined, expected);
+    if (expected) assert.equal(result.sent[0]?.versionId, policy.versionId);
+  }
+});
+
+test("a one-off change or a vague complaint cannot become a long-term policy via an overconfident model", () => {
+  const texts = ["仅在本会话记住，架构方案默认先讲成本。", "本轮例外，方案先看结构，之后仍按习惯。", "没帮助。", "还是有点别扭，没太大帮助。"];
+  const compiled = texts.map((text, i) => {
+    const item = evidence(text, "local-" + i);
+    return buildSemanticUserVersion({ draft: draft(item.id), evidence: [item], userId: "local-user",
+      scopeFingerprint: "scope", questionRef: "question", sourcePrefixRef: "source", now: 1 }).policies.length;
+  });
+  assert.deepEqual(compiled, [0, 0, 0, 0]);
+});
+
+test("a retried correction does not create a fresh learning opportunity or repeat billing after recovery", async t => {
+  const original = evidence(preference, "compare");
+  const f = await fixture(t, [draft(original.id)], 0, original);
+  await f.run(1);
+  const before = f.peer.inspect();
+  assert.ok(before.ok);
+  assert.equal(before.needsLearning, false);
+  assert.ok(f.ledger.append([{ record: "evidence", evidence: { ...original, createdAt: 999 } }]).ok);
+  const reopened = createUserLearningPeer({ ...f.deps, ledger: createFileLedgerPort(f.ledgerRoot) });
+  const after = reopened.inspect();
+  assert.ok(after.ok);
+  assert.equal(after.sourcePrefixRef, before.sourcePrefixRef);
+  assert.equal(after.needsLearning, false);
+  await f.run(1, "retry");
+  assert.equal(f.requests.length, 1);
 });

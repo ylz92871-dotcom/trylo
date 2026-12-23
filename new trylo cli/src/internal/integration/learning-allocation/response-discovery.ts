@@ -4,6 +4,7 @@ import type { CentralResponseOpportunity, CentralResponseTarget } from "../../le
 import type { CentralResponseFamilyBinding } from "../../learning/control/decision/prediction-reference.js";
 import { isCentralResponseOpportunity } from "../../learning/control/decision/prediction-validation.js";
 import { isCentralPursuitObjective } from "../../learning/control/decision/pursuit-validation.js";
+import { centralPursuitTreatmentRef } from "../../learning/control/decision/pursuit-resource-model.js";
 import { canonicalJson } from "../../learning/control/hash.js";
 import { activeEmpiricalTopicSupport, type TopicMeasurementSelector, type TopicPairedMeasurement } from "../../learning/domains/shared/topics/empirical-model.js";
 import { fields, identity, list } from "../../validation/json-shape.js";
@@ -107,7 +108,7 @@ function exactMatch(opportunity: CentralResponseOpportunity, registration: Centr
   const previous = registration.window.opportunity;
   return opportunity.targetRef === registration.target.key && opportunity.conditionRef === previous.conditionRef
     && opportunity.stage === previous.stage && canonicalJson(opportunity.offer.owner) === canonicalJson(previous.offer.owner)
-    && opportunity.offer.policyRef === previous.offer.policyRef;
+    && centralPursuitTreatmentRef(opportunity.offer) === centralPursuitTreatmentRef(previous.offer);
 }
 
 function selectedRegistrations(candidate: CentralPursuitCandidate, binding: CentralResponseDiscoveryBinding | undefined,
@@ -117,6 +118,17 @@ function selectedRegistrations(candidate: CentralPursuitCandidate, binding: Cent
       && record.protocol?.policyFamilyRef === binding.policyFamilyRef
       && record.window.opportunity.stage === candidate.opportunity.stage
       && canonicalJson(record.window.opportunity.offer.owner) === canonicalJson(candidate.opportunity.offer.owner));
+}
+
+function conflictingVersions(records: readonly CentralResponseRegistration[]): boolean {
+  const versions = new Map<string, string>();
+  for (const { protocol } of records) {
+    if (!protocol) continue;
+    const previous = versions.get(protocol.experimentRef);
+    if (previous !== undefined && previous !== protocol.experimentVersion) return true;
+    versions.set(protocol.experimentRef, protocol.experimentVersion);
+  }
+  return false;
 }
 
 function mappedOpportunity(candidate: CentralPursuitCandidate, target: CentralResponseTarget,
@@ -188,6 +200,11 @@ export function lookupCentralResponseEvidence(input: CentralResponseDiscoveryInp
     const qualified = matches.filter(row => row.window.comparison.kind !== "unqualified");
     if (qualified.length === 0) {
       missing("response_learning_contrast_unqualified", matches.map(row => row.factId));
+      continue;
+    }
+
+    if (conflictingVersions(qualified)) {
+      missing("response_experiment_version_ambiguous", qualified.map(row => row.factId));
       continue;
     }
 

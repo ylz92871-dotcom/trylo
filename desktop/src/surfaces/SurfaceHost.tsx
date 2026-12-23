@@ -1,6 +1,8 @@
-import { useRef, type ReactElement, type ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { TeamSurface } from './team/TeamSurface';
-import type { CollaborationSurface } from './types';
+import { teamComposerFor } from './team/composer/composer-draft';
+import { collaborationViewKey, type CollaborationSurface, type CollaborationViewScope } from './types';
+import { SubagentDrafts } from '../components/chat/subagent-drafts';
 import type { TeamRun } from './team/team-types';
 import type { TeamProfile } from './team/team-profile-types';
 import type { ModelChoice } from './team/composer/composer-store';
@@ -8,6 +10,7 @@ import type { ExpertLibraryClient } from '../experts';
 import type { HostedApprovalIdentity } from '../components/chat/ConversationPresentation';
 
 export interface SurfaceHostProps {
+  readonly composerScope?: CollaborationViewScope;
   readonly teamApprovals?: ReactNode;
   readonly hostedApprovals?: readonly HostedApprovalIdentity[];
   readonly onTeamMemberInput?: import('../host-adapter/subagent-contract').SendSubagentInput;
@@ -46,20 +49,21 @@ export interface SurfaceHostProps {
  *   - 'person' → render `personView` (today's ChatPanel) unchanged
  *   - 'team'   → render <TeamSurface />
  *
- * The switch is intentionally thin — it does NOT own any state. App.tsx
- * owns `collaborationSurface` and the team projection; SurfaceHost just
- * routes. The fixture props are gone (Foundation spec §10.10): the
- * fixture lives in tests only.
+ * App owns the choice and team projection. Keep member drafts above the
+ * Team branch so a late delivery receipt can settle after a view switch.
+ * TeamRunView scopes each draft to the conversation, run and member.
  */
 export function SurfaceHost(props: SurfaceHostProps): ReactElement {
-  const memberDrafts = useRef(new Map<string, string>());
+  const [memberDrafts] = useState(() => new SubagentDrafts());
   if (props.collaborationSurface === 'team') {
     return (
       <TeamSurface
+        key={props.composerScope && collaborationViewKey(props.composerScope)}
+        composer={props.composerScope && teamComposerFor(props.composerScope)}
         personView={props.personView}
         approvals={props.teamApprovals}
         hostedApprovals={props.hostedApprovals}
-        memberDrafts={memberDrafts.current}
+        memberDrafts={memberDrafts}
         onMemberInput={props.onTeamMemberInput}
         run={props.teamRun}
         composerLive={props.composerLive}

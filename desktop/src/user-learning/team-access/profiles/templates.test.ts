@@ -30,6 +30,12 @@ describe('builtin templates', () => {
     expect(isReviewOnlyTemplate(reviewOnly.id)).toBe(true);
   });
 
+  it.each(['code', 'work'] as const)('gives every built-in seat a professional title on %s', surface => {
+    const members = builtinTemplate('architecture', surface).members;
+    expect(members.map(member => member.displayName)).toEqual(['需求分析师', '架构师', '实施工程师', '质量审查员', '验收工程师']);
+    expect(members[0]?.memberId).toBe('architecture-person');
+  });
+
   it('every builtin validates under its own worker rule', () => {
     for (const surface of ['code', 'work'] as const) {
       for (const template of builtinTemplatesForSurface(surface)) {

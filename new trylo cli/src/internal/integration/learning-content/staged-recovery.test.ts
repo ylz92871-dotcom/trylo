@@ -7,10 +7,60 @@ import { createNdjsonSessionStore } from "../../adapters/session-store/ndjson.js
 import { createBoardReader } from "../../adapters/learning-store/file-event-store.js";
 import { createNormalTaskContentRuntime } from "./task-runtime.js";
 import { createStagedContentSession } from "./staged.js";
-import { contentStageRecords } from "./staged-records.js";
+import { contentStageDraft, contentStageRecords } from "./staged-records.js";
 import type { ContentPacket } from "../../learning/central/content/material-contract.js";
+import { buildContentPacket } from "../../learning/central/content/material.js";
+import { prepareResidualReview } from "../../learning/central/content/process.js";
+import { canonicalJson } from "../../learning/control/hash.js";
+import { testScratchPath } from "../../testing/scratch.js";
+import { createRewardV2BoardPort } from "../reward/v2-board-port.js";
 
 const at = "2026-11-04T16:00:00Z", scope = "repo:stage-recovery";
+
+test("a frozen review resumes, retries and publishes under its original prompt hash only", async context => {
+  const root = await mkdtemp(testScratchPath("review-recovery-"));
+  const identity = { schemaVersion: 1, sessionId: "owner-session", turnId: "owner-turn" } as const;
+  const session = await start(root, identity.sessionId, identity.turnId);
+  const boardRoot = join(root, "board"), enabled = () => true;
+  try {
+    const packet = buildContentPacket({ scope, domain: "tool", boardSequence: 0, requirements: [], answers: [], materials: [],
+      records: [{ ref: "note", runId: identity.turnId, sequence: 1, scope, origin: "user_statement", text: "Keep daily totals." }] });
+    assert.ok(packet.ok);
+    const applicationJson = canonicalJson({ schemaVersion: 1, knowledge: [{ id: "daily", statement: "Keep daily totals.",
+      conditions: "This report.", citations: [{ evidenceRef: "note", quote: "Keep daily totals." }] }],
+      applications: [], relations: [], preparations: [] });
+    // Pre-upgrade bytes filled the entire prompt allowance.
+    const input = { requestId: "original", maximumPromptChars: 1686 };
+    const applyHash = "6a11a66f74461cc2e214bdec3f202341e0bd0c307490273b2d26c011d676ddf1";
+    const reviewHash = "ded4e556553380d517de79ac3c59fd218c3aee7a757625e83a966144e442bf27";
+    const prepared = contentStageDraft(scope, { ...identity, ...input, kind: "prepared", packet: packet.value, requestHash: applyHash });
+    const applied = contentStageDraft(scope, { ...identity, kind: "applied", preparationRef: prepared.id, applicationJson, requestHash: reviewHash });
+    const board = createRewardV2BoardPort(boardRoot, enabled);
+    await board.append(0, prepared);
+    await board.append(1, applied);
+    const runtime = createNormalTaskContentRuntime({ ...identity, boardRoot, scope, session, enabled, domain: "tool", now: () => Date.parse(at) });
+    const reopen = () => createStagedContentSession({ runtime, enabled });
+    const resumed = await reopen().begin(input, context.signal);
+    assert.equal(resumed.status, "residual_review");
+    assert.equal(resumed.request.inputHash, reviewHash);
+    assert.deepEqual(await reopen().applyKnown({ stageRef: prepared.id, inputHash: applyHash, applicationJson }, context.signal), resumed);
+    assert.equal((await board.read()).revision, 2);
+
+    const current = prepareResidualReview(packet.value, applicationJson, 10000);
+    assert.ok(current.ok);
+    const reviewJson = canonicalJson({ schemaVersion: 1, assessments: [], comparisons: [], selectedRelationId: null,
+      recommendation: { kind: "end", reason: "No remaining question.", citations: [] } });
+    const submit = (inputHash: string) => reopen().review({ stageRef: applied.id, inputHash, reviewJson }, context.signal);
+    assert.deepEqual(await submit(current.value.inputHash), { status: "rejected", reason: "content_stage_input_changed" });
+    const result = await submit(reviewHash);
+    assert.equal(result.status, "published");
+    assert.equal(result.processId, "content-process:0ffb84d77d7981e79795a786b3d6f4b208d4db6067f744799a52f884e32722d5");
+    assert.equal((await reopen().begin(input, context.signal)).status, "published");
+  } finally {
+    await session.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function gate() {
   let release!: () => void;

@@ -240,8 +240,9 @@ test("the json projection emits one line per event and nothing that is not JSON"
     assert.equal(typeof parsed === "object" && parsed !== null, true);
   }
 
-  assert.equal(CLI_STREAM_EVENT_TYPES.length, 16, "the closed set includes the additive goal_state and workflow_state events");
+  assert.equal(CLI_STREAM_EVENT_TYPES.length, 17, "the closed set includes goal_state, workflow_state and session_title events");
   assert.ok(CLI_STREAM_EVENT_TYPES.includes("goal_state"));
   assert.ok(CLI_STREAM_EVENT_TYPES.includes("workflow_state"));
+  assert.ok(CLI_STREAM_EVENT_TYPES.includes("session_title"));
   assert.ok(CLI_STREAM_EVENT_TYPES.includes("compact"));
 });

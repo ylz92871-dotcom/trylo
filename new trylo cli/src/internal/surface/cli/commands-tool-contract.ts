@@ -14,7 +14,7 @@ import { afterTurnToolCycle } from "./tool-cycle-wiring.js";
 import { notifyCommittedCentralRuntimeForSource } from "./central-runtime-notify.js";
 import { createBoardReader } from "../../adapters/learning-store/file-event-store.js";
 import { planForJob } from "../../learning/agent/subsystems/tool/runtime/pipeline-records.js";
-import { toolFundingOriginFromBoard } from "../../learning/agent/subsystems/tool/runtime/tool-funding-origin.js";
+import { toolFundingOriginFromBoard, toolLearningCentralRoot } from "../../learning/agent/subsystems/tool/runtime/tool-funding-origin.js";
 import { toolLearningFundingIdentity } from "../../learning/agent/subsystems/tool/domain/evolution/funding-identity.js";
 import { selectToolFocusedSource } from "../../learning/agent/subsystems/tool/runtime/central-source.js";
 import { toolFundingGrantMatches } from "../../learning/agent/subsystems/tool/runtime/tool-funding-grant.js";
@@ -92,7 +92,7 @@ async function resumeContractLearning(ctx: CliContext, boardRoot: string, scope:
   const loaded = await createBoardReader(boardRoot).load();
   if (!loaded.ok) return { kind: "unavailable" as const, code: loaded.reason };
 
-  const workspaceRoot = path.resolve(ctx.cwd), root = loaded.state.centralLearningBudgets?.find(item => item.scope === workspaceRoot);
+  const workspaceRoot = path.resolve(ctx.cwd), root = toolLearningCentralRoot(loaded.state, workspaceRoot);
   if (root !== undefined) {
     for (const jobId of waiting.jobIds) {
       const plan = planForJob(loaded.state, jobId), job = loaded.state.jobs.find(item => item.jobId === jobId);

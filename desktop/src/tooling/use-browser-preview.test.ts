@@ -12,7 +12,20 @@ vi.mock('../host-adapter/native-browser', () => ({
   onNativeBrowserPage: vi.fn(async () => () => {}),
   onNativeBrowserControls: vi.fn(async () => () => {}),
 }))
-afterEach(() => { vi.clearAllMocks() })
+const native = vi.hoisted(() => ({
+  enabled: vi.fn(() => false),
+  invoke: vi.fn(),
+  subscriptions: new Map<string, (event: { payload: unknown }) => void>(),
+}))
+vi.mock('../host-adapter/tauri-detect', () => ({ isTauri: native.enabled }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    native.subscriptions.set(name, handler)
+    return () => { if (native.subscriptions.get(name) === handler) native.subscriptions.delete(name) }
+  },
+}))
+afterEach(() => { vi.clearAllMocks(); native.enabled.mockReturnValue(false); native.subscriptions.clear() })
 function fixture() {
   const events = new Map<string, (data: unknown) => void>()
   let health: (value: ServiceHealth) => void = () => {}
@@ -288,3 +301,217 @@ it('keeps the legacy ordering when an older running host has not advertised dire
   expect(f.layout).toHaveBeenCalledWith(f.state.scope, bounds, true);
   expect(nativeBrowserCommand).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'layout', bounds }));
 });
+
+describe('shared native browser lifecycle', () => {
+  it.each(['profile', 'clear', 'rebuild'] as const)('keeps control exclusive while a %s action is pending', async action => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    f.control.mockResolvedValue({ ...f.state, control: 'user' })
+    native.invoke.mockResolvedValue({})
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    if (action === 'rebuild') {
+      act(() => native.subscriptions.get('trylo-native-browser-process')!({ payload: {
+        scope: f.state.scope, label: 'one', kind: 'renderer', recovery: 'rebuild',
+      } }))
+    }
+    let finish: () => void = () => {}
+    native.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}) }))
+    let pending: Promise<void> = Promise.resolve()
+    act(() => {
+      pending = action === 'profile' ? view.result.current.setProfileMode!('project')
+        : action === 'clear' ? view.result.current.clearProfile!() : view.result.current.recoverPage!('one')
+    })
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledTimes(1))
+    expect(view.result.current.lifecycleBusy).toBe(true)
+
+    try {
+      const competing = action === 'clear' ? view.result.current.setProfileMode!('project') : view.result.current.clearProfile!()
+      await expect(competing).rejects.toThrow('浏览器正在处理另一项操作')
+      expect(native.invoke).toHaveBeenCalledTimes(1)
+      expect(f.control.mock.calls).toEqual([[f.state.scope, true]])
+    } finally {
+      await act(async () => { finish(); await pending })
+      expect(view.result.current.lifecycleBusy).toBe(false)
+      view.unmount()
+    }
+    expect(f.control.mock.calls).toEqual([[f.state.scope, true], [f.state.scope, false]])
+  })
+
+  it.each(['profile', 'clear', 'rebuild'] as const)('retires a delayed %s action when its control owner restarts', async action => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    if (action === 'rebuild') {
+      act(() => native.subscriptions.get('trylo-native-browser-process')!({ payload: {
+        scope: f.state.scope, label: 'one', kind: 'renderer', recovery: 'rebuild',
+      } }))
+    }
+    let grant: (state: NativeBrowserState) => void = () => {}
+    f.control.mockImplementationOnce(() => new Promise(resolve => { grant = resolve }))
+    let pending: Promise<void> = Promise.resolve()
+    act(() => {
+      pending = action === 'profile' ? view.result.current.setProfileMode!('project')
+        : action === 'clear' ? view.result.current.clearProfile!() : view.result.current.recoverPage!('one')
+    })
+    await waitFor(() => expect(f.control).toHaveBeenCalledWith(f.state.scope, true))
+
+    act(() => f.setHealth('restarting'))
+    f.open.mockResolvedValueOnce({ ...f.state, control: 'user', revision: 1 })
+    act(() => f.ready())
+    await waitFor(() => expect(f.open).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(view.result.current.nativeState?.control).toBe('user'))
+    await act(async () => { grant({ ...f.state, control: 'user' }); await pending })
+
+    expect(native.invoke).not.toHaveBeenCalled()
+    expect(f.control.mock.calls).toEqual([[f.state.scope, true]])
+    expect(view.result.current.nativeState?.control).toBe('user')
+    expect(view.result.current.profileMode).toBe('conversation')
+    view.unmount()
+  })
+
+  it('restores the native profile mode after the renderer remounts', async () => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const record = { scope: f.state.scope, cdpPort: 9000, tabs: [], activeLabel: 'one', profileMode: 'project' }
+    vi.mocked(nativeBrowserCommand).mockResolvedValueOnce(record)
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    expect(view.result.current.profileMode).toBe('project')
+    view.unmount()
+  })
+
+  it('ignores malformed lifecycle events without breaking recovery feedback', async () => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    const emit = (name: string, payload: unknown): void => native.subscriptions.get(name)!({ payload })
+
+    expect(() => act(() => {
+      emit('trylo-native-browser-process', null)
+      emit('trylo-native-browser-process', { scope: f.state.scope, label: 'one', kind: 'invalid', recovery: 'rebuild' })
+      emit('trylo-native-browser-download', { scope: f.state.scope, label: 'one', kind: 'completed', path: 42 })
+      emit('trylo-native-browser-permission', { scope: f.state.scope, label: 'one', kind: 1, decision: 'allowed' })
+    })).not.toThrow()
+    expect(view.result.current.processFailures).toEqual([])
+    expect(view.result.current.latestDownload).toBeUndefined()
+    expect(view.result.current.browserNotice).toBeUndefined()
+    view.unmount()
+  })
+
+  it('preserves control ownership when acquiring a lifecycle action fails', async () => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    f.control.mockRejectedValueOnce(new Error('control transport disconnected'))
+
+    await act(async () => { await expect(view.result.current.setProfileMode!('project')).rejects.toThrow('control transport disconnected') })
+
+    expect(f.control.mock.calls).toEqual([[f.state.scope, true]])
+    expect(native.invoke).not.toHaveBeenCalled()
+    expect(view.result.current.profileMode).toBe('conversation')
+    view.unmount()
+  })
+
+  it('scopes events and rebuilds only the failed native tab', async () => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    f.control.mockResolvedValue({ ...f.state, control: 'user' })
+    native.invoke.mockResolvedValue({ cdpPort: 1234 })
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+
+    const process = native.subscriptions.get('trylo-native-browser-process')!
+    const failure = { kind: 'renderer', recovery: 'rebuild', label: 'one' }
+    act(() => process({ payload: { ...failure, scope: 'old conversation' } }))
+    expect(view.result.current.processFailures).toEqual([])
+    act(() => process({ payload: { ...failure, scope: f.state.scope } }))
+    expect(view.result.current.processFailures).toHaveLength(1)
+    await act(() => view.result.current.recoverPage!('one'))
+    expect(native.invoke).toHaveBeenCalledWith('native_browser_command', {
+      command: { scope: f.state.scope, operation: 'rebuild', label: 'one', url: 'https://page.test' },
+    })
+    expect(view.result.current.processFailures).toEqual([])
+
+    act(() => {
+      native.subscriptions.get('trylo-native-browser-permission')!({ payload: { scope: f.state.scope, label: 'one', kind: 1, decision: 'denied' } })
+      native.subscriptions.get('trylo-native-browser-download')!({ payload: { scope: f.state.scope, label: 'one', kind: 'completed', id: 'download', path: 'D:/app/download/file' } })
+    })
+    expect(view.result.current.browserNotice).toContain('麦克风')
+    expect(view.result.current.latestDownload).toMatchObject({ kind: 'completed', path: 'D:/app/download/file' })
+    view.unmount()
+    expect(native.subscriptions.size).toBe(0)
+  })
+
+  it('does not switch or clear an in-use profile and targets the original scope once idle', async () => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const view = renderHook(() => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: 'one' }))
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+
+    await act(async () => { await expect(view.result.current.setProfileMode!('project')).rejects.toThrow('等待当前浏览器操作') })
+    expect(native.invoke).not.toHaveBeenCalled()
+
+    f.control.mockResolvedValue({ ...f.state, control: 'user' })
+    native.invoke.mockResolvedValue({ profileMode: 'project' })
+    await act(() => view.result.current.setProfileMode!('project'))
+    expect(view.result.current.profileMode).toBe('project')
+    await act(() => view.result.current.clearProfile!())
+    expect(native.invoke.mock.calls.map(([, body]) => body.command)).toEqual([
+      { scope: f.state.scope, operation: 'set_profile', profileMode: 'project' },
+      { scope: f.state.scope, operation: 'clear_profile', profileMode: 'project' },
+    ])
+    expect(view.result.current.browserNotice).toBe('已清除当前配置的站点数据')
+  })
+
+  it.each([false, true])('shares a project profile across conversations while previous busy=%s remains usable', async busy => {
+    native.enabled.mockReturnValue(true)
+    const f = fixture()
+    const second: NativeBrowserState = {
+      ...f.state, scope: '["d:/task","two"]', activeLabel: 'two',
+      tabs: [{ ...f.state.tabs[0]!, id: 'target-two', label: 'two' }],
+    }
+    f.open.mockResolvedValueOnce(f.state).mockResolvedValueOnce(second)
+    const read = vi.mocked(f.facade.nativeBrowserState)
+    read.mockImplementation(async scope => scope === second.scope ? second : f.state)
+    f.control.mockImplementation(async (scope, held) => ({
+      ...(scope === second.scope ? second : f.state), control: held ? 'user' : 'agent',
+    }))
+    native.invoke.mockResolvedValue({ profileMode: 'project' })
+    const view = renderHook(({ id }) => useBrowserPreview({ facade: f.facade, serviceManager: f.manager, projectRoot: 'D:/task', conversationId: id }), { initialProps: { id: 'one' } })
+    act(() => f.ready())
+    await waitFor(() => expect(view.result.current.status).toBe('running'))
+    await act(() => view.result.current.setProfileMode!('project'))
+    read.mockImplementation(async scope => scope === second.scope ? second : { ...f.state, inFlight: busy ? 1 : 0 })
+
+    view.rerender({ id: 'two' })
+    await waitFor(() => expect(view.result.current.nativeState?.scope).toBe(second.scope))
+
+    const commands = native.invoke.mock.calls.map(([, args]) => args.command)
+    if (busy) {
+      expect(commands).toEqual([{ scope: f.state.scope, operation: 'set_profile', profileMode: 'project' }])
+      expect(view.result.current.profileMode).toBe('conversation')
+      expect(view.result.current.browserNotice).toContain('等待当前浏览器操作')
+    } else {
+      expect(commands).toEqual([
+        { scope: f.state.scope, operation: 'set_profile', profileMode: 'project' },
+        { scope: f.state.scope, operation: 'set_profile', profileMode: 'conversation' },
+        { scope: second.scope, operation: 'set_profile', profileMode: 'project' },
+      ])
+      expect(view.result.current.profileMode).toBe('project')
+    }
+    expect(view.result.current.status).toBe('running')
+    expect(view.result.current.url).toBe('https://page.test')
+    view.unmount()
+  })
+})

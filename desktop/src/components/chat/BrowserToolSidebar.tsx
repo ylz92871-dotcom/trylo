@@ -8,6 +8,7 @@ import { BrowserActivity } from './BrowserActivity'
 import { BrowserControlNotice } from './BrowserControlNotice'
 import { browserActivityView } from './browser-activity-state'
 export { browserSidebarPhase } from './browser-activity-state'
+import { BrowserProfileControls, BrowserSessionNotices } from './BrowserSessionControls'
 import { BrowserViewportControls } from './BrowserViewportControls'
 import type { BrowserPreviewController } from '../../tooling/use-browser-preview'
 import type { PreviewAction, ToolPreviewState } from '../../tooling/tool-preview-state'
@@ -57,6 +58,7 @@ export function BrowserToolSidebar(props: {
   const blank = !replaying && (!rawAddress || rawAddress.startsWith('about:blank'))
   const popup = activeTab?.popup === true
   const navigationError = !replaying ? activeTab?.navigationError : undefined
+  const crashed = preview?.processFailures?.some(event => event.label === native?.activeLabel && event.recovery === 'rebuild') === true
   useEffect(() => { setAddressDraft(undefined) }, [preview?.scope, native?.activeLabel])
   const failure = [...history].reverse().find(action => action.status === '失败')
   const reason = failure?.error || (props.state.action?.status === '失败' ? props.state.detail : '')
@@ -81,7 +83,7 @@ export function BrowserToolSidebar(props: {
   }
   useNativeBrowserBounds({
     element: pictureRef, scope: nativeScope, tab: native?.activeLabel, setBounds,
-    visible: connected && !replaying && !props.suspended && !blank && !popup && !navigationError,
+    visible: connected && !replaying && !props.suspended && !blank && !popup && !navigationError && !crashed,
     onError: value => setError(value instanceof Error ? value.message : String(value)),
   })
   useEffect(() => {
@@ -104,7 +106,7 @@ export function BrowserToolSidebar(props: {
   const preparingPage = connected && blank && (activity.mode === 'acting' || activity.mode === 'queued' || activity.mode === 'pending-control')
   const empty = phase === 'connecting' ? '正在连接浏览器' : phase === 'disconnected' ? '浏览器连接已断开' : preparingPage ? '正在准备网页' : '打开一个网页'
   const focusAddress = (): void => { addressRef.current?.focus(); addressRef.current?.select() }
-  return <aside className="browser-tool-sidebar" data-phase={phase} data-fullscreen={props.fullscreen || undefined} style={{ width: props.fullscreen ? undefined : props.width }} aria-label="浏览器侧栏">
+  return <aside className="browser-tool-sidebar" data-phase={phase} data-fullscreen={props.fullscreen || undefined} style={{ width: props.fullscreen ? undefined : props.width }} aria-label="浏览器侧栏" aria-busy={preview?.lifecycleBusy || undefined}>
     <header className="browser-tool-sidebar__head">
       <div className="browser-tool-sidebar__site-row">
         <Globe size={15} aria-hidden="true" />
@@ -137,14 +139,17 @@ export function BrowserToolSidebar(props: {
     </form>}
     {!replaying && displayOpen && preview && native && <div id="browser-display-settings" className="browser-tool-sidebar__display-settings" aria-label="页面显示设置">
       {native.cdpAvailable !== false && <BrowserViewportControls key={`${native.scope}:${native.activeLabel}`} viewport={native.viewport} disabled={!connected || native.inFlight > 0 || !preview.setPageViewport} onChange={request => preview.setPageViewport!(request)} />}
+      {native.cdpAvailable !== false && <BrowserProfileControls key={preview.scope} preview={preview} run={run} />}
       <div className="browser-tool-sidebar__zoom-row"><span>网页缩放</span>{native.viewport?.mode === 'fixed' ? <span className="browser-viewport-controls__scale">适应展示 · 页面 100%</span> : <div className="browser-tool-sidebar__zoom"><PreviewZoom value={preview.zoom} onChange={value => { if (value !== 'fit') void run(() => preview.setZoom(value)) }} showFit={false} disabled={!connected} label="网页缩放" /></div>}</div>
     </div>}
+    {!replaying && preview && <BrowserSessionNotices preview={preview} run={run} />}
     <div className="browser-control-frame" data-state={activity.mode}>
-      {(replaying || native?.cdpAvailable !== false) && <BrowserControlNotice view={activity} control={native?.control} connected={connected} disabled={blank || popup || !!navigationError} running={props.running === true}
+      {(replaying || native?.cdpAvailable !== false) && <BrowserControlNotice view={activity} control={native?.control} connected={connected} disabled={blank || popup || !!navigationError || preview?.lifecycleBusy === true} running={props.running === true}
         onControl={() => void run(native?.control === 'agent' ? preview!.takeControl : preview!.releaseControl)} onReturnLive={() => setSelected(undefined)} />}
       <div className="browser-control-frame__edge" data-state={activity.mode}>
-    <div className="browser-tool-sidebar__picture" ref={pictureRef} data-native={!replaying && !navigationError || undefined}>
+    <div className="browser-tool-sidebar__picture" ref={pictureRef} data-native={!replaying && !navigationError && !crashed || undefined}>
       {navigationError ? <BrowserNavigationError failure={navigationError} onRetry={() => void run(() => preview!.navigation!('reload'))} onEdit={focusAddress} /> : replay ? <PreviewImage src={replay.entry.src} alt={`第 ${replay.action.stepIndex ?? ''} 项操作的历史画面`} empty="历史画面不可用" frameGeometry={replay.entry.geometry} />
+        : crashed ? <div className="preview__empty">页面已中断，请恢复页面后继续。</div>
         : !connected || blank || popup ? <div className="browser-tool-sidebar__empty">
           {phase === 'connecting' ? <LoaderCircle className="browser-tool-sidebar__empty-spinner" size={25} strokeWidth={1.4} /> : <Globe size={27} strokeWidth={1.2} />}
           <strong>{popup ? '页面已在独立窗口中打开' : empty}</strong>

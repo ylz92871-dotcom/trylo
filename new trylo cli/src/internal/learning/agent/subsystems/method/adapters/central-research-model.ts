@@ -4,6 +4,7 @@ import { learningUsageSettlement } from "../../../../control/usage-settlement.js
 import { isMethodResearchFinding, rejectedMethodResearchField, type MethodResearchFinding } from "./central-research-records.js";
 import { METHOD_RESEARCH_TIMING } from "./central-research-capacity.js";
 import { contentHashOf } from "../../../../control/hash.js";
+import { METHOD_PROACTIVE_READ_TOOLS } from "../domain/source-trial-policy.js";
 
 export const METHOD_RESEARCH_INSTRUCTION = `You are Trylo's method research worker. Pursue the original learning purpose using its supplied real material and prior public findings.
 Return exactly one JSON object, without Markdown fences, commentary or additional fields:
@@ -12,6 +13,7 @@ kind is one of finding, candidate, waiting, stopped. statement and conditions ar
 Only kind=candidate must additionally include:
 "candidate":{"hint":"The proposed method, at most 200 characters","scope":{"description":"Applicability, at most 1500 characters","predicate":{"all":[{"feature":"feature name","value":"required value"}],"exclude":[]}}}
 Use 1-6 literals total across all and exclude, without duplicate literals or conflicting values of a required feature. feature and value are nonempty strings of at most 64 and 160 characters. Other kinds omit candidate entirely; do not use null. A future real task must independently supply matching feature values.
+An optional candidate.readOnlyTools lists the distinct needed tools from ${METHOD_PROACTIVE_READ_TOOLS.join(", ")}. Include it only when the entire suggested method is a workspace read and needs no writes, commands or external actions. Omit it otherwise. This enables a task-scoped trial suggestion under existing permissions.
 For kind=candidate, the complete object shape is:
 {"kind":"candidate","statement":"Evidence-grounded interpretation","conditions":"Applicability and limits","sourceRefs":["an exact supplied ref"],"residual":[],"candidate":{"hint":"A concise method proposal","scope":{"description":"Applicable task context","predicate":{"all":[{"feature":"artifact_type","value":"technical_documentation"}],"exclude":[]}}}}
 The example's prose and feature values are illustrative, not a required proposal or observed facts. sourceRefs and residual contain strings, not objects. Do not encode the entire object as a JSON string. Return waiting or stopped when warranted, with the first five fields and no candidate field.

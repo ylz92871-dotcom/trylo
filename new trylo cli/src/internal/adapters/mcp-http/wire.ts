@@ -39,7 +39,7 @@ export type RemoteTransportFailure = {
 export type RemoteTransport = {
   request(message: JsonRpcRequest, signal?: AbortSignal): Promise<JsonRpcResponse>;
   /** Fire-and-forget, e.g. `initialized`. */
-  notify(message: JsonRpcNotification): void;
+  notify(message: JsonRpcNotification, signal?: AbortSignal): void | Promise<void>;
   /** Refuses a request the *server* sent (capability refusals). */
   respond(response: JsonRpcResponse): void;
   /** Server-initiated requests and notifications, in arrival order. */
@@ -95,7 +95,14 @@ export function httpStatusFailure(status: number, what: string): RemoteTransport
   if (status === 401) {
     return { code: "needs_auth", detail: `${what} returned HTTP 401: authentication required` };
   }
-  return { code: "rejected", detail: `${what} returned HTTP ${status}` };
+  const detail = `${what} returned HTTP ${status}`;
+  if (status === 404 || status === 410) return { code: "server_gone", detail };
+  if (status >= 500) return { code: "unreachable", detail };
+  return { code: "rejected", detail };
+}
+
+export function isConnectionFailure(failure: RemoteTransportFailure): boolean {
+  return failure.code !== "rejected" && failure.code !== "needs_auth";
 }
 
 /**
@@ -104,31 +111,73 @@ export function httpStatusFailure(status: number, what: string): RemoteTransport
  * The body read belongs to the same contract — a connection that drops
  * mid-body is as much a network failure as one that never opened.
  */
-export async function postJson(
+export async function openJsonPost(
   deps: WireDeps,
   spec: RemoteWireSpec,
   message: JsonRpcRequest | JsonRpcNotification | JsonRpcResponse,
   signal?: AbortSignal,
-): Promise<{ readonly status: number; readonly contentType: string; readonly text: string }> {
-  let response: Response;
-  let text: string;
-
+): Promise<Response> {
   try {
-    response = await deps.fetchImpl(spec.url, {
+    return await deps.fetchImpl(spec.url, {
       method: "POST",
       headers: wireHeaders(spec),
       body: JSON.stringify(message),
       ...(signal === undefined ? {} : { signal }),
     });
-    text = await response.text();
   } catch (error) {
-    throw new RemoteRequestError({
-      code: "unreachable",
-      detail: `POST to ${spec.url} failed: ${error instanceof Error ? error.message : String(error)}`,
-    });
+    throw postFailure(error);
   }
+}
 
-  return { status: response.status, contentType: response.headers.get("content-type") ?? "", text };
+export async function postJson(
+  deps: WireDeps,
+  spec: RemoteWireSpec,
+  message: JsonRpcRequest | JsonRpcNotification | JsonRpcResponse,
+  signal?: AbortSignal,
+): Promise<{ readonly status: number; readonly text: string }> {
+  const response = await openJsonPost(deps, spec, message, signal);
+  return { status: response.status, text: await readPostText(response, signal) };
+}
+
+export async function readPostText(response: Response, signal?: AbortSignal): Promise<string> {
+  try {
+    if (response.body === null || response.body === undefined) return await response.text();
+    const reader = response.body.getReader();
+    const stopListening = cancelReaderOnAbort(reader, signal);
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (signal?.aborted) throw new RemoteRequestError({ code: "server_gone", detail: "MCP response read cancelled" });
+        if (chunk.done) return text + decoder.decode();
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } finally {
+      stopListening();
+      reader.releaseLock();
+    }
+  } catch (error) {
+    throw error instanceof RemoteRequestError ? error : postFailure(error);
+  }
+}
+
+/** Response readers own cancellation even when a fetch implementation only honours it before headers. */
+export function cancelReaderOnAbort(reader: ReadableStreamDefaultReader<Uint8Array>, signal?: AbortSignal): () => void {
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => {
+      // The waiting read reports a failed stream through its existing owner.
+    });
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+  return () => signal?.removeEventListener("abort", onAbort);
+}
+
+export function postFailure(error: unknown): RemoteRequestError {
+  // Connection errors can contain endpoint credentials in their debug detail.
+  const reason = error instanceof Error ? error.name : "connection error";
+  return new RemoteRequestError({ code: "unreachable", detail: `MCP POST failed: ${reason}` });
 }
 
 /**

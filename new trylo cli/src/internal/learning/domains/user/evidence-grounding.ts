@@ -1,3 +1,4 @@
+import { sessionOnlyInstruction, taskOnlyInstruction } from "./instruction-scope.js";
 import { hashUserText } from "../shared/privacy.js";
 import { shortId, sha256Hex } from "../shared/hash.js";
 import {
@@ -27,6 +28,9 @@ export function classifyUserSignal(text: string, eventKind: EvidenceEventKind): 
   if (eventKind === "override" || eventKind === "intervention") {
     return { durability: "task_local", signalKind: "task_override" };
   }
+
+  if (sessionOnlyInstruction(text)) return { durability: "session_local", signalKind: "task_requirement" };
+  if (taskOnlyInstruction(text)) return { durability: "task_local", signalKind: "task_requirement" };
 
   if (COLLABORATION_MARK.test(text)) {
     return { durability: "long_term_candidate", signalKind: "collaboration_preference" };

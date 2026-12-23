@@ -65,7 +65,8 @@ export function createHermesSkillRuntime(ctx: CliContext, scaffold?: RunScaffold
   const normalBinding = async (signal?: AbortSignal) => {
     try {
       const profile = await client.profile("normal", signal);
-      return bindHermesNormalContext(profile, nativeFor(profile), warn);
+      return bindHermesNormalContext(profile, nativeFor(profile), warn,
+        () => lifecycle.recommendations(workspaceRoot));
     } catch {
       if (!signal?.aborted) warn("hermes_normal_context_unavailable");
       return undefined;
@@ -172,32 +173,38 @@ export function createHermesSkillRuntime(ctx: CliContext, scaffold?: RunScaffold
         prompt: await binding.promptForTools(undefined, signal) };
     },
 
-    async reportTask(input: { readonly sessionId: string; readonly turnId: string }) {
+    async reportTask({ selection, ...sourceIds }: { readonly sessionId: string; readonly turnId: string; readonly selection?: "explicit" },
+      signal = new AbortController().signal) {
+      if (signal.aborted) return;
+
       let report: ReturnType<typeof skillTaskReport>;
       let observedReads: Parameters<typeof lifecycle.recordTaskLoads>[0] | undefined;
-      const source = createJournalSkillOpportunity({ workspaceRoot, workspaceId, sessions, source: input,
+      const source = createJournalSkillOpportunity({ workspaceRoot, workspaceId, sessions, source: sourceIds,
 
         observe({ transcript, records, priorLoadedSkills, priorProvidedSkills, sourceContext }) {
-          observedReads = { scope: workspaceRoot, ...input, transcript, records };
-          report = skillTaskReport({ ...input, transcript, historyLoadedSkills: priorLoadedSkills, historyProvidedSkills: priorProvidedSkills,
-            userAttribution: sourceContext.currentUserAttribution });
+          observedReads = { scope: workspaceRoot, ...sourceIds, transcript, records };
+          report = skillTaskReport({ ...sourceIds, transcript, historyLoadedSkills: priorLoadedSkills, historyProvidedSkills: priorProvidedSkills,
+            userAttribution: sourceContext.currentUserAttribution, selection: selection ?? "passive" });
         } });
 
-      try { await source(new AbortController().signal); }
+      try { await source(signal); }
       catch {
-        warn("hermes_skill_source_report_unavailable");
+        if (!signal.aborted) warn("hermes_skill_source_report_unavailable");
         return;
       }
+
+      if (signal.aborted) return;
 
       if (observedReads !== undefined) {
         try { await lifecycle.recordTaskLoads(observedReads); }
         catch { warn("hermes_skill_lifecycle_observation_unavailable"); }
       }
 
-      if (report === undefined) return;
+      if (report === undefined || signal.aborted) return;
 
       const result = await coordination.report(report);
       if (!result.ok) warn("hermes_skill_opportunity_report_failed");
+      return result;
     },
 
     runFocused: (issueId: string, signal: AbortSignal) => coordination.run({ issueId, signal, worker: centralWorker }),

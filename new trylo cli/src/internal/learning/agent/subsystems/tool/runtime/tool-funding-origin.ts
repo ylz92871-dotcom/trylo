@@ -11,6 +11,17 @@ import { readToolResearchLineage } from "../domain/evolution/research-lineage.js
 
 type Root = { readonly ok: true; readonly rootPlan: ToolLearningPlan; readonly rootJobId: string; readonly rootPlanHash: string };
 
+export const TOOL_CENTRAL_DISPATCH_REQUIRED = "tool_central_dispatch_required";
+
+/** The durable root owns this exact scope even while its runtime is offline. */
+export function toolLearningCentralRoot(state: Pick<BoardState, "centralLearningBudgets">, centralScope: string) {
+  return state.centralLearningBudgets?.find(root => root.scope === centralScope);
+}
+
+export function toolCentralDispatchFailure() {
+  return pipelineFailure(TOOL_CENTRAL_DISPATCH_REQUIRED, "Start or resume central learning for this workspace to dispatch this tool job");
+}
+
 /** Read-only proof, not permission or a funding decision. A materializer may
  * verify its exact review plan before enqueueing it; spend additionally needs
  * that plan's canonical running Board job in learning-funding. */

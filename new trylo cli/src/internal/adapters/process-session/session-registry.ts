@@ -1,4 +1,5 @@
-import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process";
+import { spawnOwnedProcess } from "./owned-process.js";
+import { type ChildProcess, type SpawnOptions } from "node:child_process";
 import { publishSessionsTo, type SessionJobs } from "./session-job-publication.js";
 
 import {
@@ -168,7 +169,7 @@ export function createProcessSessionRegistry(
   const now = options.now ?? ((): number => Date.now());
   const publish = publishSessionsTo(options.jobs);
   const terminate = options.terminate ?? killTree;
-  const startChild = options.spawnProcess ?? spawn;
+  const startChild = options.spawnProcess ?? spawnOwnedProcess;
   const sessions = new Map<ProcessSessionId, SessionRecord>();
   const stops = new SessionStopRequests();
   let lifecycle: SessionLifecycle = "open";
@@ -177,26 +178,27 @@ export function createProcessSessionRegistry(
     [...sessions.values()].filter((record) => !isTerminalProcessStatus(record.status));
 
   const settleOnExit = (record: SessionRecord, child: ChildProcess): void => {
+    let drain: ReturnType<typeof setTimeout> | undefined;
     child.once("exit", (code, signal) => {
-      // A signalled child has no exit code of its own; -1 stands in so the shape
-      // stays stable, and the end reason says a signal arrived rather than the
-      // process choosing that number. An earlier version branched on `signal`
-      // with the same result on both sides, which read as a distinction that had
-      // been decided and then lost.
-      const exitCode = typeof code === "number" ? code : -1;
-      const end: ProcessSessionEndReason = {
+      finalize(record, {
         kind: "exited",
-        exitCode,
+        exitCode: code ?? -1,
         ...(signal === null ? {} : { signal }),
-      };
-
-      finalize(record, end, now);
-      publish.ended(record.id, end);
+      }, now);
+      // An inherited pipe can outlive the root. Allow queued output to drain,
+      // then release our handles and publish the already-observed root exit.
+      drain = setTimeout(() => {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, STOP_GRACE_MS);
     });
     child.once("error", (err: Error) => {
-      const end: ProcessSessionEndReason = { kind: "failed", code: "process_spawn_failed", message: err.message };
-      finalize(record, end, now);
-      publish.ended(record.id, end);
+      finalize(record, { kind: "failed", code: "process_spawn_failed", message: err.message }, now);
+    });
+    child.once("close", () => {
+      if (drain !== undefined) clearTimeout(drain);
+      if (record.end !== undefined) publish.ended(record.id, record.end);
     });
   };
 

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createWindowsOutputSink } from "../../process-session/windows-output.js";
 import type {
   IsolationAvailability,
   IsolationDiagnostic,
@@ -198,20 +199,22 @@ function buildArgv(helper: string, request: IsolationRequest): string[] {
 type Streaming = {
   readonly stdout: string[];
   readonly stderr: string[];
-  readonly limit: number;
 };
 
 function collect(stream: NodeJS.ReadableStream | null | undefined, into: string[], limit: number): void {
-  if (stream === null || stream === undefined) {
-    return;
-  }
-
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    if (into.join("").length < limit) {
-      into.push(chunk);
-    }
+  if (stream === null || stream === undefined) return;
+  let remaining = limit;
+  const sink = createWindowsOutputSink(bytes => {
+    if (remaining <= 0) return;
+    const text = bytes.toString("utf8");
+    let end = Math.min(text.length, remaining);
+    if (end < text.length && /[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--;
+    if (end > 0) into.push(text.slice(0, end));
+    remaining = text.length > end ? 0 : remaining - end;
   });
+  stream.on("data", (chunk: Buffer) => { if (remaining > 0) sink.write(chunk); });
+  stream.once("end", () => sink.end());
+  stream.once("close", () => sink.end());
 }
 
 function clip(chunks: readonly string[], limit: number): string {
@@ -236,10 +239,11 @@ async function execConfined(
   const limit = 65_536;
 
   return await new Promise<IsolationOutcome>((resolve) => {
-    const out: Streaming = { stdout: [], stderr: [], limit };
+    const out: Streaming = { stdout: [], stderr: [] };
     let settled = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let drain: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (result: IsolationOutcome): void => {
       if (settled) {
@@ -252,6 +256,7 @@ async function execConfined(
         clearTimeout(timer);
       }
 
+      if (drain !== undefined) clearTimeout(drain);
       request.signal.removeEventListener("abort", onAbort);
       resolve(result);
     };
@@ -276,14 +281,22 @@ async function execConfined(
     }
 
     function onAbort(): void {
+      if (drain !== undefined || settled) return;
+      // The helper owns the kill-on-close Job Object. Its handle must close
+      // before any fallback releases our end of its output pipes.
       child?.kill();
+      drain = setTimeout(() => {
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        onClose(child?.exitCode ?? null);
+      }, 2_000);
     }
 
     collect(child.stdout, out.stdout, limit);
     collect(child.stderr, out.stderr, limit);
     timer = setTimeout(() => {
       timedOut = true;
-      child?.kill();
+      onAbort();
     }, request.timeoutMs);
     request.signal.addEventListener("abort", onAbort);
 
@@ -295,7 +308,10 @@ async function execConfined(
       });
     });
 
-    child.on("close", (code) => {
+    child.once("close", onClose);
+    if (request.signal.aborted) onAbort();
+
+    function onClose(code: number | null): void {
       if (request.signal.aborted) {
         finish({ outcome: "cancelled" });
         return;
@@ -324,7 +340,7 @@ async function execConfined(
         timedOut,
         backend: "windows-srt",
       });
-    });
+    }
   });
 }
 

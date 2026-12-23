@@ -47,11 +47,12 @@ export type SubagentPermissions = {
 };
 
 /**
- * Governance limits for subAgents.
+ * Governance limits for subAgents. Usage is always accounted, never capped:
+ * like mainstream agent products, a subagent runs until it finishes, an
+ * explicit execution deadline applies, or its owner cancels it.
  */
 export type SubagentGovernance = {
   readonly maxConcurrency?: number | undefined;
-  readonly tokenBudget?: number | undefined;
   readonly timeoutMs?: number | undefined;
   /** Historical workers use wall time; interactive workers pause between rounds. */
   readonly timeoutMode?: "wall" | "active" | undefined;
@@ -73,7 +74,6 @@ export type SubagentContext = {
   readonly recordUsage: (inputTokens: number, outputTokens: number) => void;
   readonly setActivity?: ((activity: "working" | "idle") => void) | undefined;
   readonly inheritedGrants?: PermissionGrantCache | undefined;
-  readonly remainingTokens?: (() => number | undefined) | undefined;
   /**
    * The reading end of the channel the control surface writes to (C43).
    * Absent means the worker runs once and finishes — the historical shape, and

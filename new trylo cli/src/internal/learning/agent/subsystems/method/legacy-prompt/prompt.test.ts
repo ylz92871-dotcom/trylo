@@ -233,6 +233,40 @@ test("opposite external directions do not create a strong candidate", () => {
   }
 });
 
+test("current prompt evidence supersedes early gains without fishing past a comparable regression", () => {
+  const { episodes: [a, b] } = loadPositivePair();
+  assert.ok(a && b);
+  const loss = cloneEpisode(a, { id: "loss", conversationId: "loss",
+    baselineExternal: { ...a.baselineExternal, result: "pass" }, candidateExternal: { ...a.candidateExternal, result: "fail" } });
+  const positive = cloneEpisode(a, { id: "next", conversationId: "third" });
+  const unrelated = cloneEpisode(b, { id: "other", conversationId: "other", versions: { ...b.versions, model: "changed" } });
+  assert.equal(detectPromptPatch({ episodes: [a, b, loss] }).kind, "failure");
+  assert.equal(detectPromptPatch({ episodes: [a, b, loss, unrelated, positive] }).kind, "failure");
+  assert.equal(detectPromptPatch({ episodes: [a, b, { ...b, candidateExternal: loss.candidateExternal }] }).kind, "failure");
+});
+
+test("a returning condition needs two fresh independent gains even in an interleaved history", () => {
+  const { episodes: [a, b] } = loadPositivePair();
+  assert.ok(a && b);
+  const adverse = cloneEpisode(a, { id: "old", conversationId: "old",
+    candidateExternal: { ...a.candidateExternal, result: "fail" } });
+  const other = cloneEpisode(b, { id: "cross", conversationId: "cross", baselinePromptHash: "different" });
+  const result = detectPromptPatch({ episodes: [adverse, a, other, b] });
+  assert.equal(result.kind, "draft");
+  if (result.kind === "draft") {
+    assert.deepEqual(result.draft.causalObservationRefs, [a.id, b.id]);
+    assert.equal(result.draft.activationEligible, false);
+  }
+  assert.equal(detectPromptPatch({ episodes: [adverse, a, other, a] }).kind, "failure");
+});
+
+test("two turns cannot double count a repeated observation or cross a candidate prompt version", () => {
+  const { episodes: [a, b] } = loadPositivePair();
+  assert.ok(a && b);
+  assert.equal(detectPromptPatch({ episodes: [a, { ...b, id: a.id }] }).kind, "failure");
+  assert.equal(detectPromptPatch({ episodes: [a, { ...b, candidatePromptHash: "different" }] }).kind, "failure");
+});
+
 test("proposal eligible record never sets activationEligible", () => {
   const { episodes } = loadPositivePair();
   const first = episodes[0];

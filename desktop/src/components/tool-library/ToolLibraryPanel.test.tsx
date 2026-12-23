@@ -143,10 +143,10 @@ describe('tool library panel', () => {
         initialRequestId="request:focused"
       />,
     )
-    await screen.findByText('需要核对表格 · queued')
+    await screen.findByText('需要核对表格 · 已排队')
     await waitFor(() => expect((screen.getByRole('button', { name: '刷新' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
-    await screen.findByText('需要核对表格的最新处理结果 · queued')
+    await screen.findByText('需要核对表格的最新处理结果 · 已排队')
     expect(invoke.mock.calls.filter((call) => call[1].operation === 'get-request')).toEqual([
       [{ memberId: 'personal', scope: 'workspace' }, { operation: 'get-request', requestId: 'request:focused' }, expect.any(AbortSignal)],
       [{ memberId: 'personal', scope: 'workspace' }, { operation: 'get-request', requestId: 'request:focused' }, expect.any(AbortSignal)],
@@ -171,9 +171,9 @@ describe('tool library panel', () => {
     view.rerender(
       <ToolLibraryPanel client={client} context={{ memberId: 'personal', scope: 'new-workspace' }} initialRequestId="request:focused" />,
     )
-    await screen.findByText('当前工作区需求 · queued')
+    await screen.findByText('当前工作区需求 · 已排队')
     await act(async () => finish(request('上个工作区需求')))
-    expect(screen.queryByText('上个工作区需求 · queued')).toBeNull()
-    expect(screen.getByText('当前工作区需求 · queued')).toBeTruthy()
+    expect(screen.queryByText('上个工作区需求 · 已排队')).toBeNull()
+    expect(screen.getByText('当前工作区需求 · 已排队')).toBeTruthy()
   })
 })

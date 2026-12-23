@@ -33,6 +33,15 @@ class CorePortableTest(unittest.TestCase):
             for tree in ["desktop-services", "sidecars/desktop-companion/publish",
                          "sidecars/hermes-capabilities", "cli", "runtime"]:
                 write(f"desktop/src-tauri/resources/{tree}/owned.txt", tree)
+            preview_files = {
+                "preview/office/manifest.json": "Office manifest",
+                "preview/office/program/soffice.com": "Office converter",
+                "preview/office/NOTICE": "Office notices",
+                "preview/media/manifest.json": "Media manifest",
+                "preview/codecs/example.wasm": "Preview codec",
+            }
+            for name, content in preview_files.items():
+                write(f"desktop/src-tauri/resources/{name}", content)
             # A stale optional tree must never enter the archive.
             write("desktop/src-tauri/resources/workd/retired.txt", "retired")
             write("desktop/src-tauri/resources/work/bin/trylo-workd.mjs", "retired")
@@ -61,6 +70,22 @@ class CorePortableTest(unittest.TestCase):
                 self.assertIn("cli/owned.txt", names)
                 self.assertIn("trylo-desktop.exe", names)
                 self.assertFalse(any(name.startswith(("work/", "workd/")) for name in names))
+                for name, content in preview_files.items():
+                    self.assertEqual(archive.read(name), content.encode())
+
+            preview = root / "desktop/src-tauri/resources/preview"
+            parked_preview = root / "staged-preview"
+            preview.rename(parked_preview)
+            missing_preview = root / "without-preview.zip"
+            result = subprocess.run(
+                [sys.executable, str(script), "--output", str(missing_preview)],
+                capture_output=True, text=True, check=False,
+            )
+            parked_preview.rename(preview)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Missing staged runtime: preview", result.stderr)
+            self.assertFalse(missing_preview.exists())
+
             write("desktop/src-tauri/resources/cli/dist/internal/adapters/managed-work/runner.js", "retired")
             rejected = root / "rejected.zip"
             result = subprocess.run(

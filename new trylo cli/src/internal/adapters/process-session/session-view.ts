@@ -105,7 +105,7 @@ export function createSessionView(view: SessionView): ProcessSessionRegistry {
     async shutdown(): Promise<void> {
       const failures: unknown[] = [];
       try { await view.pipes.shutdown(); } catch (error) { failures.push(error); }
-      try { view.pty?.shutdown(); } catch (error) { failures.push(error); }
+      try { await view.pty?.shutdown(); } catch (error) { failures.push(error); }
       if (failures.length > 0) throw new AggregateError(failures, "session_cleanup_failed: one or more execution transports failed teardown");
     },
   };

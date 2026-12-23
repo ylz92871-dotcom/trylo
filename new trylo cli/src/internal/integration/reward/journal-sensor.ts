@@ -72,11 +72,16 @@ export function createToolRewardSensor(context: { readonly scope: string; readon
 
 function toolFeedback(exposure: RewardExposureDraft, event: Envelope, status: string): RewardFeedback {
   const outcome = decodeToolMeasurement(status, event.payload.code);
+  // A call rejected before execution never ran the tool. Keep its full negative
+  // weight, but do not attribute it to tool reliability: the actionable lesson
+  // is how the tool was called, not that the tool itself is defective.
+  const preExecution = event.payload.code === "invalid_arguments";
   return { schemaVersion: 1, id: `reward-result:${contentHashOf([event.eventId, exposure.id])}`, exposureId: exposure.id,
     source: { ...exposure.source, eventId: `reward-event:${contentHashOf([event.eventId, exposure.id])}` },
     origin: "environment", evidenceIds: [event.eventId], observedAt: Date.parse(event.timestamp),
     outcome,
     // A nonzero diagnostic command may be exactly what the user requested. Status alone cannot blame the tool.
-    attribution: outcome.kind === "measured" && outcome.value === -1 ? { kind: "unresolved" } :
-      { kind: "linked", shares: [{ target: exposure.targets[0]!, share: 1 }] } };
+    attribution: outcome.kind === "measured" && outcome.value === -1
+      ? { kind: preExecution ? "external" : "unresolved" }
+      : { kind: "linked", shares: [{ target: exposure.targets[0]!, share: 1 }] } };
 }

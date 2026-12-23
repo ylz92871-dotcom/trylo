@@ -1,10 +1,12 @@
 import {
   closeSync,
   existsSync,
+  ftruncateSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -50,9 +52,13 @@ export type JournalIo = {
   held: boolean;
   /** Cursor belongs only to this locked writer; reads/recovery still decode the full journal. */
   position?: { readonly sequence: number; readonly size: number; readonly modifiedMs: number; readonly tornTail: boolean } | undefined;
+  /** A failed append of this writer left bytes behind that its cleanup could not remove yet. */
+  ownPartialTail?: boolean | undefined;
 };
 
 export type LockOutcome = { ok: true } | { ok: false; code: string };
+
+export type JournalAppendOutcome = { readonly ok: true } | { readonly ok: false; readonly code: string };
 
 export function createJournalIo(config: NdjsonStoreConfig): JournalIo {
   const lockPath = config.lockPath ?? `${config.path}.lock`;
@@ -141,28 +147,151 @@ export function journalPosition(io: JournalIo): { readonly sequence: number; rea
   return io.position;
 }
 
-export function appendJournalLine(io: JournalIo, text: string): boolean {
-  try {
-    const handle = openSync(io.file, "a");
+/**
+ * Windows antivirus scanners, search indexers and backup tools briefly open a
+ * file they inspect without granting write sharing. During that window an
+ * append's `openSync` fails with EBUSY (or EPERM/EACCES) even though the file
+ * is perfectly healthy a moment later. These codes are retried with a short
+ * backoff before the append is reported as failed.
+ */
+const TRANSIENT_APPEND_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN", "EMFILE", "ENFILE", "EIO", "UNKNOWN"]);
+const APPEND_RETRY_DELAYS_MS = [0, 15, 40, 100, 200];
+const TAIL_SCAN_CHUNK_BYTES = 64 * 1024;
 
+type AppendProbe = "intact" | "nothing" | "partial" | "ambiguous";
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    if (typeof code === "string" && /^[A-Z0-9_]+$/u.test(code)) return code;
+  }
+  return undefined;
+}
+
+function delay(ms: number): Promise<void> {
+  return ms <= 0 ? Promise.resolve() : new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+/** What reached the file after a failed append: the whole line, nothing, a prefix, or something else. */
+function probeAppend(io: JournalIo, previousSize: number, bytes: Buffer): AppendProbe {
+  try {
+    const size = statSync(io.file).size;
+    if (size === previousSize) return "nothing";
+    if (size > previousSize && size < previousSize + bytes.length) return "partial";
+    if (size !== previousSize + bytes.length) return "ambiguous";
+    const handle = openSync(io.file, "r");
     try {
-      writeSync(handle, text);
+      const tail = Buffer.allocUnsafe(bytes.length);
+      const count = readSync(handle, tail, 0, bytes.length, previousSize);
+      return count === bytes.length && tail.equals(bytes) ? "intact" : "ambiguous";
+    } finally {
+      closeSync(handle);
+    }
+  } catch {
+    return "ambiguous";
+  }
+}
+
+/**
+ * Truncates an unterminated final line, keeping everything before the last
+ * newline. Used only while this writer holds the lock and only on bytes the
+ * writer itself left mid-append (never acknowledged, never a complete record).
+ */
+export function truncateTornTail(io: JournalIo): boolean {
+  io.position = undefined;
+  try {
+    const handle = openSync(io.file, "r+");
+    try {
+      const size = statSync(io.file).size;
+      const chunk = Buffer.allocUnsafe(TAIL_SCAN_CHUNK_BYTES);
+      let position = size;
+      let keep = 0;
+      let found = false;
+      while (position > 0 && !found) {
+        const length = Math.min(chunk.length, position);
+        position -= length;
+        readSync(handle, chunk, 0, length, position);
+        const index = chunk.subarray(0, length).lastIndexOf(0x0a);
+        if (index !== -1) {
+          keep = position + index + 1;
+          found = true;
+        }
+      }
+      if (keep < size) ftruncateSync(handle, keep);
       fsyncSync(handle);
     } finally {
       closeSync(handle);
     }
-
-    if (io.position !== undefined) {
-      const current = statSync(io.file);
-      io.position = { sequence: io.position.sequence + 1, size: current.size, modifiedMs: current.mtimeMs, tornTail: false };
-    }
-
     return true;
   } catch {
-    // A failed write may have left a partial tail; the next append must inspect it.
-    io.position = undefined;
     return false;
   }
+}
+
+export async function appendJournalLine(io: JournalIo, text: string): Promise<JournalAppendOutcome> {
+  const bytes = Buffer.from(text, "utf8");
+  let lastCode = "append_failed:unknown";
+
+  for (const wait of APPEND_RETRY_DELAYS_MS) {
+    await delay(wait);
+
+    let previousSize: number;
+    try {
+      previousSize = journalExists(io) ? statSync(io.file).size : 0;
+    } catch (error) {
+      lastCode = `append_failed:${errorCodeOf(error) ?? "unknown"}`;
+      io.position = undefined;
+      continue;
+    }
+
+    try {
+      const handle = openSync(io.file, "a");
+
+      try {
+        let offset = 0;
+        while (offset < bytes.length) {
+          const written = writeSync(handle, bytes, offset, bytes.length - offset);
+          if (written <= 0) {
+            const shortWrite: NodeJS.ErrnoException = new Error("short journal append");
+            shortWrite.code = "EIO";
+            throw shortWrite;
+          }
+          offset += written;
+        }
+        fsyncSync(handle);
+      } finally {
+        closeSync(handle);
+      }
+
+      if (io.position !== undefined) {
+        try {
+          const current = statSync(io.file);
+          io.position = { sequence: io.position.sequence + 1, size: current.size, modifiedMs: current.mtimeMs, tornTail: false };
+        } catch {
+          io.position = undefined;
+        }
+      }
+      io.ownPartialTail = false;
+
+      return { ok: true };
+    } catch (error) {
+      io.position = undefined;
+      const code = errorCodeOf(error);
+      lastCode = `append_failed:${code ?? "unknown"}`;
+
+      // A failure after some bytes were written must never be retried blindly:
+      // the line may have landed completely (then retrying would duplicate the
+      // fact) or only partially (then the fragment has to go before a retry).
+      const probe = probeAppend(io, previousSize, bytes);
+      if (probe === "intact") return { ok: true };
+      if (probe === "partial") io.ownPartialTail = !truncateTornTail(io);
+      if (probe === "ambiguous") break;
+      if (code !== undefined && TRANSIENT_APPEND_CODES.has(code)) continue;
+      break;
+    }
+  }
+
+  return { ok: false, code: lastCode };
 }
 
 /**

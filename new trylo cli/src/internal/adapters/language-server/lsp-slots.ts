@@ -35,55 +35,29 @@ export class ConnectionSlots {
   track<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
     this.inFlight += 1;
     return new Promise<T>((resolve, reject) => {
-      const entry: Pending = { settle: (reason) => reject(reason) };
+      const onAbort = (): void => entry.settle(abortError());
+      const finish = (): boolean => {
+        signal?.removeEventListener("abort", onAbort);
+        if (!this.pending.delete(entry)) return false;
 
-      this.pending.add(entry);
-      const finish = (): void => {
-        if (!this.pending.delete(entry)) {
-          // Already settled by teardown; the caller's outcome is decided and
-          // resolving again would be a no-op at best and a lie at worst.
-          return;
-        }
-        this.inFlight -= 1;
+        this.inFlight--;
+        return true;
       };
+      const entry: Pending = { settle: reason => { if (finish()) reject(reason); } };
+      this.pending.add(entry);
 
-      promise.then(
-        (value) => {
-          finish();
-          resolve(value);
-        },
-        (error: unknown) => {
-          finish();
-          reject(error instanceof Error ? error : new Error(String(error)));
-        },
+      void promise.then(
+        value => { if (finish()) resolve(value); },
+        error => entry.settle(error instanceof Error ? error : new Error(String(error))),
       );
-
-      if (signal !== undefined) {
-        if (signal.aborted) {
-          entry.settle(abortError());
-          finish();
-          return;
-        }
-        signal.addEventListener(
-          "abort",
-          () => {
-            if (this.pending.delete(entry)) {
-              this.inFlight -= 1;
-              entry.settle(abortError());
-            }
-          },
-          { once: true },
-        );
-      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
   /** Fail everything outstanding. Used on exit and on close. */
   settleAllPending(reason: Error): void {
-    const entries = [...this.pending];
-    this.pending.clear();
-    this.inFlight = 0;
-    for (const entry of entries) {
+    for (const entry of [...this.pending]) {
       entry.settle(reason);
     }
   }

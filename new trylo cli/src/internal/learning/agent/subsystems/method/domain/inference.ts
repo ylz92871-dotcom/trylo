@@ -1,6 +1,6 @@
 import { evidenceOf, type EvidenceSelection, type MethodObservation } from "./inference-observations.js";
 
-export { isMethodObservation, type MethodObservation } from "./inference-observations.js";
+export { canonicalObservations, isMethodObservation, type MethodObservation } from "./inference-observations.js";
 
 /** Engineering thresholds; none is a frequency-uniform error guarantee. */
 export const METHOD_INFERENCE_POLICY = Object.freeze({

@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runtimeScopePaths, tryAcquireRuntimeOwner, type RuntimeOwner } from "../../adapters/central-learning-runtime/files.js";
+import { readRuntimeIntent, runtimeScopePaths, tryAcquireRuntimeOwner, type RuntimeOwner } from "../../adapters/central-learning-runtime/files.js";
 import { notifyCentralRuntimeForSource } from "./central-runtime-notify.js";
 import type { CliContext } from "./context.js";
 
@@ -18,7 +18,7 @@ function fixture() {
   const intent = (enabled = true) => ({ schemaVersion: 1, homeRoot, workspaceRoot, enabled, configuration: {},
     wakeSequence: 0, consumedSequence: 0, wakeReason: "initial", sourceRefs: [] });
   const acquire = (): RuntimeOwner => {
-    const result = tryAcquireRuntimeOwner(paths, { ownerPid: 1234, createToken: () => "fixture-owner-lock", processStatus: () => "alive" });
+    const result = tryAcquireRuntimeOwner(paths, { createToken: () => "fixture-owner-lock" });
     assert.ok(result.ok);
     return result.value;
   };
@@ -41,10 +41,58 @@ test("source notification leaves absent or disabled runtimes untouched and never
   } finally { owner.close(); }
 });
 
+test("source notification honors a persisted pause while the workspace is offline", async () => {
+  const f = fixture(), owner = f.acquire();
+  try { assert.ok(owner.writeIntent({ ...f.intent(), recoveryPolicy: "paused" }).ok); }
+  finally { owner.close(); }
+  const before = readFileSync(f.paths.intentPath, "utf8");
+
+  assert.deepEqual(await notifyCentralRuntimeForSource(f.ctx, f.input), { ok: true, notified: false });
+  assert.equal(readFileSync(f.paths.intentPath, "utf8"), before);
+  assert.equal(existsSync(f.paths.locatorPath), false);
+});
+
+test("an enabled offline workspace accepts a durable wake without starting an owner", async () => {
+  const f = fixture(), owner = f.acquire();
+  try { assert.ok(owner.writeIntent(f.intent()).ok); }
+  finally { owner.close(); }
+
+  const result = await notifyCentralRuntimeForSource(f.ctx, f.input);
+  const persisted = readRuntimeIntent(f.paths);
+
+  assert.deepEqual(result, { ok: true, notified: false, queued: true });
+  assert.ok(persisted.ok && persisted.value !== undefined);
+  assert.deepEqual(persisted.value.sourceRefs, f.input.sourceRefs);
+  assert.equal(persisted.value.wakeSequence, persisted.value.consumedSequence + 1);
+  assert.equal(existsSync(f.paths.locatorPath), false);
+});
+
+test("a stale locator still lets an enabled offline workspace accept its source", async () => {
+  const server = http.createServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+
+  const f = fixture(), owner = f.acquire();
+  try {
+    assert.ok(owner.writeIntent(f.intent()).ok);
+    assert.ok(owner.writeLocator({ schemaVersion: 1, scopeKey: f.paths.scopeKey, ownerId: "prior-owner",
+      pid: owner.pid, port: address.port, token: "fixture-token" }).ok);
+  } finally { owner.close(); }
+
+  const result = await notifyCentralRuntimeForSource(f.ctx, f.input);
+  const persisted = readRuntimeIntent(f.paths);
+
+  assert.deepEqual(result, { ok: true, notified: false, queued: true });
+  assert.ok(persisted.ok && persisted.value !== undefined);
+  assert.deepEqual(persisted.value.sourceRefs, f.input.sourceRefs);
+});
+
 test("source notification wakes only the existing original-scope owner with exact refs", async () => {
   const f = fixture(), owner = f.acquire(), requests: unknown[] = [];
   let rejectWake = false;
-  const locator = { schemaVersion: 1, scopeKey: f.paths.scopeKey, ownerId: "fixture-runtime", pid: 1234, port: 1, token: "fixture-rpc-token" };
+  const locator = { schemaVersion: 1, scopeKey: f.paths.scopeKey, ownerId: "fixture-runtime", pid: owner.pid, port: 1, token: "fixture-rpc-token" };
   const server = http.createServer((request, response) => {
     assert.equal(request.headers.authorization, `Bearer ${locator.token}`);
     let text = "";

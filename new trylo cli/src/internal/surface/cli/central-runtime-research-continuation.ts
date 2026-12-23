@@ -1,4 +1,5 @@
 import type { CentralResearchContinuationReader } from "../../integration/central-learning/research-intake-continuation.js";
+import type { CentralLearningContextReader } from "../../learning/control/source-context.js";
 import { learningIssueOwner } from "../../learning/control/learning-issue-owner.js";
 import { contentHashOf } from "../../learning/control/hash.js";
 import { readCentralMethodResearchContinuation } from "../../learning/agent/subsystems/method/adapters/central-research-continuation.js";
@@ -8,8 +9,8 @@ import { readToolCentralContinuation } from "../../learning/agent/subsystems/too
 
 /** The host routes the verified original assignment to its native reader. The
  * original owner alone determines whether a new internal cursor exists. */
-export function createCentralRuntimeResearchContinuation(workspaceId: string): CentralResearchContinuationReader {
-  return (input, signal) => {
+export function createCentralRuntimeResearchContinuation(workspaceId: string, contextForIssue?: CentralLearningContextReader): CentralResearchContinuationReader {
+  return async (input, signal) => {
     const sourceRefs = [input.issueId, input.grantId, input.lastStage.unitId];
 
     if (signal.aborted) return { kind: "waiting", reason: "central_research_continuation_cancelled", sourceRefs };
@@ -27,7 +28,12 @@ export function createCentralRuntimeResearchContinuation(workspaceId: string): C
       case "collaboration": return readCollaborationResearchContinuation(input, signal);
       // This independent owner has the same background mode and no foreground
       // execution allowance as createCentralRuntimeTool.
-      case "tool": return readToolCentralContinuation(input, { workspaceId, mode: "after_turn", executionAuthorized: false });
+      case "tool": {
+        const context = await contextForIssue?.(input.issueId);
+        if (signal.aborted) return { kind: "waiting", reason: "central_research_continuation_cancelled", sourceRefs };
+        return readToolCentralContinuation(input, { workspaceId, mode: "after_turn", executionAuthorized: false,
+          ...(context === undefined ? {} : { context }) });
+      }
       case "skill": return { kind: "waiting", reason: "skill_research_requires_original_review_or_new_program", sourceRefs };
       default: return { kind: "inspection", reason: "central_research_original_continuation_reader_required", sourceRefs };
     }

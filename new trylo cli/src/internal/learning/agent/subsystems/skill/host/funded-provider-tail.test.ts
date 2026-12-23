@@ -5,6 +5,7 @@ import type { CentralLearningGrant, CentralLearningUsage } from "../../../../con
 import type { SkillCentralFunding } from "../control/contracts.js";
 import { withSkillCentralFunding } from "./funded-provider.js";
 import { consumeProviderStream } from "../../../../../loop/stream.js";
+import { CENTRAL_DEFAULT_OUTPUT_TOKENS } from "../../../../central/runtime/generation.js";
 
 const finish: ProviderEvent = { type: "finish", reason: "stop", rawReason: "stop", requiresFollowUp: false };
 const warning: ProviderEvent = { type: "warning", code: "stream_finish_tail_timeout", message: "tail unavailable" };
@@ -13,8 +14,10 @@ const usage = (inputTokens: number, outputTokens = 0): ProviderEvent => ({ type:
   inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } });
 const request: ProviderRequest = { attemptId: "skill-tail", model: "fixture", messages: [{ role: "user", content: "bounded source" }], tools: [] };
 
-function fixture(stream: ProviderPort["stream"], signal = new AbortController().signal, settle?: SkillCentralFunding["settle"]) {
+function fixture(stream: ProviderPort["stream"], signal = new AbortController().signal, settle?: SkillCentralFunding["settle"],
+  options: { readonly beforeReserveReturns?: () => void; readonly maxOutputTokens?: number } = {}) {
   const settlements: CentralLearningUsage[] = [];
+  const reservationCaps: number[] = [];
   let reserved = false;
   const grant: CentralLearningGrant = { schemaVersion: 2, grantId: "grant", issueId: "issue", scope: "workspace", jobId: "job",
     domain: "skill", focusRevision: 2, allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 20000,
@@ -22,15 +25,18 @@ function fixture(stream: ProviderPort["stream"], signal = new AbortController().
   const remaining = { tokens: 20000, calls: 4, steps: 4 };
   const funding: SkillCentralFunding = {
     async inspect() { return { ok: true, active: !reserved, grant, remaining }; },
-    async reserve() {
+    async reserve(input) {
       reserved = true;
+      reservationCaps.push(input.maxTokens);
+      options.beforeReserveReturns?.();
       return { ok: true, status: "reserved", grant, remaining };
     },
     async settle(input) { settlements.push(input.usage);
     return settle === undefined
       ? { ok: true, status: "settled", grant, remaining } : settle(input); },
   };
-  const provider = withSkillCentralFunding({ stream }, { funding, newId: () => "reservation" });
+  const provider = withSkillCentralFunding({ stream }, { funding, newId: () => "reservation",
+    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }) });
   const events: ProviderEvent[] = [];
   const terminalBreak = async () => {
     for await (const event of provider.stream(request, signal)) {
@@ -39,8 +45,42 @@ function fixture(stream: ProviderPort["stream"], signal = new AbortController().
     }
   };
 
-  return { provider, signal, settlements, events, terminalBreak, funding };
+  return { provider, signal, settlements, events, terminalBreak, funding, reservationCaps };
 }
+
+test("an empty-tool report reserves its request-sized generation cap and keeps sent failures unknown", async () => {
+  for (const [requested, selected, expected] of [
+    [19000, undefined, CENTRAL_DEFAULT_OUTPUT_TOKENS],
+    [2048, undefined, 2048],
+    [19000, 12000, 12000],
+  ] as const) {
+    let wireCap: number | undefined;
+    const fx = fixture(async function* (wire) {
+      wireCap = wire.maxOutputTokens;
+      assert.deepEqual(wire.tools, []);
+      yield failure;
+    }, undefined, undefined, selected === undefined ? {} : { maxOutputTokens: selected });
+    const report = { ...request, maxOutputTokens: requested, messages: [{ role: "user" as const, content: "本轮已完成，汇报待审结果。" }] };
+    for await (const _event of fx.provider.stream(report, fx.signal)) { /* Drain the actual settlement boundary. */ }
+    const prompt = JSON.stringify({ messages: report.messages, tools: report.tools });
+    assert.equal(wireCap, expected);
+    assert.deepEqual(fx.reservationCaps, [Buffer.byteLength(prompt) + 512 + expected]);
+    assert.deepEqual(fx.settlements, [{ kind: "unknown", reason: "provider_stream_failed" }]);
+  }
+});
+
+test("cancellation after a confirmed reserve and before invoking the provider records zero tokens", async () => {
+  const controller = new AbortController();
+  let sends = 0;
+  const fx = fixture(async function* () {
+    sends += 1;
+    yield failure;
+  }, controller.signal, undefined, { beforeReserveReturns: () => controller.abort() });
+  await assert.rejects(fx.terminalBreak(), /learning_aborted/);
+  assert.equal(sends, 0);
+  assert.equal(fx.reservationCaps.length, 1);
+  assert.deepEqual(fx.settlements, [{ kind: "reported", inputTokens: 0, outputTokens: 0, totalTokens: 0, model: "fixture" }]);
+});
 
 test("terminal-break consumer sees finish only after post-finish usage tail was drained", async () => {
   let drained = false;

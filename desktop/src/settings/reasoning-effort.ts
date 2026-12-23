@@ -28,11 +28,16 @@ export function parseReasoningEffort(value: unknown): ReasoningEffort | undefine
     : undefined
 }
 
-export function reasoningChoices(model: string): {
+export function reasoningChoices(model: string, endpoint?: string): {
   levels: readonly ReasoningEffort[]
   hint: string
 } {
   const id = model.trim().toLowerCase()
+  if (id === 'ark-code-latest' && /^https:\/\/ark\.cn-beijing\.volces\.com\/api\/coding\/v3(?:\/|$)/i.test(endpoint?.trim() ?? ''))
+    return {
+      levels: ['low', 'medium', 'high'],
+      hint: '方舟 Coding Plan 的实际支持取决于控制台绑定的模型。',
+    }
   if (/^glm-5[.-]3(?:$|-)/.test(id))
     return {
       levels: ['low', 'high', 'max'],
@@ -58,10 +63,11 @@ export function reasoningChoices(model: string): {
 
 export function reasoningSelectionProblem(input: {
   apiModel?: string
+  apiHost?: string
   reasoningEffort?: ReasoningEffort
 }): string | undefined {
   if (input.reasoningEffort === undefined) return undefined
-  return reasoningChoices(input.apiModel ?? '').levels.includes(input.reasoningEffort)
+  return reasoningChoices(input.apiModel ?? '', input.apiHost).levels.includes(input.reasoningEffort)
     ? undefined
     : '当前模型不支持所选思考强度，请重新选择档位或跟随服务商。'
 }

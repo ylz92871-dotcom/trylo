@@ -11,7 +11,12 @@ import { runWorkflowLearning } from "../../integration/workflow-learning/runtime
 import { workflowFeedback } from "../../integration/workflow-learning/archive.js";
 import { decodeJournal } from "../../adapters/session-store/codec.js";
 import { sessionPath } from "./session-paths.js";
-import { workflowBoardRoot } from "./commands-workflow-learning.js";
+import { handleWorkflowLearning, workflowBoardRoot } from "./commands-workflow-learning.js";
+import { familyHelp } from "./usage.js";
+import { displayWidth } from "./tui/columns.js";
+import { stripAnsi } from "./tui/theme.js";
+import { emitWorkflowSnapshot } from "./workflow-stream.js";
+import type { WorkflowTrace } from "../../learning/domains/workflow/trace-contracts.js";
 import { handleRun } from "./run-command.js";
 import { handleStdioRun } from "./run-stdio.js";
 import { createNdjsonSessionStore } from "../../adapters/session-store/ndjson.js";
@@ -113,6 +118,129 @@ test("list names project workflows and show prints the prompt", () => {
   }
 });
 
+test("workflow discovery follows stdout, fits CJK and keeps show, pipe and JSON distinct", () => {
+  const description = "审阅变更，检查测试与部署风险".repeat(4);
+  const prompt = "先核对分支。\n\n然后检查变更。\x1b[2J";
+  const ws = workspace({
+    ".trylo/workflows/review.md": `---\ndescription: ${description}\n---\n${prompt}`,
+    "home/workflows/summary.md": "整理会议记录。",
+  });
+  try {
+    const fx = ctxFor(ws.dir);
+    const tty = { ...fx.ctx, stdoutIsTty: true, terminalSize: () => ({ columns: 36, rows: 20 }) };
+    const take = () => fx.out.splice(0).join("");
+    handleWorkflowList(tty, { json: false });
+    const colored = take();
+    assert.match(colored, /\x1b\[/);
+    const list = stripAnsi(colored);
+    assert.match(list, /工作流/);
+    assert.match(list, /review.*项目/);
+    assert.match(list, /summary.*用户/);
+    assert.match(list, /trylo workflow show/);
+    assert.ok(list.split("\n").every(line => displayWidth(line) <= 36));
+
+    const plain = { ...tty, env: { ...tty.env, NO_COLOR: "1" } };
+    handleWorkflowList(plain, { json: false });
+    assert.equal(take(), list);
+    handleWorkflowShow(plain, { name: "review", json: false });
+    const view = take();
+    assert.match(view, /先核对分支。\n\n.*然后检查变更。/);
+    assert.match(view, /trylo workflow run review/);
+    assert.doesNotMatch(view, /\x1b/);
+    assert.ok(view.split("\n").every(line => displayWidth(line) <= 36));
+
+    handleWorkflowShow(tty, { name: "review", json: true });
+    assert.deepEqual(JSON.parse(take()), { workflow: { name: "review", source: "project", description }, prompt });
+    const pipe = { ...tty, stdinIsTty: true, stdoutIsTty: false };
+    handleWorkflowShow(pipe, { name: "review", json: false });
+    assert.equal(take(), `${prompt}\n`);
+    handleWorkflowList(pipe, { json: false });
+    assert.equal(take(), `review  [project]  ${description}\nsummary  [user]  整理会议记录。\n`);
+  } finally { ws.cleanup(); }
+});
+
+test("empty workflow discovery and a missing file offer an actionable next step", () => {
+  const ws = workspace({});
+  try {
+    const fx = ctxFor(ws.dir);
+    const tty = { ...fx.ctx, stdoutIsTty: true, stderrIsTty: true };
+    handleWorkflowList(tty, { json: false });
+    assert.match(fx.out.join(""), /\.trylo\/workflows\//);
+    assert.equal(handleWorkflowShow(tty, { name: "none", json: false }), EXIT_CODES.CONFIG);
+    assert.match(fx.err.join(""), /未找到.*none/);
+    assert.match(fx.err.join(""), /trylo workflow list/);
+  } finally { ws.cleanup(); }
+});
+
+test("a long workflow name does not displace shorter rows or hide suffixes", () => {
+  const long = "very-long-template-name-that-wraps-at-forty-columns";
+  const ws = workspace({ ".trylo/workflows/check.md": "检查当前分支", [`.trylo/workflows/${long}.md`]: "例行检查" });
+  try {
+    for (const columns of [36, 80]) {
+      const fx = ctxFor(ws.dir);
+      handleWorkflowList({ ...fx.ctx, stdoutIsTty: true, terminalSize: () => ({ columns, rows: 20 }) }, { json: false });
+      const view = stripAnsi(fx.out.join(""));
+      assert.match(view, /check  项目  检查当前分支/);
+      assert.ok(view.replace(/\s/g, "").includes(long));
+      assert.ok(view.split("\n").every(line => displayWidth(line) <= columns));
+    }
+  } finally { ws.cleanup(); }
+});
+
+test("file workflow reports the actual run on stderr only for human text", async () => {
+  const ws = workspace({ ".trylo/workflows/hello.md": "Say hello." });
+  try {
+    const run = { message: [], readStdin: false, provider: "fixture" };
+    const fx = ctxFor(ws.dir);
+    const tty = { ...fx.ctx, stderrIsTty: true, stdoutIsTty: true };
+    assert.equal(await handleWorkflowRun(tty, { name: "hello", run }, fx.sink), EXIT_CODES.OK);
+    assert.match(fx.out.join(""), /The package name is/);
+    assert.doesNotMatch(fx.out.join(""), /工作流/);
+    assert.match(stripAnsi(fx.err.join("")), /工作流.*hello.*运行中[\s\S]*已完成/);
+    assert.match(stripAnsi(fx.err.join("")), /工具.*read_file/);
+    assert.doesNotMatch(fx.err.join(""), /session .* turn |usage in=|result status=/);
+    const pipe = ctxFor(ws.dir);
+    await handleWorkflowRun(pipe.ctx, { name: "hello", run }, pipe.sink);
+    assert.match(pipe.err.join(""), /session .* turn [\s\S]*usage in=[\s\S]*result status=completed/);
+    assert.equal(pipe.out.join(""), fx.out.join(""));
+    for (const configured of [false, true]) {
+      const fx = ctxFor(ws.dir);
+      if (configured) writeFileSync(join(ws.dir, ".trylo/config.json"), JSON.stringify({ format: "stream-json" }));
+      const stream = configured ? run : { ...run, format: "stream-json" as const };
+      assert.equal(await handleWorkflowRun({ ...fx.ctx, stderrIsTty: true, stdoutIsTty: true }, { name: "hello", run: stream }, fx.sink), EXIT_CODES.OK);
+      assert.doesNotMatch(fx.err.join(""), /工作流|\x1b/);
+      const events = fx.out.join("").trim().split("\n").map(line => JSON.parse(line));
+      assert.equal(events.at(-1).type, "run_result");
+    }
+  } finally { ws.cleanup(); }
+});
+
+test("workflow checkpoints keep unknown outcomes distinct from completed checks and protect event bytes", () => {
+  const trace: WorkflowTrace = { schemaVersion: 1, source: "runtime", traceId: "trace", sessionId: "s", scope: "local",
+    taskFamily: { id: "report", intentClass: "compile", checkKind: "acceptance" }, workflowVersionId: "wfl_x",
+    runState: "completed", outcome: "unknown", steps: [{ nodeId: "prepare", input: "sensitive.csv", output: "out",
+      check: "check", evidenceRefs: ["private"], dependsOn: [], status: "passed" }] };
+  const ws = workspace({});
+  try {
+    const fx = ctxFor(ws.dir);
+    const tty = { ...fx.ctx, stderrIsTty: true, env: { ...fx.ctx.env, NO_COLOR: "1" } };
+    const run = { message: [], readStdin: false };
+    emitWorkflowSnapshot(tty, run, trace);
+    const status = fx.err.splice(0).join("");
+    assert.match(status, /未验证/);
+    assert.match(status, /prepare/);
+    assert.doesNotMatch(status, /已完成|sensitive|private|\x1b/);
+    emitWorkflowSnapshot(fx.ctx, run, trace);
+    assert.equal(fx.err.splice(0).join(""), "workflow wfl_x completed, 1 checkpoints\n");
+    emitWorkflowSnapshot(tty, { ...run, format: "stream-json" }, trace);
+    const event = JSON.parse(fx.out.join(""));
+    assert.equal(event.type, "workflow_state");
+    assert.equal(event.outcome, "unknown");
+    assert.equal(event.steps[0].input, "sensitive.csv");
+    assert.equal(fx.err.length, 0);
+  } finally { ws.cleanup(); }
+});
+
 test("show of a missing workflow refuses with CONFIG, not an empty page", () => {
   const ws = workspace({});
   try {
@@ -157,6 +285,13 @@ test("the parser owns run flags after -- and refuses them before it", () => {
   assert.equal(parseWorkflow(["run", "deploy", "--json"]).kind, "error");
   assert.equal(parseWorkflow(["run", "../escape"]).kind, "error");
   assert.equal(parseWorkflow(["bogus"]).kind, "error");
+});
+
+test("workflow help identifies how to request structured read-only results", () => {
+  const help = familyHelp("workflow") ?? "";
+  for (const query of ["learned", "inspect <versionId>", "feedback <versionId>", "jobs [--scope <scope>] [--limit n]", "job <id>"]) {
+    assert.ok(help.includes(`trylo workflow ${query} [--json]`), query);
+  }
 });
 
 test("learned runs persist a durable session without an explicit session flag and keep unchecked feedback unknown", async () => {
@@ -235,6 +370,32 @@ async function dailyFixture() {
 
   return { ...fx, ctx, ws, versionId: learned.value.versionId, records };
 }
+
+test("learned workflow discovery, inspection and execution show the stored facts without terminal duplicates", async () => {
+  const fx = await dailyFixture();
+  try {
+    const tty = { ...fx.ctx, stdoutIsTty: true, stderrIsTty: true, env: { ...fx.ctx.env, NO_COLOR: "1" } };
+    const take = () => fx.out.splice(0).join("");
+    assert.equal(await handleWorkflowLearning(tty, ["learned"]), EXIT_CODES.OK);
+    const learned = take();
+    assert.match(learned, /已学习/);
+    assert.ok(learned.includes(fx.versionId));
+    assert.match(learned, /trylo workflow inspect/);
+    assert.equal(await handleWorkflowLearning(tty, ["learned", "--json"]), EXIT_CODES.OK);
+    assert.equal(JSON.parse(take()).value[0].versionId, fx.versionId);
+    assert.equal(await handleWorkflowLearning(tty, ["inspect", fx.versionId]), EXIT_CODES.OK);
+    assert.match(take(), /prepare/);
+    assert.equal(await handleWorkflowRun(tty, { name: fx.versionId, task: "task.json",
+      run: { message: [], readStdin: false, provider: "fixture" } }, fx.sink), EXIT_CODES.EXECUTION_FAILURE);
+    const err = fx.err.join("");
+    assert.doesNotMatch(err, /workflow_feedback|已完成|\x1b/);
+    assert.match(err, /反馈/);
+    assert.equal(err.match(/未验证/g)?.length, 1, err);
+    take();
+    assert.equal(await handleWorkflowLearning(tty, ["feedback", fx.versionId]), EXIT_CODES.OK);
+    assert.match(take(), /未验证/);
+  } finally { fx.ws.cleanup(); }
+});
 
 test("ordinary run and stdio restore the same frozen workflow without repeating adoption", async () => {
   for (const stdio of [false, true]) {

@@ -3,7 +3,9 @@ import test from "node:test";
 import { variantOf } from "../assets/archive.js";
 import { createMethodBoard, type MethodBoard } from "./board.js";
 import { slotLineFor } from "./compile.js";
-import type { MethodCard, VariantRecord } from "../domain/contracts.js";
+import { DEFAULT_METHOD_GRANT, type MethodCard, type VariantRecord } from "../domain/contracts.js";
+import type { ExperienceView } from "./experience-runtime-contract.js";
+import { selectedDelivery, selectExperiences } from "./experience-selection.js";
 import {
   METHOD_FEEDBACK_FENCE,
   type ArchiveLoadResult,
@@ -180,4 +182,61 @@ test("ME0-1: a card whose tool is not offered is not rendered, so it earns no re
   const delivery = await board.requestSlot({ turnId: "trn-1", beat: 1, toolNames: TOOLS });
   // 不上场 = 没有 receipt = 不可能为它记账。三者是同一件事的三面。
   assert.equal(delivery, undefined);
+});
+
+test("an unambiguous current format can distinguish eligible alternatives without substituting for a required hook", async () => {
+  const formats = ["parquet", "avro", "orc"];
+  const cards = formats.map(format => variantOfHint(format, `Inspect ${format} metadata before reading.`, { tools: TOOLS }));
+  const board = boardWith(cards);
+  const select = async (retrievalCue: string) => (await board.requestSlot({ turnId: "read", beat: 1,
+    toolNames: TOOLS, retrievalCue }))?.receipts.map(item => item.versionId) ?? [];
+
+  assert.deepEqual(await select("Inspect Parquet metadata."), ["parquet"]);
+  assert.deepEqual(await select("Inspect Avro metadata."), ["avro"]);
+  assert.deepEqual(await select("Inspect metadata in the data table."), []);
+  assert.deepEqual(await select("Compare Avro and Parquet metadata."), []);
+  assert.deepEqual(await select("Do not inspect Parquet metadata."), []);
+  assert.deepEqual(await select("不要按 parquet 处理。"), []);
+  assert.deepEqual(await select("Inspect parquet.csv"), []);
+  const ambiguous = boardWith([variantOfHint("x", "Read the schema before computing totals.", { tools: TOOLS }),
+    variantOfHint("y", "Inspect table structure and sort.", { tools: TOOLS })]);
+  assert.equal(await ambiguous.requestSlot({ turnId: "generic", beat: 1, toolNames: TOOLS,
+    retrievalCue: "Read metadata." }), undefined);
+  const negated = boardWith([variantOfHint("x", "Never inspect parquet.", { tools: TOOLS }),
+    variantOfHint("y", "Inspect avro.", { tools: TOOLS })]);
+  assert.equal(await negated.requestSlot({ turnId: "negated", beat: 1, toolNames: TOOLS,
+    retrievalCue: "Inspect parquet." }), undefined);
+  const restricted = boardWith([variantOfHint("special", "Inspect parquet metadata.", { labels: ["contract"] })]);
+  assert.equal(await restricted.requestSlot({ turnId: "special", beat: 1, toolNames: TOOLS, retrievalCue: "contract parquet" }), undefined);
+});
+
+test("two matching read-only research methods share the existing slot budget", () => {
+  const hints = ["Check whether the JSON declares a schema.", "Read the JSON and identify its top-level fields."];
+  const variants = hints.map((hint, index) => {
+    const versionId = `ver:research:${index}`;
+    return variantOf({
+      versionId, proposalId: `prop:${versionId}`, accounting: [],
+      card: { ...cardOf(hint, { tools: ["read_file"] }), lineage: {
+        createdFrom: { kind: "central_research", requestRef: `request:${index}`,
+          checkpointRef: `checkpoint:${index}`, reservationId: `reservation:${index}` },
+      } },
+    });
+  });
+  const source: ExperienceView = {
+    sequence: variants.length, variants, observations: [],
+    versions: variants.map(({ versionId, card }) => ({ versionId, hint: card.hint, researchDerived: true })),
+    facts: variants.map(({ versionId }, index) => ({
+      kind: "scope", factId: `fact:${index}`, versionId, sequence: index + 1, description: "JSON inspection",
+      hypothesis: { id: `scope:${index}`, versionId, scopeId: "json", proposedSequence: index,
+        predicate: { all: [{ feature: "format", value: "json" }], exclude: [] } },
+    })),
+  };
+  const context = { taskId: "task:json", opportunityId: "inspect", situation: "Inspect JSON structure", features: { format: "json" } };
+  const selected = selectExperiences(source, context, new Set(), ["read_file"]);
+  const delivery = selectedDelivery(source, selected, context);
+
+  assert.deepEqual(delivery.receipts.map(item => item.versionId), variants.map(item => item.versionId));
+  assert.ok(selected.every(item => item.proactiveReadTrial === true && !item.stable));
+  for (const hint of hints) assert.ok(delivery.message.content.includes(hint));
+  assert.ok(delivery.message.content.length <= DEFAULT_METHOD_GRANT.slotChars);
 });

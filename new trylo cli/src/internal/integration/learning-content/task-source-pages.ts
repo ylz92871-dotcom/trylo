@@ -1,6 +1,6 @@
 import type { TopicEvidenceOrigin } from "../../learning/domains/shared/topics/contracts.js";
 import { TOPIC_EVIDENCE_ORIGINS } from "../../learning/domains/shared/topics/contracts.js";
-import type { SessionContentSource } from "./sources/session-contract.js";
+import type { SessionContentSource, SessionPublicTurnRecord } from "./sources/session-contract.js";
 import type { AutomaticBoardContentSource } from "./sources/board.js";
 import type { FeedbackMaterialTransport } from "./sources/feedback-paging.js";
 import type { DomainFeedbackMaterialTransport } from "./sources/domain-feedback.js";
@@ -22,7 +22,10 @@ export interface TaskSourcePage {
   readonly originalSource?: ContentSourceTextView["original"];
 }
 
-export type TaskSourcePageRead = { readonly ok: true; readonly value: TaskSourcePage }
+export type TaskSourceNavigation = { readonly kind: "public_turn"; readonly records: readonly SessionPublicTurnRecord[] }
+  | { readonly kind: "issue_source_catalog" };
+
+export type TaskSourcePageRead = { readonly ok: true; readonly value: TaskSourcePage; readonly navigation?: TaskSourceNavigation }
   | { readonly ok: false; readonly reason: string };
 
 export interface TaskSourcePageReader {
@@ -71,8 +74,12 @@ export function createTaskSourcePageReader(input: {
 
       if (signal.aborted) return { ok: false, reason: "content_material_cancelled" };
 
-      if (session.ok) return admit({ ...session.value, ref, originalRef: session.value.ref,
-        coordinate: session.value.coordinate ?? { runId: session.value.sessionId, sequence: session.value.journalSequence }, owner: "session" }, start, maximum);
+      if (session.ok) {
+        const page = admit({ ...session.value, ref, originalRef: session.value.ref,
+          coordinate: session.value.coordinate ?? { runId: session.value.sessionId, sequence: session.value.journalSequence }, owner: "session" }, start, maximum);
+        return page.ok && session.publicTurnRecords !== undefined
+          ? { ...page, navigation: { kind: "public_turn", records: session.publicTurnRecords } } : page;
+      }
 
       if (!missing(session.reason)) return session;
 

@@ -158,3 +158,92 @@ test('damaged offline cache entries are ignored and cached messages are sanitize
   assert.equal(cached.sessionId, 'good');
   assert.deepEqual(cached.messages, [{ id: 'm', role: 'assistant', text: 'saved reply', at: 1 }]);
 });
+
+const epoch = 'c0b05478-8ac1-4a3d-8157-f011c195928e';
+const wire = (sequence, value, extra = {}) => ({
+  type: 'remote.event', cursor: epoch + ':' + sequence, part: 0, count: 1, data: JSON.stringify(value), ...extra,
+});
+const sync = sequence => ({ type: 'remote.synced', cursor: epoch + ':' + sequence });
+
+test('versioned socket probes the event path and enters recovery on a half-open connection', async t => {
+  const h = start({ ticket: async () => ({ ticket: 'versioned', streamVersion: 2 }) });
+  await flush();
+  const socket = Socket.all[0], sent = [];
+  socket.send = value => sent.push(JSON.parse(value));
+  socket.frame(wire(0, { snapshot: snapshot() }));
+  assert.equal(h.states.at(-1), 'connecting');
+  socket.frame(sync(0));
+  assert.equal(h.states.at(-1), 'connected');
+  t.mock.timers.tick(8000);
+  assert.equal(sent[0].type, 'remote.ping');
+  socket.frame({ type: 'remote.pong', nonce: sent[0].nonce });
+  t.mock.timers.tick(5000);
+  assert.equal(h.states.at(-1), 'connected');
+  t.mock.timers.tick(3000);
+  assert.equal(sent.length, 2);
+  socket.frame({ type: 'remote.pong', nonce: sent[0].nonce });
+  t.mock.timers.tick(5000);
+  assert.equal(h.states.at(-1), 'reconnecting');
+});
+
+test('reconnect requests the last applied cursor, rejects duplicates and reassembles replay before going online', async () => {
+  const events = [];
+  const h = start({
+    ticket: async () => ({ ticket: 'versioned', streamVersion: 2 }),
+    onChatEvent: event => events.push(event.delta),
+  });
+  await flush();
+  const first = Socket.all[0];
+  first.frame(wire(3, { snapshot: snapshot() }));
+  first.frame(sync(3));
+  const delta = text => ({ type: 'action_event', action: 'chat', payload: { delta: text } });
+  first.frame(wire(4, delta('A')));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  const resumed = Socket.all[1];
+  assert.equal(new URL(resumed.url).searchParams.get('cursor'), epoch + ':4');
+  resumed.frame(wire(4, delta('A')));
+  first.frame(wire(5, delta('stale')));
+  const body = JSON.stringify(delta('B'));
+  resumed.frame(wire(5, null, { count: 2, data: body.slice(0, 11) }));
+  assert.deepEqual(events, ['A']);
+  resumed.frame(wire(5, null, { part: 1, count: 2, data: body.slice(11) }));
+  resumed.frame(sync(5));
+  assert.deepEqual(events, ['A', 'B']);
+  assert.equal(h.states.at(-1), 'connected');
+});
+
+
+test('an expired or revoked pairing pauses automatic reconnect until a fresh subscription', async t => {
+  let calls = 0;
+  const h = start({ ticket: async () => { ++calls; throw Object.assign(new Error('Session expired'), { status: 401 }); } });
+  await flush();
+  assert.equal(h.states.at(-1), 'pairing_required');
+  t.mock.timers.tick(120000);
+  await flush();
+  window.dispatchEvent(new Event('online'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.equal(calls, 1);
+  assert.equal(h.states.at(-1), 'pairing_required');
+  assert.equal(Socket.all.length, 0);
+  h.dispose();
+  const paired = start();
+  await flush();
+  Socket.all[0].frame({ snapshot: snapshot('paired again') });
+  assert.equal(paired.states.at(-1), 'connected');
+});
+
+test('a rejected legacy health probe requires pairing and stops its timers', async t => {
+  let probes = 0;
+  const h = start({ snapshot: async () => { ++probes; throw Object.assign(new Error('Revoked'), { status: 401 }); } });
+  await flush();
+  Socket.all[0].frame({ snapshot: snapshot() });
+  t.mock.timers.tick(25000);
+  await flush();
+  assert.equal(h.states.at(-1), 'pairing_required');
+  t.mock.timers.tick(120000);
+  await flush();
+  assert.equal(probes, 1);
+  assert.equal(Socket.all.length, 1);
+});

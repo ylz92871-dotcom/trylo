@@ -3,6 +3,16 @@
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
+const OUTPUT_FIELDS = {
+  browser_take_screenshot: ['filename'], browser_snapshot: ['filename'],
+  browser_console_messages: ['filename'], browser_network_requests: ['filename'], browser_network_request: ['filename'],
+  browser_evaluate: ['filename'], browser_run_code_unsafe: ['filename'],
+  take_screenshot: ['filePath'], take_snapshot: ['filePath'], evaluate_script: ['filePath'],
+  performance_start_trace: ['filePath'], performance_stop_trace: ['filePath'], take_heapsnapshot: ['filePath'],
+  lighthouse_audit: ['outputDirPath'], screencast_start: ['filePath'],
+  get_network_request: ['requestFilePath', 'responseFilePath'],
+};
+
 export function nativeBrowserMcpArgs(gate, args) {
   const expected = `${gate.replace('http:', 'ws:')}/cdp/browser`;
   const output = [];
@@ -26,8 +36,14 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
     const result = await response.json(); if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`); return result;
   };
   const { clientId } = await post('client/open', { pid: process.pid });
-  const child = spawnProcess(process.execPath, [entry, ...childArgs], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const leases = new Map(), waiting = new Map(), pendingRequests = new Set();
+  const closeClient = () => post('client/close', { clientId }, AbortSignal.timeout(3000));
+  let child;
+  try { child = spawnProcess(process.execPath, [entry, ...childArgs], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+  catch (error) {
+    await closeClient().catch(() => { /* The host also reaps exited clients. */ });
+    throw error;
+  }
+  const leases = new Map(), waiting = new Map(), pendingRequests = new Set(), draining = new Set();
   let disposed = false, childEnded = false, childFailure, outputTail = Promise.resolve();
   const writeError = (id, error) => {
     pendingRequests.delete(id);
@@ -41,7 +57,7 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
     for (const controller of waiting.values()) controller.abort();
     pendingRequests.clear();
     child.stdin.end(); child.kill(); input.close(); output.close();
-    await post('client/close', { clientId }, AbortSignal.timeout(3000)).catch(() => {});
+    await closeClient().catch(() => { /* The host also reaps exited clients. */ });
   }
   input.on('line', line => {
     let message; try { message = JSON.parse(line); } catch { return; }
@@ -49,7 +65,16 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
     if (request) pendingRequests.add(message.id);
     if (childEnded) { if (request) writeError(message.id, childFailure); return; }
     if (message.method === 'notifications/cancelled') {
-      waiting.get(message.params?.requestId)?.abort();
+      const id = message.params?.requestId;
+      const controller = waiting.get(id);
+      if (controller) { controller.abort(); return; }
+      if (leases.has(id)) {
+        // The upstream MCP SDK suppresses the terminal reply after receiving
+        // cancellation. Drain the already dispatched tool so takeover cannot
+        // be confirmed while it can still send browser commands.
+        draining.add(id);
+        return;
+      }
       child.stdin.write(line + '\n'); return;
     }
     if (message.method !== 'tools/call') { child.stdin.write(line + '\n'); return; }
@@ -65,6 +90,22 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
       if (navigation && /^file:/i.test(url)) {
         const preview = await post('preview/resolve', { clientId, leaseId, url }, controller.signal);
         message.params = { ...call, arguments: { ...call.arguments, url: preview.url } };
+        line = JSON.stringify(message);
+      }
+      const validateFiles = (files, write) => post('files/validate', { clientId, leaseId, files, write }, controller.signal);
+      const args = call?.arguments;
+      const uploadField = call?.name === 'upload_file' ? 'filePaths'
+        : ['browser_file_upload', 'browser_drop'].includes(call?.name) ? 'paths' : undefined;
+      if (uploadField && args?.[uploadField] != null) {
+        const { files } = await validateFiles(args[uploadField], false);
+        message.params = { ...call, arguments: { ...args, [uploadField]: files } };
+        line = JSON.stringify(message);
+      }
+      const writeFields = Object.hasOwn(OUTPUT_FIELDS, call?.name) ? OUTPUT_FIELDS[call.name].filter(field => args?.[field] != null) : [];
+      if (writeFields.length) {
+        const { files } = await validateFiles(writeFields.map(field => args[field]), true);
+        const canonical = Object.fromEntries(writeFields.map((field, index) => [field, files[index]]));
+        message.params = { ...message.params, arguments: { ...message.params.arguments, ...canonical } };
         line = JSON.stringify(message);
       }
       if (disposed || childEnded || controller.signal.aborted) {
@@ -83,7 +124,9 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
   output.on('line', line => {
     outputTail = outputTail.then(() => {
       let message; try { message = JSON.parse(line); } catch { return; }
-      const leaseId = leases.get(message.id);
+      const terminal = !message.method;
+      const cancelled = terminal && draining.delete(message.id);
+      const leaseId = terminal ? leases.get(message.id) : undefined;
       if (leaseId) {
         leases.delete(message.id);
         // The upstream response completes the call. Cleanup must not hold
@@ -91,8 +134,8 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
         void post('lease/end', { clientId, leaseId }).catch(() => {});
       }
       if (!disposed) {
-        if (!message.method) pendingRequests.delete(message.id);
-        stdout.write(line + '\n');
+        if (terminal) pendingRequests.delete(message.id);
+        if (!cancelled) stdout.write(line + '\n');
       }
     });
   });
@@ -104,7 +147,7 @@ export async function runNativeBrowserMcp({ gate, entry, args = [], stdin = proc
     childEnded = true;
     childFailure ??= new Error(`native browser MCP process closed (${signal ? `signal ${signal}` : `exit ${code}`})`);
     void outputTail.then(async () => {
-      if (!disposed) for (const id of [...pendingRequests]) writeError(id, childFailure);
+      if (!disposed) for (const id of [...pendingRequests]) if (!draining.has(id)) writeError(id, childFailure);
       await stop();
     });
   });

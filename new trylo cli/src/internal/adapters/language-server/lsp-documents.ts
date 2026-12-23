@@ -26,6 +26,7 @@ export type DocumentSyncOutcome =
 export class DocumentSynchroniser {
   /** URI -> the version the server last saw. The whole point of this class. */
   private readonly versions = new Map<string, number>();
+  private readonly pending = new Map<string, Promise<DocumentSyncOutcome>>();
 
   /**
    * The workspace every relative document path resolves against. Held here
@@ -45,11 +46,20 @@ export class DocumentSynchroniser {
     open: MessageConnection,
     document: { readonly path: string; readonly languageId: string; readonly text: string; readonly version?: number },
   ): Promise<DocumentSyncOutcome> {
-    const known = this.versions.get(document.path);
-    if (known !== undefined) {
-      return this.change(open, document, known + 1);
+    const uri = pathToUri(document.path, this.workspaceRoot);
+    const previous = this.pending.get(uri);
+    const push = (async (): Promise<DocumentSyncOutcome> => {
+      await previous;
+      const known = this.versions.get(uri);
+      return known === undefined ? this.open(open, document, uri) : this.change(open, document, uri, known + 1);
+    })();
+    this.pending.set(uri, push);
+
+    try {
+      return await push;
+    } finally {
+      if (this.pending.get(uri) === push) this.pending.delete(uri);
     }
-    return this.open(open, document);
   }
 
   /**
@@ -69,17 +79,18 @@ export class DocumentSynchroniser {
   private async open(
     open: MessageConnection,
     document: { readonly path: string; readonly languageId: string; readonly text: string; readonly version?: number },
+    uri: string,
   ): Promise<DocumentSyncOutcome> {
     try {
       await open.sendNotification("textDocument/didOpen", {
         textDocument: {
-          uri: pathToUri(document.path, this.workspaceRoot),
+          uri,
           languageId: document.languageId,
           version: document.version ?? 1,
           text: document.text,
         },
       });
-      this.versions.set(document.path, document.version ?? 1);
+      this.versions.set(uri, document.version ?? 1);
 
       return { ok: true };
     } catch (error) {
@@ -94,14 +105,15 @@ export class DocumentSynchroniser {
   private async change(
     open: MessageConnection,
     document: { readonly path: string; readonly text: string },
+    uri: string,
     version: number,
   ): Promise<DocumentSyncOutcome> {
     try {
       await open.sendNotification("textDocument/didChange", {
-        textDocument: { uri: pathToUri(document.path, this.workspaceRoot), version },
+        textDocument: { uri, version },
         contentChanges: [{ text: document.text }],
       });
-      this.versions.set(document.path, version);
+      this.versions.set(uri, version);
       return { ok: true };
     } catch (error) {
       return { ok: false, message: `didChange failed for ${document.path}: ${describe(error)}` };

@@ -121,7 +121,7 @@ describe('verify() honesty', () => {
     expect(empty.observed).toContain('did not contain')
   })
 
-  it('navigation has no deterministic predicate: stays unknown', async () => {
+  it('navigation without post-state stays unknown', async () => {
     const provider = new BrowserCdpProvider()
     const evidence = await provider.verify({
       actionId: 'browser.navigate',
@@ -183,7 +183,7 @@ describe('registry routing', () => {
 
   it('the production registry ships the pinned catalog', () => {
     const registry = createProviderRegistry()
-    expect(registry.list().map((p) => p.id)).toEqual([BROWSER_CDP_PROVIDER_ID])
+    expect(registry.list().map((p) => p.id)).toEqual([BROWSER_CDP_PROVIDER_ID, 'office', 'cad'])
   })
 })
 

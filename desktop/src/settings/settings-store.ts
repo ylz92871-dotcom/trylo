@@ -20,6 +20,12 @@ import {
 } from './workflow-learning'
 import { settingsNotices, withoutSettingsNotice, type SettingsNotice } from './settings-notices'
 import {
+  desktopNotifications,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  type DesktopNotificationSettings,
+} from './desktop-notifications'
+import { DEFAULT_SUBAGENT_MODE, type SubagentMode } from './subagent-mode'
+import {
   checkLearningSettings,
   DEFAULT_CHECK_LEARNING,
   type CheckLearningSettings,
@@ -316,6 +322,8 @@ export interface TryloSettings {
    *  top-level flag so the Work task-plane gate can read it independently. */
   readonly hermesWorkLearning: boolean
   readonly workspace: string
+  /** Optional custom CLI home (`TRYLO_HOME`), moving sessions/checkpoints/credentials off C:. Empty = default `~/.trylo`. */
+  readonly tryloHome?: string
   readonly userLearning: UserLearningSettings
   readonly workflowLearning?: WorkflowLearningSettings
   readonly agentLearning?: AgentLearningSettings
@@ -323,6 +331,10 @@ export interface TryloSettings {
   readonly settingsNotices?: readonly SettingsNotice[]
   readonly checkLearning?: CheckLearningSettings
   readonly collaborationLearning?: CollaborationLearningSettings
+  /** Delegation preference for personal Code and Work turns. */
+  readonly subagentMode?: SubagentMode
+  /** Native OS toast preferences for background task events. */
+  readonly desktopNotifications?: DesktopNotificationSettings
 }
 
 const STORAGE_KEY = 'trylo:settings:v1'
@@ -355,12 +367,15 @@ const DEFAULTS: TryloSettings = {
   workCad: false,
   hermesWorkLearning: true,
   workspace: '',
+  tryloHome: '',
   userLearning: { ...DEFAULT_USER_LEARNING_SETTINGS, defaultMode: 'enforced' },
   workflowLearning: { ...DEFAULT_WORKFLOW_LEARNING },
   agentLearning: { ...DEFAULT_AGENT_LEARNING },
   settingsNotices: [],
   checkLearning: { ...DEFAULT_CHECK_LEARNING },
   collaborationLearning: { ...DEFAULT_COLLABORATION_LEARNING },
+  subagentMode: DEFAULT_SUBAGENT_MODE,
+  desktopNotifications: DEFAULT_DESKTOP_NOTIFICATIONS,
 }
 
 function subConnectionDefaults(): SubConnection {
@@ -407,6 +422,18 @@ function objectRecord(value: unknown): Record<string, unknown> | null {
 
 function stringValue(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback
+}
+
+export function normalizeTryloHome(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  return trimmed.includes('\0') ? '' : trimmed
+}
+
+/** Canonical env override for the configured CLI home directory (`TRYLO_HOME`). */
+export function tryloHomeEnv(tryloHome: string | undefined): Readonly<Record<string, string>> {
+  const normalized = normalizeTryloHome(tryloHome)
+  return normalized.length > 0 ? { TRYLO_HOME: normalized } : {}
 }
 
 /**
@@ -570,12 +597,15 @@ function migrateSettings(value: unknown): TryloSettings | null {
     // `false` persists the user's opt-out (spec §2.4).
     hermesWorkLearning: stored['hermesWorkLearning'] !== false,
     workspace: stringValue(stored['workspace'], DEFAULTS.workspace),
+    tryloHome: normalizeTryloHome(stored['tryloHome']),
     userLearning: migrateUserLearning(stored['userLearning'], DEFAULTS.userLearning),
     workflowLearning: workflowLearningSettings(stored['workflowLearning']),
     agentLearning: agentLearningSettings(stored['agentLearning']),
     settingsNotices: settingsNotices(stored),
     checkLearning: checkLearningSettings(stored['checkLearning']),
     collaborationLearning: collaborationLearningSettings(stored['collaborationLearning']),
+    subagentMode: stored['subagentMode'] === 'automatic' ? 'automatic' : DEFAULT_SUBAGENT_MODE,
+    desktopNotifications: desktopNotifications(stored['desktopNotifications']),
   }
 }
 
@@ -672,6 +702,7 @@ export function saveSettings(s: TryloSettings): void {
     delete persisted['routingLearningConfig']
     for (const key of ['cliPath', 'cliRuntimeProtocol', 'cliRuntimeSelection'])
       delete persisted[key]
+    persisted['tryloHome'] = normalizeTryloHome(s.tryloHome)
     const raw = JSON.stringify(persisted)
     try {
       storage.setItem(STORAGE_KEY, raw)

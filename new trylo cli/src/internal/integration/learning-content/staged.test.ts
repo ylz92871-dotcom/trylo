@@ -7,9 +7,11 @@ import { createNdjsonSessionStore } from "../../adapters/session-store/ndjson.js
 import { createBoardReader, withBoardWriter } from "../../adapters/learning-store/file-event-store.js";
 import type { ContentPacket } from "../../learning/central/content/material-contract.js";
 import type { KnownApplicationDraft, ResidualReviewDraft } from "../../learning/central/content/process-contract.js";
+import { MAX_CENTRAL_LEARNING_RESOURCE } from "../../learning/control/central-learning-resources.js";
 import type { ProviderPort } from "../../ports/provider.js";
 import { createNormalTaskContentRuntime } from "./task-runtime.js";
 import { createStagedContentSession } from "./staged.js";
+import { contentStageRecords } from "./staged-records.js";
 import { contentContextForIssue } from "./issue-context.js";
 import { readContentRecords } from "./records.js";
 import { topicDomainCandidates } from "../learning-topics/domain-candidates.js";
@@ -39,10 +41,17 @@ test("normal journal -> PA stages -> saved knowledge -> next task provider deliv
       enabled: () => true, now: () => Date.parse(at), excludeToolNames: ["central_content"] };
     const runtime = createNormalTaskContentRuntime(options);
     const stages = createStagedContentSession({ runtime, enabled: options.enabled });
-    const first = await stages.begin({ issueId: "issue:normal", requestId: "tool-call:content-1", maximumPromptChars: 100000 }, new AbortController().signal);
+    const maximumPromptChars = 140_000;
+    const first = await stages.begin({ issueId: "issue:normal", requestId: "tool-call:content-1", maximumPromptChars }, new AbortController().signal);
 
-    assert.equal(first.status, "apply_known");
+    assert.equal(first.status, "apply_known", JSON.stringify(first));
     if (first.status !== "apply_known") throw new Error("begin_failed");
+
+    const recorded = await createBoardReader(boardRoot).load();
+    assert.ok(recorded.ok);
+    const prepared = contentStageRecords(recorded.state.rewardV2Facts ?? [], scope, recorded.state.sequence).find(row => row.ref === first.stageRef);
+    assert.ok(prepared?.body.kind === "prepared");
+    assert.equal(prepared.body.maximumPromptChars, maximumPromptChars);
 
     const packet = (JSON.parse(first.request.materialJson) as { packet: ContentPacket }).packet;
     const source = packet.focus?.reports[0]?.source;
@@ -58,6 +67,20 @@ test("normal journal -> PA stages -> saved knowledge -> next task provider deliv
       binding: "The original A condition", result: "4", conditions: "A only", citations: [{ evidenceRef: record.ref, quote: "2 + 2 = 4 under A" }] }],
       relations: [{ id: "question:B", question: "Does the known answer extend to B?", whenRelevant: "The original B requirement", expectedChange: "Use the rule within supported conditions.",
         citations: [{ evidenceRef: record.ref, quote: "whether it extends to B" }] }], preparations: [] };
+    const navigationRef = "session-task-address:unread-original";
+    assert.deepEqual(await stages.applyKnown({ stageRef: first.stageRef, inputHash: first.request.inputHash,
+      applicationJson: JSON.stringify({ ...applied, preparations: [{ description: "Locate the original.", sourceRefs: [navigationRef] }] }) },
+    new AbortController().signal), { status: "rejected", reason: "content_reference_invalid", diagnostics: [
+      { field: "/preparations/0/sourceRefs/0", expected: "packet.records[].ref; sourceRefs can be empty" },
+    ] });
+    assert.deepEqual(await stages.applyKnown({ stageRef: first.stageRef, inputHash: first.request.inputHash,
+      applicationJson: JSON.stringify({ ...applied,
+        knowledge: [{ ...applied.knowledge[0], citations: [{ evidenceRef: record.ref, quote: "2 + 2 = 4 under A!" }] }],
+        relations: [{ ...applied.relations[0], citations: [{ evidenceRef: record.ref, quote: "e" }] }] }) },
+    new AbortController().signal), { status: "rejected", reason: "content_quote_invalid", diagnostics: [
+      { field: "/knowledge/0/citations/0/quote", expected: "an exact substring of the referenced packet.records[].text, including punctuation" },
+      { field: "/relations/0/citations/0/quote", expected: "a longer exact substring that appears once in the referenced packet.records[].text" },
+    ] });
     const second = await stages.applyKnown({ stageRef: first.stageRef, inputHash: first.request.inputHash, applicationJson: JSON.stringify(applied) }, new AbortController().signal);
 
     assert.equal(second.status, "residual_review");
@@ -70,7 +93,7 @@ test("normal journal -> PA stages -> saved knowledge -> next task provider deliv
       { status: "rejected", reason: "content_stage_conflict" });
     // A new process restores durable preparation/application instead of asking the model to do step one again.
     const restored = createStagedContentSession({ runtime: createNormalTaskContentRuntime(options), enabled: options.enabled });
-    const resumed = await restored.begin({ issueId: "issue:normal", requestId: "tool-call:content-1", maximumPromptChars: 100000 }, new AbortController().signal);
+    const resumed = await restored.begin({ issueId: "issue:normal", requestId: "tool-call:content-1", maximumPromptChars }, new AbortController().signal);
 
     assert.equal(resumed.status, "residual_review");
     if (resumed.status !== "residual_review") throw new Error("restore_failed");
@@ -78,6 +101,24 @@ test("normal journal -> PA stages -> saved knowledge -> next task provider deliv
     assert.equal(resumed.stageRef, second.stageRef);
     const review: ResidualReviewDraft = { schemaVersion: 1, assessments: [{ relationId: "question:B", disposition: "residual", applicationIds: ["apply:A"], reason: "A does not cover B." }],
       comparisons: [], selectedRelationId: "question:B", recommendation: { kind: "continue", reason: "The original B requirement remains.", citations: [] } };
+    const covered = { relationId: "question:B", priorRef: record.ref, kind: "covered", reason: "Earlier work exists." };
+    const reviewInput = { stageRef: resumed.stageRef, inputHash: resumed.request.inputHash };
+    assert.deepEqual(await restored.review({ ...reviewInput, reviewJson: JSON.stringify({ ...review,
+      comparisons: [{ ...covered, kind: "same_question", citations: [{ evidenceRef: record.ref, quote: "A heading from a different record" }] }],
+      recommendation: { ...review.recommendation, citations: [{ evidenceRef: navigationRef, quote: "Original source" }] } }) },
+    new AbortController().signal), { status: "rejected", reason: "content_quote_invalid", diagnostics: [
+      { field: "/comparisons/0/citations/0/quote", expected: "an exact substring of the referenced packet.records[].text, including punctuation" },
+      { field: "/recommendation/citations/0/evidenceRef", expected: "packet.records[].ref for the original record containing the quote" },
+    ] });
+    assert.deepEqual(await restored.review({ ...reviewInput, reviewJson: JSON.stringify({ ...review, comparisons: [covered] }) },
+      new AbortController().signal), { status: "rejected", reason: "content_shape_invalid", diagnostics: [
+      { field: "/comparisons/0/citations", expected: "one to eight citations with evidenceRef and quote" },
+    ] });
+    assert.deepEqual(await restored.review({ ...reviewInput, reviewJson: JSON.stringify({ ...review, comparisons: [
+      { ...covered, citations: [{ evidenceRef: record.ref, quote: "2 + 2 = 4 under A" }] },
+    ] }) }, new AbortController().signal), { status: "rejected", reason: "content_reference_invalid", diagnostics: [
+      { field: "/comparisons/0/kind", expected: "covered requires the matching assessment to be answered with an applied result" },
+    ] });
     const done = await restored.review({ stageRef: resumed.stageRef, inputHash: resumed.request.inputHash, reviewJson: JSON.stringify(review) }, new AbortController().signal);
 
     assert.equal(done.status, "published");
@@ -110,10 +151,18 @@ test("normal journal -> PA stages -> saved knowledge -> next task provider deliv
     assert.equal(inspection.status, "apply_known");
     if (inspection.status !== "apply_known") throw new Error("inspection_begin_failed");
 
+    const signal = new AbortController().signal;
+    const upper = await restored.begin({ issueId: "issue:normal", requestId: "inspect-upper-prompt-envelope",
+      maximumPromptChars: MAX_CENTRAL_LEARNING_RESOURCE }, signal);
+    assert.equal(upper.status, "apply_known");
+    const overflow = await restored.begin({ issueId: "issue:normal", requestId: "inspect-overflow-prompt-envelope",
+      maximumPromptChars: MAX_CENTRAL_LEARNING_RESOURCE + 1 }, signal);
+    assert.deepEqual(overflow, { status: "rejected", reason: "content_stage_capacity" });
+
     const archivedPage = await restored.readMaterial({ stageRef: inspection.stageRef, evidenceRef: savedFactId,
       maximumChars: 8192 }, new AbortController().signal);
 
-    assert.ok(archivedPage.ok);
+    assert.ok(archivedPage.ok && archivedPage.record);
     assert.ok("source" in archivedPage);
     assert.equal(archivedPage.source.owner, "board");
     assert.equal(archivedPage.source.originalSource?.ref, savedFactId);

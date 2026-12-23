@@ -49,6 +49,7 @@ export type ToolPackageUiState =
  *  `detail` may carry absolute paths and is never rendered verbatim). */
 export function fixedStateMessage(pkg: ToolPackageHealth): string {
   if (pkg.builtIn && !pkg.available) {
+    if (pkg.reasonCode === 'design_python_missing') return '机械臂离线分析需要 Python 3.10 或更高版本，请检查本机运行环境后重新检测。';
     if (canRepairOffice(pkg)) return 'OfficeCLI 文件缺失或校验失败，可重新下载固定版本修复。';
     if (pkg.state === 'hash-mismatch') return '内置工具文件校验失败。请修复或更新 Trylo 后重新检测。';
     if (pkg.id === 'playwright' && pkg.state === 'condition-missing' && isMacPlatform()) {

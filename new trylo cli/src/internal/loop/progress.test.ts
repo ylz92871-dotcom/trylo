@@ -75,11 +75,16 @@ test("durability: intent and canonical request are durable before tool execution
   assert.ok(run.transcript.some(item => item.kind === "tool_result" && item.outcome === "succeeded"));
 });
 
-test("durability: an intent write failure prevents the tool", async () => {
+test("durability: an intent write failure prevents the tool but keeps the turn running", async () => {
   const run = setup();
   run.ports.progress.issue = async () => ({ ok: false, code: "disk_full" });
-  await assert.rejects(runTurn(run.ports, request), /execution_progress_failed.*disk_full/);
-  assert.equal(run.executions(), 0);
+  const result = await runTurn(run.ports, request);
+  assert.equal(run.executions(), 0, "a tool must not run without a durable intent");
+  assert.equal(result.state.terminalReason, "completed");
+  assert.ok(run.transcript.some(item => item.kind === "tool_result" && item.outcome === "failed"),
+    "the model receives a failed tool result instead of losing its turn");
+  assert.ok(result.envelopes.some(envelope => envelope.kind === "observation"
+    && envelope.payload["code"] === "progress_not_saved" && envelope.payload["stage"] === "issue"));
 });
 
 for (const [outcome, settled] of [

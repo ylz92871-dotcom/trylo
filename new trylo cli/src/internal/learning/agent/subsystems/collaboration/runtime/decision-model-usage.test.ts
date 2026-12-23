@@ -21,7 +21,8 @@ const text: ProviderEvent = { type: "text_delta", blockId: "action", text: JSON.
   reason: "No supported change in this synthetic receipt test", sourceRefs: [sourceRef] }) };
 const usage = (tokens: number): ProviderEvent => ({ type: "usage", usage: { ...emptyUsage(), inputTokens: tokens, totalTokens: tokens } });
 
-async function scenario(kind: Scenario) {
+async function scenario(kind: Scenario, reports: LearningIssue["reports"] = [], maxPromptChars = grant.allowance.maxPromptChars,
+  responseFormats: NonNullable<ProviderPort["responseFormats"]> = []) {
   const controller = new AbortController(), requests: ProviderRequest[] = [];
   const reservations: Parameters<CentralFundingPort["reserve"]>[0][] = [], settlements: Parameters<CentralFundingPort["settle"]>[0][] = [];
   let forks = 0, parentCalls = 0, cancelledTimers = 0;
@@ -36,7 +37,7 @@ async function scenario(kind: Scenario) {
       return { ok: true, status: "settled", grant, remaining };
     },
   };
-  const isolated: ProviderPort = { async *stream(request) {
+  const isolated: ProviderPort = { responseFormats, async *stream(request) {
     requests.push(request);
     yield usage(kind === "overrun" ? 1000000 : 100);
 
@@ -62,8 +63,8 @@ async function scenario(kind: Scenario) {
     } };
   const model = createCollaborationDecisionModel({ provider, model: "synthetic-no-network", enabled: () => true,
     scheduler: () => ({ cancel: () => { cancelledTimers += 1; } }) });
-  const result = await model.decide({ issue, material: {}, step: 0, knownSourceRefs: [sourceRef], jobId: grant.jobId,
-    claimId: "claim:usage", funding, maxPromptChars: grant.allowance.maxPromptChars, signal: controller.signal });
+  const result = await model.decide({ issue: { ...issue, reports }, material: {}, step: 0, knownSourceRefs: [sourceRef], jobId: grant.jobId,
+    claimId: "claim:usage", funding, maxPromptChars, signal: controller.signal });
 
   assert.equal(forks, 1);
   assert.equal(parentCalls, 0);
@@ -75,8 +76,14 @@ async function scenario(kind: Scenario) {
   assert.deepEqual(requests[0]!.tools, []);
   assert.equal(requests[0]!.continuationScope, grant.jobId);
 
-  return { result, reservation: reservations[0]!, settlement: settlements[0]! };
+  return { result, request: requests[0]!, reservation: reservations[0]!, settlement: settlements[0]! };
 }
+
+test("only an explicitly capable isolated provider receives the JSON object request", async () => {
+  const supported = await scenario("normal", [], 50000, ["json_object"]);
+  assert.deepEqual(supported.request.responseFormat, { type: "json_object" });
+  assert.equal((await scenario("normal")).request.responseFormat, undefined);
+});
 
 test("successful completion and complete usage remain a reported settlement", async () => {
   const value = await scenario("normal");
@@ -106,4 +113,41 @@ test("an observed overrun is retained as a reported lower bound without clamping
   assert.deepEqual(value.settlement.usage, { kind: "reported", inputTokens: 1000000, outputTokens: 0,
     totalTokens: 1000000, model: "synthetic-no-network" });
   assert.ok(value.reservation.maxTokens < 1000000);
+});
+
+test("a funded learning request can propose a first scoped trial with a way to abandon it", async () => {
+  const { request } = await scenario("normal");
+  const prompt = request.messages.find(message => message.role === "system")!.content;
+  assert.match(prompt, /single sourced/i);
+  assert.match(prompt, /coord\.v1\.coordination_cost/);
+  assert.match(prompt, /useScope/);
+  assert.match(prompt, /reconsiderWhen/);
+});
+
+test("decision request preserves conflicting claims and links direct overlaps without inventing independent votes", async () => {
+  const report = (memberId: string, fact: string, evidenceRefs: string[]) => ({
+    reportId: `report:${memberId}`, source: { teamRunId: "team", taskId: "task", memberId }, facts: [fact], evidenceRefs,
+  });
+  const reports = [
+    report("a", "Total is 7", ["artifact:raw"]),
+    report("b", "Total is 8", ["artifact:raw", "check:b"]),
+    report("c", "Corrected total is 8", ["check:b"]),
+    report("d", "Total is 7", ["report:a"]),
+    report("e", "Reported seven", ["report:d"]),
+    report("f", "Unknown", []),
+  ];
+  const { request } = await scenario("normal", reports);
+  const system = request.messages.find(message => message.role === "system")!.content;
+  const material = JSON.parse(request.messages.find(message => message.role === "user")!.content);
+  assert.deepEqual(material.issue.reports, reports);
+  assert.deepEqual(material.sourceHandles, { R1: sourceRef });
+  assert.deepEqual(material.reportLineage, { independence: "unverified", sharedEvidence: [[0, 1], [1, 2]],
+    reportCitations: [[3, 0], [4, 3]], repeatedFacts: [[0, 3]] });
+
+  // Under a tighter grant, derived annotations yield before any source, fact or handle.
+  const { reportLineage, ...original } = material;
+  const exact = system.length + JSON.stringify(original).length;
+  const limited = await scenario("normal", reports, exact);
+  assert.equal(limited.result.ok, true);
+  assert.deepEqual(JSON.parse(limited.request.messages.find(message => message.role === "user")!.content), original);
 });

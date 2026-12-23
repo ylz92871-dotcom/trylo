@@ -1,9 +1,6 @@
 import type { EffectCommand } from "../domain/command.js";
 import type { ReduceInput } from "../domain/input.js";
-import { createParallelGate } from "../domain/parallel-gate.js";
 import { reduce } from "../domain/reduce.js";
-import { settlementOrder } from "../domain/tool-batch.js";
-import type { ToolOutcome } from "../ports/tools.js";
 import { toolHostFor, type ViewDeps } from "./host-views.js";
 import { emitRaw, nextId } from "./journal-emit.js";
 import type { Engine } from "./runner-engine.js";
@@ -13,8 +10,9 @@ import { settleToolOutcome, type ToolExecutionCall } from "./tool-execution.js";
 import { runPermission, runTool } from "./tool-runner.js";
 import { flushProgress, issueEffect, settleEffect } from "./progress.js";
 import { executableStreamInputs } from "./stream-verdict.js";
-import { prepareToolWrite, executionCallOf, executeUnderGate } from "./tool-execution-gate.js";
+import { prepareToolWrite, executionCallOf } from "./tool-execution-gate.js";
 import { currentPhase } from "./execution-state-query.js";
+import { JOURNAL_UNWRITABLE_OUTCOME, runExecutionsTogether, type ExecutionCommand } from "./runner-batch.js";
 export { currentPhase, unsettledToolCallCount } from "./execution-state-query.js";
 
 type UnavailableToolCall = { readonly call: ToolExecutionCall; readonly outcome: ToolPreflightFailure };
@@ -54,7 +52,18 @@ export async function applyStreamInputs(
   const deferred: EffectCommand[] = [];
   const unavailable = new Map<string, UnavailableToolCall>();
 
+  // Finish assembling rejected inputs while the reducer is in its streaming
+  // phase. A valid sibling can settle immediately and move it to turning.
+  const readyInputs: ReduceInput[] = [];
   for (const input of executable) {
+    if (input.type === "tool_input_opened" || input.type === "tool_arguments_invalid") {
+      await dispatch(engine, ports, input);
+    } else {
+      readyInputs.push(input);
+    }
+  }
+
+  for (const input of readyInputs) {
     if (input.type === "finish") {
       finish = input;
       continue;
@@ -136,7 +145,11 @@ async function runDeferred(
       return;
     }
 
-    await runExecutionsTogether(engine, ports, batch);
+    await runExecutionsTogether(engine, ports, batch, {
+      stop: () => stopScheduling(engine, ports),
+      stopped: () => schedulingStopped(engine),
+      views,
+    });
   };
 
   for (const command of commands) {
@@ -174,85 +187,6 @@ async function runDeferred(
   }
 
   await flush();
-}
-
-type ExecutionCommand = Extract<EffectCommand, { type: "execute_tool" }>;
-
-/**
- * Executes one batch of tool calls concurrently and settles them in id order.
- *
- * The split is the whole point. Calls run together because waiting for a slow
- * read before starting the next one is the delay this shape exists to remove;
- * results are written in `settlementOrder` because the journal is a record, and
- * a record whose order depends on which call happened to finish first cannot be
- * replayed or compared (`domain/tool-batch.ts`).
- *
- * Which calls may overlap is decided by the gate, not here: a tool that
- * declared `parallelSafe` takes the shared lock, anything else takes the
- * exclusive one, so a batch of mixed tools is safe without this code knowing
- * which of them writes.
- */
-async function runExecutionsTogether(
-  engine: Engine,
-  ports: LoopPorts,
-  commands: ReadonlyArray<ExecutionCommand>,
-): Promise<void> {
-  if (await stopScheduling(engine, ports)) return;
-
-  const host = toolHostFor(engine, ports, views);
-  const gate = createParallelGate();
-  const runs = commands
-    .filter((command) => !engine.committed.has(command.idempotencyKey))
-    .map((command) => ({ command, call: executionCallOf(host, command.toolCallId) }));
-
-  // Checkpointing is preparation, not an issued user effect. A cancelled
-  // snapshot must not require reconciliation for a tool that never dispatched.
-  for (const run of runs) {
-    await prepareToolWrite(ports, host, run.call);
-    if (await stopScheduling(engine, ports)) return;
-  }
-
-  // Progress opens for every member, in the provider's order, before any of
-  // them runs: a batch that reported its first "started" after the others had
-  // already finished would read as a queue, not as concurrency.
-  const issued: typeof runs = [];
-  for (const run of runs) {
-    if (await stopScheduling(engine, ports)) break;
-
-    engine.issued.add(run.command.idempotencyKey);
-    await issueEffect(engine, ports, run.command.idempotencyKey);
-    issued.push(run);
-  }
-
-  const outcomes = new Map<string, Promise<ToolOutcome>>();
-
-  for (const run of issued) {
-    outcomes.set(run.command.toolCallId, executeUnderGate(ports, gate, host, run.call, () => schedulingStopped(engine)));
-  }
-
-  for (const toolCallId of settlementOrder([...outcomes.keys()])) {
-    const run = runs.find((item) => item.command.toolCallId === toolCallId);
-    const pending = outcomes.get(toolCallId);
-    if (run === undefined || pending === undefined) {
-      continue;
-    }
-
-    if (run.call === undefined) {
-      await host.dispatch({
-        type: "tool_unknown",
-        eventId: host.nextEventId(),
-        toolCallId,
-        message: "unknown_tool_call",
-      });
-    } else {
-      await settleToolOutcome(host, run.call, await pending);
-    }
-
-    await settleEffect(engine, ports, run.command.idempotencyKey, toolCallId);
-    engine.committed.add(run.command.idempotencyKey);
-  }
-
-  await flushProgress(engine, ports);
 }
 
 /**
@@ -346,10 +280,25 @@ async function interpret(engine: Engine, ports: LoopPorts, command: EffectComman
       return;
     case "execute_tool": {
       const host = toolHostFor(engine, ports, views);
-      await prepareToolWrite(ports, host, executionCallOf(host, command.toolCallId));
+      const call = executionCallOf(host, command.toolCallId);
+      await prepareToolWrite(ports, host, call);
       if (await stopScheduling(engine, ports)) return;
-      await issueEffect(engine, ports, command.idempotencyKey);
-      await runTool(host, ports.tools, command.toolCallId, () => schedulingStopped(engine));
+
+      if (await issueEffect(engine, ports, command.idempotencyKey)) {
+        await runTool(host, ports.tools, command.toolCallId, () => schedulingStopped(engine));
+      } else {
+        // No durable intent, no execution: settle the call with a failed result
+        // the model can read, rather than aborting the rest of the turn.
+        engine.issued.delete(command.idempotencyKey);
+        if (call === undefined) {
+          await host.dispatch({ type: "tool_unknown", eventId: host.nextEventId(), toolCallId: command.toolCallId, message: "unknown_tool_call" });
+        } else {
+          await settleToolOutcome(host, call, JOURNAL_UNWRITABLE_OUTCOME);
+        }
+        engine.committed.add(command.idempotencyKey);
+        return;
+      }
+
       await settleEffect(engine, ports, command.idempotencyKey, command.toolCallId);
       engine.committed.add(command.idempotencyKey);
       return;

@@ -1,0 +1,11 @@
+# Optional environment tested on CPython 3.11 x64, Windows.
+# Installed separately by a developer, never during an MCP call.
+absl-py==2.5.1
+etils==1.15.0
+fsspec==2026.9.0
+glfw==2.11.1
+mujoco==3.3.7
+numpy==2.3.5
+PyOpenGL==3.1.10
+typing-extensions==4.16.0
+zipp==4.1.2

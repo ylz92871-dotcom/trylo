@@ -25,7 +25,7 @@ export function attachCentralRuntimeResearchReceivers(input: CentralRuntimeDomai
     ...(input.readResearchMaterials === undefined ? {} : { readMaterials: input.readResearchMaterials }) };
   const native = { boardRoot: input.boardRoot, scope: input.scope, workspaceId: input.workspaceId,
     now: input.ctx.now, enabled: input.enabled };
-  const episodes = { ...grounded, readContinuation: createCentralRuntimeResearchContinuation(input.workspaceId),
+  const episodes = { ...grounded, readContinuation: createCentralRuntimeResearchContinuation(input.workspaceId, input.contextForIssue),
     ...(input.compatibleScopes === undefined ? {} : { compatibleScopes: input.compatibleScopes }),
     ...(input.readCompatibleScopes === undefined ? {} : { readCompatibleScopes: input.readCompatibleScopes }),
     ...(input.readResearchFeedback === undefined ? {} : { readOwnerFeedback: input.readResearchFeedback }) };
@@ -44,7 +44,7 @@ export function attachCentralRuntimeResearchReceivers(input: CentralRuntimeDomai
           case "collaboration": received = await acceptCentralCollaborationResearch({ ...grounded, now: input.ctx.now,
             control: owners.collaboration }, request, cancellation);break;
           case "prompt": received = await acceptCentralMethodResearch(native, request, cancellation);break;
-          case "tool": received = await acceptCentralToolResearch(native, request, cancellation);break;
+          case "tool": received = await acceptCentralToolResearch({ ...grounded, ...native }, request, cancellation);break;
           case "skill": received = await acceptCentralSkillResearch({ ...grounded, now: input.ctx.now,
             workspaceRoot: input.scope }, request, cancellation);break;
           case "workflow": received = await acceptCentralWorkflowResearch({ ...native, workflow: owners.workflow }, request, cancellation);break;

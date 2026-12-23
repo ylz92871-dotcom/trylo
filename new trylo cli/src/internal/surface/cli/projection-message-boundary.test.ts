@@ -39,6 +39,24 @@ test("non-user facts after a current reply do not erase that reply", () => {
   ]), "Current reply.");
 });
 
+test("tool progress cannot become the final delivery when no answer follows a completed tool", () => {
+  const progress: TranscriptItem = { kind: "assistant_text", sequence: 3, blockId: "plan", text: "I'll read the source and normalize the full record set." };
+  const call: TranscriptItem = { kind: "tool_call", sequence: 4, toolCallId: "normalize", name: "normalize", arguments: {} };
+  const tool: TranscriptItem = { kind: "tool_result", sequence: 5, toolCallId: "normalize", name: "normalize",
+    output: '{"normalized":["ab1"],"rejected":[]}', outcome: "succeeded", truncated: false };
+  const reasoning: TranscriptItem = { kind: "assistant_reasoning", sequence: 6, blockId: "final", text: "Preparation ran out of output space.", redacted: false };
+  const result = projectRunResult([...resumed, progress, call, tool, reasoning], { inputTokens: 60, outputTokens: 50, totalTokens: 110 },
+    { sessionId: "same-session", turnId: "new-turn", providerId: "fixture", model: "fixture", iterations: 3, durationMs: 1 },
+    { status: "failed", finishReason: "length" });
+
+  assert.equal(result.lastMessage, "");
+  assert.equal(result.finishReason, "length");
+  assert.equal(lastMessageOf([...resumed, progress, call]), "");
+  assert.equal(lastMessageOf([...resumed, progress, call, tool, reasoning,
+    { kind: "assistant_text", sequence: 7, blockId: "answer", text: tool.output },
+  ]), tool.output);
+});
+
 test("legacy assistant-only transcript projection remains supported", () => {
   assert.equal(lastMessageOf([oldReply]), oldReply.text);
 });

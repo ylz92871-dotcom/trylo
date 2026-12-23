@@ -5,6 +5,10 @@ import type { TeamRepresentationVerdict } from "../protocol/team-representation.
 
 export type TeamMemberIdentity = { readonly teamRunId: string; readonly memberId: string };
 
+export function teamMemberReceipt(member: TeamMemberIdentity | undefined) {
+  return member === undefined ? {} : { team_run_id: member.teamRunId, member_id: member.memberId };
+}
+
 export type SubagentTeamMember = {
   readonly expert?: import("./experts/index.js").ExpertSelection;
   readonly memberId: string;

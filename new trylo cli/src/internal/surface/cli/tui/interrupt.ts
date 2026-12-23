@@ -53,7 +53,7 @@ export function reduceInterrupt(
       state: { consecutive },
       action: {
         kind: "cancel_turn",
-        note: "Ctrl-C: cancel requested for the current turn; press again to exit",
+        note: "正在停止本轮任务，再按一次 Ctrl+C 退出",
       },
     };
   }
@@ -62,7 +62,7 @@ export function reduceInterrupt(
     state: { consecutive },
     action: {
       kind: "clear_input",
-      note: "Ctrl-C: input dropped; press again to exit",
+      note: "  已清空输入，再按一次 Ctrl+C 退出",
     },
   };
 }

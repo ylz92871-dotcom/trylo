@@ -674,6 +674,28 @@
         "import_generated_asset_hunyuan",
         "record_trajectory_feedback"
       ]
+    },
+    {
+      "id": "physical-design",
+      "displayName": "机械臂设计与验证",
+      "version": "0.2.0",
+      "serverName": "trylo-body",
+      "expectedTools": [
+        "evaluate_design",
+        "screen_arm",
+        "trajectory_loads",
+        "arm_mjcf",
+        "check_wiring",
+        "audit_tracking",
+        "audit_ros_qos",
+        "audit_tip",
+        "fit_joint_delay",
+        "identify",
+        "review_study",
+        "simulate_body",
+        "study_bodies",
+        "synthesize_body"
+      ]
     }
   ],
   "profiles": {

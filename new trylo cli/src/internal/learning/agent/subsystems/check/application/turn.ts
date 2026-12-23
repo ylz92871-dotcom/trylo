@@ -1,4 +1,5 @@
 import type { CheckExperience, CheckInput } from "../domain/v2/contracts.js";
+import { checkerTargetFingerprint } from "../domain/v2/exposure.js";
 import { parseCheckInput } from "../domain/v2/parse.js";
 import { contentHashOf } from "../../../../control/hash.js";
 import type { RunTurnResult, LoopPorts } from "../../../../../loop/runner.js";
@@ -6,26 +7,31 @@ import { readFileWriteRecords } from "../../../../../loop/tool-effects.js";
 import type { Envelope } from "../../../../../protocol/envelope.js";
 import type { ProviderPort, ProviderRequest } from "../../../../../ports/provider.js";
 import { estimateMessagesTokens } from "../../../../../compaction/token-estimate.js";
-import { taskIdentity, toolFacts, jsonOutput, formatRuns } from "./turn-facts.js";
+import { taskIdentity, toolFacts, jsonOutput, formatRuns, type CheckRunReport } from "./turn-facts.js";
 import type { CheckTurnInput, DailyCheckRun } from "./turn-contracts.js";
+
+type PendingCheck = { readonly facts: CheckInput; readonly identity: string; readonly toolCallId: string;
+  readonly paths: readonly string[]; readonly readSubject?: string };
 
 /** Existing check scheduling and capture policy, expressed only in canonical facts and borrowed ports. */
 export function createCheckTurn(input: CheckTurnInput) {
   const learning = input.runtime, signal = input.signal, allowance = input.allowance, warn = input.warn;
   const priorRuns: string[] = [];
   const corrections: Envelope[] = [];
-  const pending: { readonly facts: CheckInput; readonly identity: string; readonly paths: readonly string[] }[] = [];
+  const pending: PendingCheck[] = [];
+  const checkedReadSubjects = new Set<string>();
   let feedback = "";
   const tools = input.ports.tools;
-  const check = async (facts: CheckInput, identity: string, checkSignal = signal): Promise<readonly DailyCheckRun[]> => {
+  const check = async (facts: CheckInput, identity: string, checkSignal = signal, boundary?: "before_completion"): Promise<readonly DailyCheckRun[]> => {
     if (signal.aborted || checkSignal.aborted) return [];
     try {
       const result = await learning.check({ scope: input.scope, requirements: input.requirements, input: facts,
-        runId: identity, sessionId: input.sessionId, turnId: input.turnId }, checkSignal);
+        runId: identity, sessionId: input.sessionId, turnId: input.turnId }, checkSignal, boundary);
       if (!result.ok) {
         warn(result.code);
         return [];
       }
+      if (result.skipped !== undefined) warn(result.skipped);
       for (const run of result.runs) if (!priorRuns.includes(run.runId)) priorRuns.push(run.runId);
       while (priorRuns.length > 32) priorRuns.shift();
       return result.runs;
@@ -46,8 +52,8 @@ export function createCheckTurn(input: CheckTurnInput) {
     }
     catch { warn("experience_write_unavailable"); }
   };
-  const drain = async (batchSignal: AbortSignal): Promise<void> => {
-    const selected = pending.splice(0, 3), runs: DailyCheckRun[] = [];
+  const drain = async (batchSignal: AbortSignal, boundary?: "before_completion"): Promise<void> => {
+    const selected = takeCheckBatch(pending, checkedReadSubjects), reports: CheckRunReport[] = [];
 
     for (const [index, item] of selected.entries()) {
       if (batchSignal.aborted || signal.aborted) return;
@@ -72,16 +78,18 @@ export function createCheckTurn(input: CheckTurnInput) {
         continue;
       }
 
-      runs.push(...await check(parsed.value, item.identity, batchSignal));
+      const checked = await check(parsed.value, item.identity, batchSignal, boundary);
+      reports.push(...checked.map(run => ({ run, toolCallId: item.toolCallId })));
+      if (checked.length > 0 && item.readSubject !== undefined) checkedReadSubjects.add(item.readSubject);
       await capture(parsed.value, item.identity);
     }
 
-    if (runs.length > 0) feedback = formatRuns(runs);
+    if (reports.length > 0) feedback = formatRuns(reports);
   };
   const provider = input.ports.provider;
   const checkedProvider: ProviderPort = { ...provider,
     async *stream(request, streamSignal) {
-      await drain(streamSignal);
+      await drain(streamSignal, "before_completion");
       const text = feedback;
       feedback = "";
       const message = text.length === 0 ? undefined : { role: "system" as const,
@@ -111,8 +119,13 @@ export function createCheckTurn(input: CheckTurnInput) {
 
       // Enqueue only. A slow checker must not turn an already committed write into a tool timeout or unknown outcome.
       if (pending.length >= 16) warn("check_pending_capacity");
-      else pending.push({ facts: facts.value, identity, paths: result.outcome === "result"
-        ? readFileWriteRecords(call.toolCallId, call.name, result.value).filter(record => record.effect.mode !== "deleted").map(record => record.effect.path) : [] });
+      else {
+        const readSubject = call.name === "read_file" && result.outcome === "result" && !result.truncated
+          && typeof result.value.content === "string" ? checkerTargetFingerprint(facts.value) : undefined;
+        pending.push({ facts: facts.value, identity, toolCallId: call.toolCallId, paths: result.outcome === "result"
+          ? readFileWriteRecords(call.toolCallId, call.name, result.value).filter(record => record.effect.mode !== "deleted").map(record => record.effect.path) : [],
+          ...(readSubject === undefined ? {} : { readSubject }) });
+      }
 
       return result;
     },
@@ -128,7 +141,7 @@ export function createCheckTurn(input: CheckTurnInput) {
     async finish(result: RunTurnResult): Promise<void> {
       if (signal.aborted) return;
 
-      await drain(signal);
+      await drain(signal, result.state.terminalReason === "completed" ? "before_completion" : undefined);
 
       if (result.state.terminalReason !== "completed") return;
 
@@ -142,7 +155,7 @@ export function createCheckTurn(input: CheckTurnInput) {
         const identity = `execution:check:${input.sessionId}:${input.turnId}:completion`;
         const runs = await check(facts.value, identity);
         await capture(facts.value, identity);
-        if (runs.length > 0) input.publishResult(formatRuns(runs));
+        if (runs.length > 0) input.publishResult(formatRuns(runs.map(run => ({ run }))));
       }
 
       for (const correction of corrections) {
@@ -174,4 +187,21 @@ export function createCheckTurn(input: CheckTurnInput) {
     },
   };
 
+}
+
+/** A repetition is deferred within the queue; its original path and tool result are kept. */
+function takeCheckBatch(pending: PendingCheck[], checkedReadSubjects: ReadonlySet<string>): PendingCheck[] {
+  const first: PendingCheck[] = [], repeated: PendingCheck[] = [];
+  const subjects = new Set(checkedReadSubjects);
+
+  for (const item of pending) {
+    if (item.readSubject !== undefined && subjects.has(item.readSubject)) repeated.push(item);
+    else {
+      first.push(item);
+      if (item.readSubject !== undefined) subjects.add(item.readSubject);
+    }
+  }
+
+  pending.splice(0, pending.length, ...first, ...repeated);
+  return pending.splice(0, 3);
 }

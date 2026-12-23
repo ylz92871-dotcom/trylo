@@ -74,8 +74,11 @@ test("arguments that are not JSON become an explicit invalid event, never a thro
     },
   ]);
   // The stream records closed conversation feedback; the reducer separately
-  // emits the failed journal event without executing any arguments.
-  assert.deepEqual(acc.transcriptItems, [{ kind: "tool_result", sequence: 3, toolCallId: "t1", name: "echo", output: "invalid_arguments", truncated: false, outcome: "failed" }]);
+  // emits the request/result journal pair without executing any arguments.
+  assert.deepEqual(acc.transcriptItems, [
+    { kind: "tool_call", sequence: 3, toolCallId: "t1", name: "echo", arguments: {} },
+    { kind: "tool_result", sequence: 4, toolCallId: "t1", name: "echo", output: "invalid_arguments", truncated: false, outcome: "failed" },
+  ]);
   assert.equal(acc.toolInputs.size, 0);
 });
 
@@ -94,7 +97,10 @@ test("arguments that parse to a non-object are reported distinctly", () => {
       message: "invalid_arguments:not_object",
     },
   ]);
-  assert.deepEqual(acc.transcriptItems, [{ kind: "tool_result", sequence: 0, toolCallId: "t1", name: "echo", output: "invalid_arguments:not_object", truncated: false, outcome: "failed" }]);
+  assert.deepEqual(acc.transcriptItems, [
+    { kind: "tool_call", sequence: 0, toolCallId: "t1", name: "echo", arguments: {} },
+    { kind: "tool_result", sequence: 1, toolCallId: "t1", name: "echo", output: "invalid_arguments:not_object", truncated: false, outcome: "failed" },
+  ]);
 });
 
 test("an empty argument stream closes as an empty object, not as a parse error", () => {
@@ -210,6 +216,7 @@ test("a whole stream is assembled through the classifier: fragments close, termi
   assert.equal(observation.usage.totalTokens, 3);
   assert.deepEqual(observation.transcriptItems.map((item) => item.kind), [
     "assistant_text",
+    "tool_call",
     "tool_result",
   ]);
   // t1 closed as invalid; t2 was opened and the stream ended at `finish`, so it

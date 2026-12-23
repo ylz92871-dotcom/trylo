@@ -3,6 +3,9 @@ import type { Painter } from "./painter.js";
 import type { TuiIo } from "./io.js";
 import { choose } from "./choose.js";
 import { wrapLine } from "./frame.js";
+import { singleLine } from "./text.js";
+import { noPaint } from "./theme.js";
+import { actionLabel } from "./tool-view.js";
 
 /**
  * Structured approval UI for the TUI.
@@ -38,21 +41,10 @@ export function tuiApprovalCallbacks(
 }
 
 async function readApprovalDecision(io: TuiIo, action: PermissionAction): Promise<PermissionDecision> {
-  // The rule is a modal boundary, not a frame: it stops short of a wide
-  // terminal and shrinks with a narrow one instead of wrapping.
-  const rule = Math.max(10, Math.min(io.size().columns - 1, 60));
-
-  io.write(`${"─".repeat(rule)}\n`);
-  io.write(`approval required: ${action.name}\n`);
-  const args = formatArguments(action.arguments);
-  if (args.length > 0) {
-    for (const row of wrapLine(`arguments: ${args}`, Math.max(10, io.size().columns - 1))) io.write(`${row}\n`);
-  }
-
-  io.write(`call id: ${action.toolCallId}\n`);
+  writeApprovalPreview(io, action);
 
   if (io.choose !== undefined) {
-    const answer = await choose(io, { title: "此操作尚未执行，请选择授权范围", items: [
+    const answer = await choose(io, { title: "等待授权 · 此操作尚未执行", items: [
       { id: "y", label: "允许一次" },
       { id: "s", label: "记住此次调用", detail: "仅记住当前参数的授权" },
       { id: "n", label: "拒绝一次" },
@@ -73,8 +65,7 @@ async function readApprovalDecision(io: TuiIo, action: PermissionAction): Promis
   }
 
   for (;;) {
-    io.write("approval choice: ");
-    const answer = await io.readLine();
+    const answer = await io.readLine("approval choice: ");
     if (answer === undefined) {
       io.write("\n");
       return decision("cancelled", "once", "input_closed");
@@ -106,17 +97,25 @@ async function readApprovalDecision(io: TuiIo, action: PermissionAction): Promis
   }
 }
 
-function formatArguments(arguments_: Record<string, unknown>): string {
-  const entries = Object.entries(arguments_)
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([key, value]) => `${key}=${summarize(value)}`);
-  return entries.join(" ");
-}
-
-function summarize(value: unknown): string {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  if (text === undefined) return "?";
-  return text.replace(/\s+/g, " ");
+/** Approval must show the complete call. A short preview belongs only in the activity log. */
+function writeApprovalPreview(io: TuiIo, action: PermissionAction): void {
+  const paint = io.paint ?? noPaint;
+  const width = Math.max(1, io.size().columns - 5);
+  const write = (text: string, tone: "strong" | "muted" | "assistant") => {
+    for (const row of wrapLine(singleLine(text), width)) io.write("  " + paint(tone, row) + "\n");
+  };
+  const args = action.arguments;
+  const pathKey = typeof args.path === "string" ? "path" : typeof args.file_path === "string" ? "file_path" : undefined;
+  const path = pathKey === undefined ? "" : "  " + String(args[pathKey]);
+  write(actionLabel(action.name) + path, "strong");
+  write(singleLine(action.name) + "  ·  " + action.toolCallId, "muted");
+  for (const [key, value] of Object.entries(args)) {
+    if (key === pathKey) continue;
+    const text = typeof value === "string" ? value : JSON.stringify(value) ?? "?";
+    write("  " + key, "muted");
+    for (const line of text.replaceAll("\r\n", "\n").split("\n")) write("  │  " + line, "assistant");
+  }
+  io.write("\n");
 }
 
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ProviderPort, ProviderRequest } from "../../ports/provider.js";
+import type { ProviderEvent, ProviderPort, ProviderRequest } from "../../ports/provider.js";
 import { discoveryProvider, MCP_INVOKE, MCP_SEARCH } from "./discovery-provider.js";
 
 function request(): ProviderRequest {
@@ -50,6 +50,29 @@ test("MCP composes one inner preparation snapshot and rebases it without repeate
   assert.equal(first.messages.filter(message => message.content === "FROZEN_INNER_CONTEXT").length, 1);
   assert.equal(second.messages.filter(message => message.content === "FROZEN_INNER_CONTEXT").length, 1);
   assert.ok(second.messages.some(message => message.content === "New history after compaction"));
+});
+
+test("MCP recovery follows the canonical history of each prepared request", async () => {
+  const name = "mcp__files__read";
+  const recovered: string[] = [];
+  const provider = discoveryProvider({ async *stream() {
+    yield { type: "tool_call", toolCallId: "next", name: MCP_INVOKE, arguments: { name, arguments: { path: "fixture" } } };
+  } }, () => false, async candidate => { recovered.push(candidate); return true; });
+  const base = request();
+  const signal = new AbortController().signal;
+  const preparation = await provider.prepareRequest?.(base, signal);
+  assert.ok(preparation);
+
+  const events: ProviderEvent[] = [];
+  const prepared = { ...preparation.apply(base), maxOutputTokens: 20 };
+  const compacted = preparation.apply({ ...base, messages: [{ role: "user", content: "Continue" }] });
+  for (const input of [prepared, compacted]) {
+    for await (const event of provider.stream(input, signal)) events.push(event);
+  }
+
+  assert.deepEqual(recovered, [name]);
+  assert.ok(events[0]?.type === "tool_call" && events[0].name === name);
+  assert.ok(events[1]?.type === "tool_call_invalid" && events[1].message.includes("schema_not_loaded"));
 });
 
 test("a filtered MCP surface does not advertise absent discovery tools", async () => {

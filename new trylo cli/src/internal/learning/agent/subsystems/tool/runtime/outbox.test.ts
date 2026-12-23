@@ -109,6 +109,22 @@ test("frequency history does not disappear behind 500 unrelated observations", a
   assert.equal((await fx.ledger.tail()).at(-1)?.kind, "throttled");
 });
 
+test("a reopened ledger preserves throttled evidence without adding job or quota history", async t => {
+  const fx = await fixture(t);
+  const oldRow: ToolLedgerRecord = { kind: "throttled", at: plan.createdAt, turnId: "prior", key: "repeat", reason: "cooldown" };
+  const evidenceRow: ToolLedgerRecord = { ...oldRow, turnId: "later", capability: "observe output shape",
+    evidenceRefs: ["opportunity:confirmed-fact", "tool-call:existing-use"] };
+
+  await fx.ledger.append(oldRow);
+  await fx.ledger.append(evidenceRow);
+
+  const reopened = createFileToolLedger(fx.ledgerRoot);
+
+  assert.deepEqual(await reopened.tail(), [oldRow, evidenceRow]);
+  assert.deepEqual(await reopened.pendingPlans(), []);
+  assert.deepEqual(await reopened.history?.(), []);
+});
+
 test("corrupt admission history is retained and disables collection without failing execution", async t => {
   const fx = await fixture(t);
   await mkdir(fx.ledgerRoot, { recursive: true });

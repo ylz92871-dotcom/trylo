@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { discoverRepositoryToolRegistry } from './tool-package-manager.mjs';
+import { softwarePackage, validateSoftwareApiBinding } from './software-workspace-packages.mjs';
 import { createSoftwareProcess } from './software-workspace-process.mjs';
 import { SOFTWARE_RUNTIME_FILES, SOFTWARE_VERSION, softwareInput, softwareScope } from './software-workspace-contract.mjs';
 
@@ -140,7 +141,8 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
       session.held = raw.heldByUser; report(session); return state(session);
     }
     const parsed = softwareInput(operation, raw);
-    const input = operation === 'open' ? { ...parsed, path: path.resolve(session.projectRoot, parsed.path) } : parsed;
+    const input = operation === 'open' ? { ...parsed, path: path.resolve(session.projectRoot, parsed.path) }
+      : operation === 'snapshot' || operation === 'input' ? { ...parsed, source: actor } : parsed;
     if (operation === 'status') return ['stopped', 'error'].includes(session.state) && !session.process
       ? { ...state(session), installed: session.installed } : refresh(session, !session.installed);
     if (operation === 'snapshot') {
@@ -189,6 +191,7 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
       const message = value.message;
       if (!message || typeof message !== 'object' || typeof message.method !== 'string') throw new Error('software_invalid_rpc');
       if (typeof value.clientId !== 'string' || !/^[a-zA-Z0-9-]+$/.test(value.clientId)) throw new Error('software_invalid_api_client');
+      if (message.method === 'tools/call' && !spec.tools.has(message.params?.name)) throw new Error('software_unknown_api_tool');
       const key = `${value.packageId}:${value.clientId}`;
       let client = session.clients.get(key);
       if (message.method === 'trylo/clientClosed') {
@@ -197,9 +200,10 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
         return json(response, 200, { ok: true });
       }
       if (!client) {
-        client = { spec, pid: Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : undefined };
+        client = { spec: spec.server, pid: Number.isSafeInteger(value.pid) && value.pid > 0 ? value.pid : undefined };
         session.clients.set(key, client);
       }
+      validateSoftwareApiBinding({ application: spec.application, server: client.spec });
       if (message.method === 'initialize') client.initialize = message.params;
       const forward = async () => (await native(session)).request('rpc', { packageId: value.packageId,
         clientId: value.clientId, server: client.spec, initialize: client.initialize, message });
@@ -235,8 +239,7 @@ export function createSoftwareWorkspace({ storageRoot, resolveRuntime, emit = ()
     async configure(params) {
       const session = sessionFor(params);
       if (params.packageId) {
-        if (!['solidworks-mcp', 'autocad-mcp'].includes(params.packageId) || !params.server?.command || !Array.isArray(params.server.args)) throw new Error('software_invalid_api_package');
-        session.packages.set(params.packageId, params.server);
+        session.packages.set(params.packageId, softwarePackage(params.packageId, params.server));
       }
       await listen();
       return { gate: `http://127.0.0.1:${server.address().port}/${session.token}`, version: SOFTWARE_VERSION };

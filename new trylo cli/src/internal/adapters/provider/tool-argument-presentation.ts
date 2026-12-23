@@ -18,8 +18,13 @@ export function normalizedToolArgumentRequest(request: ProviderRequest): Provide
 
 /** Match createChatToolContinuation.begin's existing effective-model and
  * defined-scope selector, including an empty opaque scope. No cache is read. */
-export function chatToolArgumentRequest(endpoint: string, configuredModel: string, request: ProviderRequest): ProviderRequest {
+export function chatToolArgumentRequest(
+  endpoint: string,
+  configuredModel: string,
+  request: ProviderRequest,
+  preserveNativeReasoning?: true,
+): ProviderRequest {
   const model = request.model || configuredModel;
-  return request.continuationScope !== undefined && chatContinuationBinding(endpoint, model) !== undefined
+  return request.continuationScope !== undefined && chatContinuationBinding(endpoint, model, preserveNativeReasoning) !== undefined
     ? request : normalizedToolArgumentRequest(request);
 }

@@ -119,10 +119,7 @@ export function createWorkflowImprovementFunding(options: {
 
     const runGrants = (state.centralLearningGrants ?? []).filter(item => item.scope === centralScope && item.domain === "workflow" && item.grantId.startsWith(prefix));
     const managedAllowance = options.preparation?.allowance;
-    if (managedAllowance === undefined && runGrants.length >= WORKFLOW_IMPROVEMENT_LIMITS.maxRunCalls) return workflowFailure("learning_call_limit", "This run exhausted its bounded workflow proposal attempts");
-
-    const committedCalls = runGrants.reduce((sum, item) => sum + (item.status === "open" ? item.allowance.maxCalls : centralLearningSpent(item).calls), 0);
-    const remainingCalls = managedAllowance?.maxCalls ?? Math.max(0, WORKFLOW_IMPROVEMENT_LIMITS.maxRunCalls - committedCalls);
+    const remainingCalls = managedAllowance?.maxCalls ?? WORKFLOW_IMPROVEMENT_LIMITS.maxResearchCalls;
     if (remainingCalls < 1) return workflowFailure("learning_call_limit", "This run's original workflow calls are allocated or consumed");
 
     const allocated = runGrants.reduce((sum, item) => sum + (item.status === "open" ? item.allowance.maxTokens : centralLearningSpent(item).tokens), 0);

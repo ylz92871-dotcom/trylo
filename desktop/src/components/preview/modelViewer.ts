@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fitModelCamera } from './modelCamera';
+import { pickSurface, type SurfaceSample } from './modelMeasurement';
+import type { ProjectGuides } from './ModelGuides';
 import { disposeModelObject } from './modelScene';
 import { summarizeModelScene } from './modelSceneSummary';
 import { paintModelViewportBackground } from './modelViewportBackground';
@@ -12,12 +14,11 @@ function vector(value: readonly number[]): THREE.Vector3 {
   return new THREE.Vector3(value[0], value[1], value[2]);
 }
 
-export function createModelViewer(mount: HTMLDivElement) {
+export function createModelViewer(mount: HTMLDivElement, project?: ProjectGuides) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(45, 1, .01, 100000);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   mount.appendChild(renderer.domElement);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.1));
@@ -28,24 +29,40 @@ export function createModelViewer(mount: HTMLDivElement) {
   let model: THREE.Object3D | undefined;
   let wireframe = false;
   let disposed = false;
-  let frame = 0;
+  let box: THREE.Box3 | undefined;
+  let autoFit = false;
+  let hasPose = false;
+  let viewport = { width: 1, height: 1 };
 
-  const render = (): void => { if (!disposed) { controls.update(); renderer.render(scene, camera); } };
-  const resize = (): void => {
-    const width = mount.clientWidth || 1;
-    const height = mount.clientHeight || 1;
-    renderer.setSize(width, height);
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
+  // OrbitControls updates synchronously on input. A hidden conversation can
+  // still request a fresh capture without running a permanent animation loop.
+  const render = (): void => {
+    if (disposed) return;
+    renderer.render(scene, camera);
+    if (box) project?.(camera, box, viewport);
+  };
+  const preserveView = (): void => { autoFit = false; };
+  const fit = (): void => {
+    if (!box) return;
+    const direction = camera.position.clone().sub(controls.target);
+    controls.target.copy(box.getCenter(new THREE.Vector3()));
+    camera.position.copy(controls.target).add(direction);
+    fitModelCamera(camera, box);
+    autoFit = true;
     render();
   };
-  const bounds = (): THREE.Box3 => new THREE.Box3().setFromObject(model!);
-  const fit = (): void => {
-    if (!model) return;
-    const box = bounds();
-    controls.target.copy(box.getCenter(new THREE.Vector3()));
-    fitModelCamera(camera, box);
-    render();
+  const resize = (): void => {
+    // CSS layout may be fractional. Only the drawing buffer has integer
+    // dimensions. Picking, projection and the camera share the CSS rectangle.
+    const rect = mount.getBoundingClientRect();
+    const width = rect.width || mount.clientWidth || 1;
+    const height = rect.height || mount.clientHeight || 1;
+    viewport = { width, height };
+    renderer.setSize(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)), false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    if (autoFit) fit();
+    else render();
   };
   const setWireframe = (enabled: boolean): void => {
     wireframe = enabled;
@@ -58,20 +75,30 @@ export function createModelViewer(mount: HTMLDivElement) {
     });
     render();
   };
-  const clear = (): void => {
+  const prepareReload = (): void => {
+    // Retain the inspection pose, never a stale mesh while loading or in error.
     if (model) { scene.remove(model); disposeModelObject(model); model = undefined; }
+    box = undefined;
+    autoFit = false;
+    render();
+  };
+  const clear = (): void => {
+    prepareReload();
+    hasPose = false;
     wireframe = false;
     camera.up.set(0, 1, 0);
     controls.target.set(0, 0, 0);
-    render();
   };
   const setCamera = (view: ModelCameraPreset | ModelCameraPose): void => {
     if (!model) throw new Error('模型尚未就绪');
     if (typeof view === 'string') {
       if (view !== 'fit') {
-        const direction = view === 'front' ? [0, 0, 1] : view === 'top' ? [0, 1, .0001] : view === 'right' ? [1, 0, 0] : [1.1, .7, 1.4];
+        const directions = {
+          front: [0, 0, 1], top: [0, 1, .0001], right: [1, 0, 0],
+          isometric: [1, 1, 1], reset: [1.1, .7, 1.4],
+        };
         camera.up.set(0, 1, 0);
-        camera.position.copy(controls.target).add(vector(direction));
+        camera.position.copy(controls.target).add(vector(directions[view]));
       }
       fit();
       return;
@@ -80,6 +107,7 @@ export function createModelViewer(mount: HTMLDivElement) {
     const target = vector(view.target);
     const up = view.up ? vector(view.up) : camera.up.clone();
     if (position.distanceToSquared(target) === 0 || up.lengthSq() === 0) throw new Error('模型相机位置、目标与上方向无效');
+    preserveView();
     camera.position.copy(position);
     camera.up.copy(up).normalize();
     controls.target.copy(target);
@@ -92,32 +120,36 @@ export function createModelViewer(mount: HTMLDivElement) {
   });
 
   resize();
-  const tick = (): void => {
-    if (disposed) return;
-    render();
-    frame = requestAnimationFrame(tick);
-  };
-  tick();
+  renderer.domElement.addEventListener('webglcontextrestored', render);
+  controls.addEventListener('start', preserveView);
+  controls.addEventListener('change', render);
   const observer = new ResizeObserver(resize);
   observer.observe(mount);
 
   return {
     setModel(object: THREE.Object3D) {
-      const box = new THREE.Box3().setFromObject(object);
-      if (box.isEmpty() || [...box.min.toArray(), ...box.max.toArray()].some((value) => !Number.isFinite(value))) {
+      const nextBox = new THREE.Box3().setFromObject(object);
+      if (nextBox.isEmpty() || [...nextBox.min.toArray(), ...nextBox.max.toArray()].some((value) => !Number.isFinite(value))) {
         disposeModelObject(object);
         throw new Error('模型没有可显示的有效几何体');
       }
       const previous = model;
       model = object;
+      box = nextBox;
       scene.add(object);
-      if (previous) { scene.remove(previous); disposeModelObject(previous); }
-      else {
+      if (previous) {
+        autoFit = false;
+        scene.remove(previous);
+        disposeModelObject(previous);
+      }
+      if (!hasPose) {
         const center = box.getCenter(new THREE.Vector3());
+        controls.target.copy(center);
         const size = box.getSize(new THREE.Vector3());
         const span = Math.max(size.x, size.y, size.z, .001);
         camera.position.copy(center).addScaledVector(new THREE.Vector3(1.1, .7, 1.4), span);
         fit();
+        hasPose = true;
       }
       // Replacement may change bounds, but retaining the inspection pose takes priority over automatic framing.
       const radius = Math.max(box.getBoundingSphere(new THREE.Sphere()).radius, .001);
@@ -127,7 +159,10 @@ export function createModelViewer(mount: HTMLDivElement) {
       setWireframe(wireframe);
       return summarizeModelScene(object);
     },
-    clear, setCamera, setWireframe,
+    clear, prepareReload, setCamera, setWireframe,
+    pick(sample: SurfaceSample, snap: boolean) {
+      return model && !disposed ? pickSurface(model, camera, sample, snap) : undefined;
+    },
     capture(options: ModelCaptureOptions = {}) {
       if (disposed || !model) throw new Error('模型尚未就绪');
       for (const value of [options.width, options.height]) {
@@ -158,7 +193,9 @@ export function createModelViewer(mount: HTMLDivElement) {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      cancelAnimationFrame(frame);
+      renderer.domElement.removeEventListener('webglcontextrestored', render);
+      controls.removeEventListener('start', preserveView);
+      controls.removeEventListener('change', render);
       observer.disconnect();
       controls.dispose();
       clear();

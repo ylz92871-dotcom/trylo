@@ -11,7 +11,25 @@ import { automaticViewTokens } from "./automatic-pressure.js";
  * new execution limit: it leaves room for subsequent results and a summary.
  * A suffix that cannot fit falls back to the existing newest-exchange rule.
  */
-export function compactionPrefixLength(input: CompactionInput): number {
+export function standardRetentionTarget(contextTokenLimit: number): number {
+  return Math.floor(contextTokenLimit * 9 / 20);
+}
+
+/** Forced recovery target after a provider rejection. If the current view
+ * already fits the standard retention target, the configured window overstates
+ * what the provider actually accepts; reusing that target would only shave the
+ * next exchange boundary per retry and spin indefinitely. Cutting to 60% of the
+ * current view removes real history on every forced attempt until only the
+ * irreducible view remains. */
+export function forcedRetentionTarget(input: CompactionInput): number | undefined {
+  const { contextTokenLimit } = input;
+  if (contextTokenLimit === undefined) return undefined;
+
+  const current = automaticViewTokens(input);
+  return current <= standardRetentionTarget(contextTokenLimit) ? Math.floor(current * 3 / 5) : undefined;
+}
+
+export function compactionPrefixLength(input: CompactionInput, targetTokens?: number): number {
   const { transcript, ledger, contextTokenLimit } = input;
 
   if (contextTokenLimit === undefined) return transcript.length;
@@ -19,7 +37,7 @@ export function compactionPrefixLength(input: CompactionInput): number {
   const newestExchange = coveredExchangeTail(transcript, 0);
   const newestStart = transcript.length - newestExchange.length;
   const candidates = exchangeBoundaries(transcript).filter(cut => cut > ledger.replacedPrefix && cut <= newestStart);
-  const target = Math.floor(contextTokenLimit * 9 / 20);
+  const target = targetTokens ?? standardRetentionTarget(contextTokenLimit);
 
   for (const cut of candidates) {
     const tokens = automaticViewTokens({ ...input, ledger: {

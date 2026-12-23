@@ -3,15 +3,21 @@ import { AudioLines, Play } from 'lucide-react';
 import { openCompatibleMedia, openPreviewMedia } from '../../host-adapter/preview/media';
 import { attachMediaPlayback } from './media-playback';
 import { PreviewFailure } from './PreviewFailure';
+import { VideoCutPanel } from './VideoCutPanel';
+import { projectForVideo, sourcePath } from './video-cut-list';
 import { MediaTransport, mediaTime } from './MediaTransport';
 
 const initialSnapshot = { time: 0, duration: Number.NaN, paused: true, buffering: false };
-export function MediaPreview({ path, allowedRoot, kind }: { path: string; allowedRoot?: string; kind: 'audio' | 'video' }): ReactElement {
+export function MediaPreview({ path, allowedRoot, kind, editProject }: {
+  path: string; allowedRoot?: string; kind: 'audio' | 'video'; editProject?: string;
+}): ReactElement {
   const key = `${allowedRoot ?? ''}\0${path}`;
   const [mode, setMode] = useState({ key: '', compatible: false });
   const compatible = mode.key === key && mode.compatible;
   const [source, setSource] = useState({ key: '', url: '', error: '' });
   const [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
+  const [cutKey, setCutKey] = useState('');
+  const localVideo = kind === 'video' ? sourcePath(path, allowedRoot) : undefined;
   const [rate, setRate] = useState(1), [loop, setLoop] = useState(false);
   const [volume, setVolume] = useState(1), [muted, setMuted] = useState(false);
   const [snapshot, setSnapshot] = useState(initialSnapshot);
@@ -103,7 +109,7 @@ export function MediaPreview({ path, allowedRoot, kind }: { path: string; allowe
     },
   };
   return <div ref={root} className={`media-reader media-reader--${kind}`} role="region" tabIndex={0} aria-label={kind === 'video' ? '视频预览' : '音频预览'} onKeyDown={event => {
-    if ((event.target as HTMLElement).closest('input,select,button') || !ready) return;
+    if ((event.target as HTMLElement).closest('input,textarea,select,button') || event.ctrlKey || event.metaKey || event.altKey || !ready) return;
     if (event.code === 'Space') { event.preventDefault(); play(); }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); seek(snapshot.time + (event.key === 'ArrowRight' ? 10 : -10)); }
     if (event.key.toLowerCase() === 'm') toggleMute();
@@ -115,7 +121,11 @@ export function MediaPreview({ path, allowedRoot, kind }: { path: string; allowe
         : kind === 'video' && snapshot.paused && ready && <button type="button" className="media-reader__center-play" aria-label="开始播放视频" onClick={play}><Play size={23} fill="currentColor" /></button>}
     </div>
     {notice && <p className="media-reader__notice" role="status">{notice}</p>}
-    <MediaTransport ready={ready} playing={!snapshot.paused} time={source.key === key ? snapshot.time : 0} duration={source.key === key ? snapshot.duration : Number.NaN}
+    {localVideo && ready && root.current && media.current && Number.isFinite(snapshot.duration) && snapshot.duration > 0 &&
+      <VideoCutPanel key={key} active={cutKey === key} media={media.current} container={root.current}
+        project={editProject ? sourcePath(editProject, allowedRoot) : projectForVideo(localVideo)}
+        duration={snapshot.duration} time={snapshot.time} seek={seek} path={localVideo} />}
+    <MediaTransport cutMode={cutKey === key} onCutMode={localVideo ? () => setCutKey(cutKey === key ? '' : key) : undefined} ready={ready} playing={!snapshot.paused} time={source.key === key ? snapshot.time : 0} duration={source.key === key ? snapshot.duration : Number.NaN}
       rate={rate} loop={loop} volume={volume} muted={muted} compatible={compatible} video={kind === 'video'} fullscreen={fullscreen}
       onPlay={play} onSeek={seek} onRate={value => { setRate(value); if (media.current) media.current.playbackRate = value; }} onLoop={() => setLoop(value => !value)}
       onMute={toggleMute} onVolume={value => { if (media.current) { media.current.volume = value; media.current.muted = value === 0; setVolume(value); setMuted(value === 0); } }}

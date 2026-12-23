@@ -147,20 +147,20 @@ export function variantsOf(state: BoardState): ReadonlyArray<VariantRecord> {
       continue;
     }
 
+    const history = accounting.get(asset.versionId);
     archive = withVariant(archive, variantOf({
       versionId: asset.versionId,
       proposalId,
       card: asset.content,
-      accounting: accounting.get(asset.versionId) ?? [],
+      accounting: history?.outcomes ?? [],
+      ...(history === undefined ? {} : { lastAccountSeq: history.lastAccountSeq }),
     }));
   }
 
   return withUsesProjected(archive, state);
 }
 
-function accountingByVersion(
-  state: BoardState,
-): ReadonlyMap<string, ReadonlyArray<AccountingEvent["outcome"]>> {
+function accountingByVersion(state: BoardState) {
   const versionOfProposal = new Map<string, string>();
 
   for (const asset of state.assets) {
@@ -169,19 +169,18 @@ function accountingByVersion(
     }
   }
 
-  const byVersion = new Map<string, AccountingEvent["outcome"][]>();
+  const byVersion = new Map<string, { outcomes: AccountingEvent["outcome"][]; lastAccountSeq: number }>();
 
-  for (const bundle of state.evidence) {
+  for (const [index, bundle] of state.evidence.entries()) {
     const outcome = accountingEventOf(bundle.provenance);
     const versionId = versionOfProposal.get(bundle.proposalId);
     if (outcome === undefined || versionId === undefined) {
       continue;
     }
 
-    const bucket = byVersion.get(versionId) ?? [];
-
-    bucket.push(outcome);
-    byVersion.set(versionId, bucket);
+    const outcomes = byVersion.get(versionId)?.outcomes ?? [];
+    outcomes.push(outcome);
+    byVersion.set(versionId, { outcomes, lastAccountSeq: index + 1 });
   }
 
   return byVersion;

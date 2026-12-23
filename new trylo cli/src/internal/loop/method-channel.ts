@@ -1,4 +1,5 @@
 import type { ProviderEvent } from "../ports/provider.js";
+import { AUXILIARY_FENCE, auxiliaryFenceSpan } from "./auxiliary-fence-span.js";
 
 /**
  * 共枪附加通道：从执行文本流里切出学习产出，并把切不掉的原样外发。
@@ -30,8 +31,7 @@ import type { ProviderEvent } from "../ports/provider.js";
 /** 与 `learning/method/port.ts::LEARNING_FENCE` 同字，由合同测试要求相等。 */
 export const LEARNING_FENCE = "trylo-learning";
 
-const FENCE = "```";
-const MARKER = `${FENCE}${LEARNING_FENCE}`;
+const MARKER = `${AUXILIARY_FENCE}${LEARNING_FENCE}`;
 
 /** 扣留上限。见文件头：一张合法卡（≤900）永远撞不上它。 */
 export const MAX_HELD_CHARS = 1200;
@@ -116,14 +116,14 @@ function walkFences(text: string, holdOpen: boolean): Walked {
 
     visible += rest.slice(0, open);
     const held = rest.slice(open);
-    if (held.length > MAX_HELD_CHARS) {
+    const fence = auxiliaryFenceSpan(held, MARKER.length);
+    if (fence.length > MAX_HELD_CHARS) {
       visible += held;
       code ??= "held_over_cap";
       break;
     }
 
-    const close = held.slice(MARKER.length).indexOf(FENCE);
-    if (close === -1) {
+    if (fence.close === -1) {
       if (holdOpen) {
         break;
       }
@@ -132,7 +132,7 @@ function walkFences(text: string, holdOpen: boolean): Walked {
       break;
     }
 
-    const body = held.slice(MARKER.length, MARKER.length + close).trim();
+    const body = held.slice(MARKER.length, fence.close).trim();
     if (!isJson(body)) {
       visible += held;
       code ??= "proposal_not_json";
@@ -145,7 +145,7 @@ function walkFences(text: string, holdOpen: boolean): Walked {
 
     proposal ??= split.body;
     summary ??= split.summary;
-    rest = held.slice(MARKER.length + close + FENCE.length);
+    rest = held.slice(fence.length);
   }
 
   return { visible, proposal, summary, code };

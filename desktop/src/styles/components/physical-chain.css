@@ -1,0 +1,288 @@
+/* Base sheet for the synthesized-body side panel. The host owns the
+   available height; one scroll region keeps the scene, timeline and
+   inspector reachable at high zoom. Every selector stays under
+   .physical-chain so the existing physical simulation is untouched. */
+.physical-chain {
+  container: chain / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  font: var(--text-sm)/var(--leading-snug) var(--font-body);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  accent-color: var(--mode-accent);
+}
+
+/* The scene is the primary surface. It keeps a usable height before the
+   editor and review sections take their share of the rail. */
+.physical-chain .physical-chain__scene {
+  position: relative;
+  flex: 1 0 300px;
+  min-height: 268px;
+  min-width: 0;
+}
+
+.physical-chain .physical-chain__toolbar,
+.physical-chain .physical-chain__row,
+.physical-chain .physical-chain__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.physical-chain .physical-chain__toolbar,
+.physical-chain .physical-chain__section {
+  flex: none;
+  padding: var(--space-3) var(--space-4);
+  border-block-end: 1px solid var(--border-faint);
+}
+
+.physical-chain .physical-chain__toolbar > :where(h2, h3, strong) {
+  margin: 0;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+}
+
+.physical-chain .physical-chain__row {
+  justify-content: space-between;
+  padding-block: var(--space-1);
+  min-height: 28px;
+}
+
+.physical-chain .physical-chain__row > :first-child {
+  flex: 1 1 auto;
+  color: var(--fg-muted);
+}
+
+.physical-chain .physical-chain__actions {
+  justify-content: flex-end;
+}
+
+.physical-chain .physical-chain__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+}
+
+.physical-chain .physical-chain__fields > *,
+.physical-chain .physical-chain__row > *,
+.physical-chain .physical-chain__toolbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Labels own the field name and keep long Chinese above the control, so a
+   narrow rail never widens or clips the text. */
+.physical-chain .physical-chain__fields > label {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.physical-chain .physical-chain__fields > label:focus-within {
+  color: var(--fg);
+}
+
+/* Checkbox and radio rows keep the control beside its label instead of
+   stacking it above the text. */
+.physical-chain .physical-chain__fields > label:has(> input[type='checkbox'], > input[type='radio']) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+}
+
+.physical-chain .physical-chain__fields :where(
+  input:not([type='range']):not([type='checkbox']):not([type='radio']),
+  select,
+  textarea
+) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px var(--space-2);
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font: inherit;
+}
+
+.physical-chain .physical-chain__fields textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.physical-chain .physical-chain__fields :where(input[type='checkbox'], input[type='radio']) {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--mode-accent);
+}
+
+.physical-chain .physical-chain__fields input[type='range'] {
+  width: 100%;
+  accent-color: var(--mode-accent);
+}
+
+.physical-chain .physical-chain__metric {
+  flex: none;
+  color: var(--fg);
+  font: var(--text-xs)/var(--leading-snug) var(--font-mono);
+  text-align: end;
+  user-select: text;
+}
+
+.physical-chain .physical-chain__hint,
+.physical-chain .physical-chain__empty {
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+}
+
+.physical-chain .physical-chain__hint {
+  margin-block: var(--space-2) 0;
+}
+
+.physical-chain .physical-chain__empty {
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+
+.physical-chain .physical-chain__section > summary {
+  color: var(--fg);
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: var(--space-1);
+}
+
+.physical-chain .physical-chain__section[open] > summary {
+  margin-block-end: var(--space-2);
+}
+
+.physical-chain .physical-chain__section > :where(h2, h3, h4) {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+}
+
+/* Toolbar controls stay quiet; form actions carry the surface and the
+   primary submit is the only accent-filled control. */
+.physical-chain .physical-chain__toolbar button,
+.physical-chain .physical-chain__actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  background: var(--surface-card);
+  font: inherit;
+  line-height: var(--leading-tight);
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.physical-chain .physical-chain__toolbar button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.physical-chain .physical-chain__toolbar button:enabled:hover,
+.physical-chain .physical-chain__actions button:enabled:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.physical-chain .physical-chain__toolbar button[aria-pressed='true'],
+.physical-chain .physical-chain__actions button[aria-pressed='true'] {
+  color: var(--mode-accent-strong);
+  background: var(--mode-accent-soft);
+  border-color: var(--mode-accent-edge);
+}
+
+.physical-chain .physical-chain__actions button[type='submit'] {
+  color: var(--mode-accent-ink);
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+}
+
+.physical-chain .physical-chain__actions button[type='submit']:enabled:hover {
+  background: var(--mode-accent-strong);
+  border-color: var(--mode-accent-strong);
+}
+
+.physical-chain .physical-chain__toolbar button[aria-busy='true'],
+.physical-chain .physical-chain__actions button[aria-busy='true'] {
+  cursor: progress;
+}
+
+.physical-chain :disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.physical-chain :focus-visible {
+  outline: 2px solid var(--focus-ring, var(--mode-accent));
+  outline-offset: 2px;
+}
+
+@container chain (max-width: 420px) {
+  .physical-chain .physical-chain__toolbar,
+  .physical-chain .physical-chain__section {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .physical-chain .physical-chain__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .physical-chain .physical-chain__actions {
+    gap: var(--space-1);
+  }
+
+  .physical-chain .physical-chain__actions button {
+    flex: 1 1 auto;
+  }
+
+  .physical-chain .physical-chain__section > summary {
+    padding-block: var(--space-2);
+    min-height: 40px;
+  }
+}
+
+@container chain (min-width: 720px) {
+  .physical-chain .physical-chain__fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .physical-chain {
+    scroll-behavior: auto;
+  }
+
+  .physical-chain :where(button, summary, input, select, textarea) {
+    transition: none;
+    animation: none;
+  }
+}

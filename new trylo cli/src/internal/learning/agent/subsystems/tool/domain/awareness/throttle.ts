@@ -1,3 +1,4 @@
+import { contentHashOf } from "../../../../../control/hash.js";
 import { DAILY_PROPOSAL_LIMIT, PER_TOOL_PROPOSALS_PER_RUN, PROPOSAL_COOLDOWN_MS } from "./constants.js";
 
 /**
@@ -42,6 +43,12 @@ export type ThrottleInput = {
   readonly at: string;
   readonly history: readonly ProposalRecord[];
 };
+
+/** Source-bound shortcomings are identified by the complete reported need. */
+export function toolOpportunityProposalKey(action: string, tool: string | undefined, need: string): string {
+  const normalized = need.trim().replace(/\s+/g, " ").toLowerCase();
+  return `${action}:${contentHashOf([tool ?? null, normalized])}`;
+}
 
 export function admitProposal(input: ThrottleInput): ThrottleVerdict {
   const now = Date.parse(input.at);

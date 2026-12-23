@@ -50,6 +50,14 @@ const MEDIA_TOO_LARGE_PATTERNS: ReadonlyArray<RegExp> = [
   /asset (exceeds|is too large)/i,
 ];
 
+/** Edge gateways (Azure Application Gateway v2) answer an oversized POST body
+ * with an HTML 403, which the HTTP adapter reports as
+ * `request too large (gateway_http_403)`. That names a transport payload
+ * ceiling inflated by binary attachments, not the model's context window:
+ * compaction cannot remove the live attachments, so replaying it as
+ * prompt_too_long would loop without ever shrinking the request. */
+const GATEWAY_PAYLOAD_LIMIT = /\(gateway_http_403\)\s*$/i;
+
 /** Only these classes can carry a budget refusal; anything else is not one. */
 const BUDGET_REJECTION_CLASSES: ReadonlyArray<ProviderErrorClass> = ["invalid_request"];
 
@@ -62,6 +70,10 @@ export function classifyBudgetRejection(
   }
 
   if (MEDIA_TOO_LARGE_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { kind: "media_too_large", message };
+  }
+
+  if (GATEWAY_PAYLOAD_LIMIT.test(message)) {
     return { kind: "media_too_large", message };
   }
 

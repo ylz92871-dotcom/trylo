@@ -361,7 +361,7 @@ export async function readWorkspace(
               kind: 'expert',
               title: c.displayName,
               summary: c.specialty,
-              status: '已保存',
+              status: expert.builtin ? '内置' : '已保存',
               source: c.sources.map((s) => s.title).join('、') || '专家配置',
               version: 'v' + expert.version,
               date: expert.createdAt,

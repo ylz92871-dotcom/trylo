@@ -20,6 +20,25 @@ test("host rejects mismatched member and workspace tool context before library l
     toolContext: { memberId: "memberB", scope: "workspaceA" }, useScope: { workspaceId: "workspaceB", taskId: "task" } }), { code: "invalid_input" });
 });
 
+test("production host exposes built-in experts without store writes, prompts or model calls", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "trylo-expert-host-builtin-"));
+  try {
+    const host = createExpertLibraryHost({ rootDir, model: "m", maxOutputTokens: 100,
+      permission: { async request() { throw new Error("No approval should be requested"); }, async awaitDecision() { throw new Error("No approval should be requested"); } },
+      provider: { async *stream() { throw new Error("No model call should be started"); } },
+      availableToolNames: () => [], async executeAuthorized() { throw new Error("No tool should be executed"); } });
+    const versions = await host.execute({ operation: "query", text: "" }) as ExpertVersion[];
+
+    assert.ok(versions.length >= 8);
+    assert.ok(versions.every(version => version.builtin !== undefined && version.expertId.startsWith("builtin:")));
+    const instance = await host.instantiate({ expertId: versions[0]!.expertId, version: 1 }, {
+      memberId: "worker-builtin", runId: "team-builtin", task: "审查这次改动", surface: "code", catalog: [],
+      parent: { model: "m", allowedTools: [], maxIterations: 5 }, signal: new AbortController().signal,
+      toolContext: { memberId: "worker-builtin", scope: "workspace-builtin" } });
+    assert.equal(instance.identity.expertId, versions[0]!.expertId);
+  } finally { rmSync(rootDir, { recursive: true, force: true }); }
+});
+
 test("production host composes trusted gestures, resource construction, durable save and member configuration", async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "trylo-expert-host-"));
   const source = { kind: "community" as const, title: "API methods", uri: "https://docs.example.test/api", excerpt: "Inspect exported API types and verify consumer compatibility." };

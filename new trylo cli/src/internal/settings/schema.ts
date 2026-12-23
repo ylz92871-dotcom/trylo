@@ -176,9 +176,9 @@ function validateValue(
       }
       return undefined;
     case "toolSelection":
-      if (!Array.isArray(value) || value.length > 256 || value.some(name => typeof name !== "string"
+      if (!Array.isArray(value) || value.length > 1024 || value.some(name => typeof name !== "string"
         || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/.test(name)) || new Set(value).size !== value.length) {
-        return failure("invalid_value", `${source}: ${key} must contain at most 256 distinct runtime tool names`);
+        return failure("invalid_value", `${source}: ${key} must contain at most 1024 distinct runtime tool names`);
       }
       return undefined;
     case "positiveInt":

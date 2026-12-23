@@ -87,15 +87,12 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
   let generatedOutput = 0, generatedReasoning = 0;
   let finish: Extract<ProviderEvent, { type: "finish" }> | undefined;
   let reason: string | undefined, exhausted = false, timedOut = false, tailIncomplete = false, overrun = false;
-  let rejectionReason: CentralDeliberationOutputDiagnostics["rejectionReason"] | undefined;
-  let rejectionCause: CentralDeliberationOutputDiagnostics["cause"] = "unknown";
+  let rejection: Pick<CentralDeliberationOutputDiagnostics, "rejectionReason" | "cause"> | undefined;
   let argumentChars = 0, outputChars = 0, toolStarts = 0, invalidTools = 0, unparseableSseFrames = 0;
+  let completedTool = false;
   const argumentChunks = new Set<string>();
   const reject = (code: CentralDeliberationOutputDiagnostics["rejectionReason"], cause: CentralDeliberationOutputDiagnostics["cause"]) => {
-    if (rejectionReason === undefined) {
-      rejectionReason = code;
-      rejectionCause = cause;
-    }
+    rejection ??= { rejectionReason: code, cause };
     // Once rejected, only bounded accounting/terminal metadata survives.
     assistantText = "";
     argumentsText = "";
@@ -201,6 +198,7 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
       }
 
       if (event.type === "tool_call") {
+        completedTool = true;
         const chars = canonicalJson(event.arguments).length;
         if (!argumentChunks.has(event.toolCallId)) {
           argumentChars += chars;
@@ -230,7 +228,7 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
       // Reasoning proves liveness only; its body is never retained as output.
       if (event.type === "reasoning_delta" && event.text.length > 0) watchdog.progress();
 
-      if (rejectionReason !== undefined) continue;
+      if (rejection !== undefined) continue;
 
       if (finish !== undefined) {
         reason = "central_deliberation_post_finish_event";
@@ -261,7 +259,9 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
       }
 
       if (event.type === "tool_call_invalid") {
-        reject("central_deliberation_tool_invalid", argumentsText.length === 0 ? "unknown" : classifyCentralToolArguments(argumentsText));
+        const cause = event.name !== decisionToolName ? "unexpected_tool" : event.toolCallId !== toolId ? "tool_id_mismatch"
+          : argumentsText.length === 0 ? "unknown" : classifyCentralToolArguments(argumentsText);
+        reject("central_deliberation_tool_invalid", cause);
         continue;
       }
 
@@ -283,7 +283,7 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
       }
     }
 
-    if (reason === undefined && rejectionReason === undefined) {
+    if (reason === undefined && rejection === undefined) {
       const terminal = jsonObject ? finish?.reason === "stop" && !finish.requiresFollowUp
         : toolId !== undefined ? output !== undefined && finish?.reason === "tool_calls" : finish?.reason === "stop";
       if (!exhausted || finish === undefined) reason = "central_deliberation_incomplete";
@@ -291,7 +291,7 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
         finish.reason === "length" ? "length_termination" : output === undefined && (toolId !== undefined || assistantText.trim().length === 0) ? "missing_output" : "unknown");
     }
 
-    if (reason === undefined && rejectionReason === undefined && output === undefined) {
+    if (reason === undefined && rejection === undefined && output === undefined) {
       try {
         // Legacy text JSON is a fallback only when no tool channel opened;
         // tool submissions require their completed canonical tool_call above.
@@ -327,7 +327,7 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
   const gap = unparseableSseFrames > 0;
   const hardFailure = reason === "central_deliberation_cancelled" || reason === "central_deliberation_token_overrun"
     || reason === "central_deliberation_usage_invalid";
-  const primaryReason = hardFailure ? reason : gap ? "central_deliberation_stream_protocol_gap" : reason ?? rejectionReason;
+  const primaryReason = hardFailure ? reason : gap ? "central_deliberation_stream_protocol_gap" : reason ?? rejection?.rejectionReason;
   const boundary: LearningUsageBoundary = overrun ? { kind: "overrun" }
     : !exhausted || !completeTerminal || tailIncomplete ? { kind: "unknown", reason: primaryReason ?? "central_deliberation_usage_tail_incomplete" }
       : !reported ? { kind: "unknown", reason: "central_deliberation_usage_absent" }
@@ -339,12 +339,16 @@ export async function readCentralDeliberationStream(input: { readonly provider: 
   };
   let diagnostics: CentralDeliberationOutputDiagnostics | undefined;
 
-  if (rejectionReason !== undefined) {
-    if (jsonObject || gap || rejectionReason === "central_deliberation_stream_protocol_gap") {
+  if (rejection !== undefined) {
+    // A parsed tool elsewhere in a rejected length response disqualifies the
+    // single truncated-envelope classification, even if it arrived later.
+    const { rejectionReason, cause } = rejection;
+    const diagnosticCause = finish?.reason === "length" && cause === "open_json" && completedTool ? "unknown" : cause;
+    if (jsonObject || gap || rejectionReason === "central_deliberation_stream_protocol_gap" || diagnosticCause === "wire_frame_invalid") {
       diagnostics = { schemaVersion: 2, ...diagnosticFields,
         rejectionReason: gap ? "central_deliberation_stream_protocol_gap" : rejectionReason,
-        cause: gap ? "wire_frame_invalid" : rejectionCause, mode: jsonObject ? "json_object" : "tool", unparseableSseFrames };
-    } else diagnostics = { schemaVersion: 1, ...diagnosticFields, rejectionReason, cause: rejectionCause };
+        cause: gap ? "wire_frame_invalid" : diagnosticCause, mode: jsonObject ? "json_object" : "tool", unparseableSseFrames };
+    } else diagnostics = { schemaVersion: 1, ...diagnosticFields, rejectionReason, cause: diagnosticCause };
   }
 
   return { output, usage, reported, boundary, ...(primaryReason === undefined ? {} : { reason: primaryReason }),

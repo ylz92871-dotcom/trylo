@@ -11,6 +11,7 @@ import { APPROVABLE_TOOL_NAMES } from "../permission-plan.js";
 import { handleTui, type TuiTurnRunner } from "./entry.js";
 import type { TuiIo } from "./io.js";
 import { runConnectForm } from "./connection-ui.js";
+import { createChoice } from "./choice.js";
 
 /**
  * The WP-CLI-UX slash surface, driven through the real TUI loop.
@@ -99,7 +100,10 @@ function scripted(
   // the same lines, so a startup-page answer and a slash command cannot drift.
   const io: TuiIo & { readonly written: string[] } = {
     written,
-    readLine: () => ctx.readLine(),
+    readLine: prompt => {
+      if (prompt !== undefined) written.push(prompt);
+      return ctx.readLine();
+    },
     write: (text) => written.push(text),
     size: () => ({ columns: 80, rows: 24 }),
   };
@@ -186,7 +190,7 @@ test("/details prints the stored tool result in full, unfolded", async () => {
     const flat = session.io.written.join("");
 
     // The screen folded the tail away…
-    assert.match(flat, /\.\.\. 4 more lines/);
+    assert.match(flat, /另有 4 行，输入 \/details 查看/);
     // …and the panel brought all nine rows back, with the count on the header.
     assert.match(flat, /output \(9 lines\):/);
     assert.match(flat, /row-9/);
@@ -257,7 +261,7 @@ test("permission commands render the session controller and survive a refusal", 
     assert.equal(code, 0);
     const flat = session.io.written.join("");
 
-    assert.match(flat, /mode set to confirm/);
+    assert.match(flat, /操作权限已设为逐项确认（confirm）/);
     assert.match(flat, /allowed run_shell for this session/);
     assert.match(flat, /denied write_file for this session/);
     assert.match(flat, /allowed tools: run_shell/);
@@ -332,6 +336,34 @@ test("a first run can leave from the connection page without a session", async (
   }
 });
 
+test("first-run keyboard selection opens only the requested offline demo and shows localised help", async () => {
+  const session = scripted(["/help", "/exit"], { configured: false });
+  const io: TuiIo = {
+    ...session.io,
+    choose: async request => {
+      const menu = createChoice(request);
+      assert.equal(menu.welcome, true);
+      assert.match(menu.rows(72).join("\n"), /离线演示/);
+      assert.equal(menu.key({ kind: "char", text: "o" }).kind, "continue");
+      const answer = menu.key({ kind: "enter" });
+      assert.deepEqual(answer, { kind: "done", id: "o" });
+      return answer.id;
+    },
+  };
+
+  try {
+    assert.equal(await handleTui(session.ctx, io, unusedRunner()), 0);
+    const output = session.io.written.join("");
+    assert.match(output, /fixture/);
+    assert.match(output, /\/compact.*压缩/);
+    assert.match(output, /\/allow <tool>.*本次会话/);
+    assert.doesNotMatch(output, /No provider|starting offline/);
+    assert.equal(session.ctx.readFile(join(session.root, "home", ".trylo", "providers.json")), undefined);
+  } finally {
+    rmSync(session.root, { recursive: true, force: true });
+  }
+});
+
 test("/connect saves a declared connection through the form", async () => {
   const script = [
     "/connect",
@@ -388,6 +420,40 @@ test("the connection draft survives an invalid address and cancellation writes n
     assert.doesNotMatch(output, /private-test-value/);
     assert.equal(session.ctx.readFile(join(session.root, "home", ".trylo", "providers.json")), undefined);
   } finally { rmSync(session.root, { recursive: true, force: true }); }
+});
+
+test("readline owns each field prompt and both secret entries are announced without echo", async () => {
+  const session = scripted(["Lab", "", "https://example.invalid/v1", "b", "manual-model", "", "s", ""]);
+  const prompts: string[] = [];
+  const actions = ["edit", "secret"];
+  const io: TuiIo = {
+    ...session.io,
+    choose: async () => actions.shift(),
+    readLine: async prompt => {
+      prompts.push(prompt ?? "");
+      return session.ctx.readLine();
+    },
+  };
+  const secrets: string[] = [];
+  const ctx: CliContext = {
+    ...session.ctx,
+    readSecret: async () => {
+      secrets.push(session.io.written.at(-1) ?? "");
+      return "private-test-value";
+    },
+  };
+
+  try {
+    assert.equal(await runConnectForm(ctx, io, "add"), undefined);
+    assert.match(prompts[0] ?? "", /连接名称/);
+    assert.match(prompts[3] ?? "", /地址类型/);
+    assert.match(prompts[6] ?? "", /凭据来源/);
+    assert.equal(secrets.length, 2);
+    for (const prompt of secrets) assert.match(prompt, /API Key.*不回显/);
+    assert.doesNotMatch([...session.io.written, ...prompts].join(""), /private-test-value/);
+  } finally {
+    rmSync(session.root, { recursive: true, force: true });
+  }
 });
 
 test("saving a connection without using it leaves the default selection alone", async () => {

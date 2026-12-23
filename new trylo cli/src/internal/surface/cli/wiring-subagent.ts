@@ -78,6 +78,8 @@ export type SubagentPorts = {
   readonly provider: ProviderPort;
   /** WP14's late-bound skill fork exit: it must be the tool port itself. */
   readonly toolPort: ToolPort;
+  /** Raw control-tool port (sessions registry) for host-initiated tasks such as the Ultra explorer. */
+  readonly controlTool: ToolPort;
   /** What the loop should run with. */
   readonly tools: ToolPort;
 };
@@ -188,6 +190,7 @@ export function buildSubagentPorts(input: SubagentPortsInput): SubagentPorts {
     runtime,
     provider,
     toolPort: delegateTool,
+    controlTool: controlTools,
     tools,
   };
 }

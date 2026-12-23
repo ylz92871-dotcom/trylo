@@ -45,6 +45,8 @@ export type CliContext = {
   readonly platform?: string;
   /** True when stdin is a terminal, so an empty prompt is a usage error. */
   readonly stdinIsTty: boolean;
+  readonly stdoutIsTty?: boolean;
+  readonly stderrIsTty?: boolean;
   readonly readFile: (absolutePath: string) => string | undefined;
   readonly isDirectory: (absolutePath: string) => boolean;
   /** Filesystem-proven physical path. Absent hosts can prove exact identities only. */
@@ -111,6 +113,7 @@ export type CliContext = {
    * composer and reads lines the way it always did.
    */
   readonly keys?: {
+    readonly onResize?: (redraw: () => void) => void;
     readonly start: (onChunk: (chunk: string) => void) => void;
     readonly suspend: () => void;
     readonly resume: () => void;

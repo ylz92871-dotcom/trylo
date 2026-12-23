@@ -1,5 +1,5 @@
 import { SESSION_RECORD_TYPES, isRuntimeFingerprint, type SessionRecordView } from "../../ports/session.js";
-import { parseEnvelope } from "../../protocol/validate.js";
+import { parseJournalEnvelope } from "../../protocol/validate.js";
 import type { Envelope } from "../../protocol/envelope.js";
 import { contentHashOf } from "../../learning/control/hash.js";
 import { identity, object } from "../../learning/reward/validate.js";
@@ -78,7 +78,7 @@ export function decodeFeedbackSource(view: SessionRecordView, sessionId: string,
 
     if (record.type !== "envelope") continue;
 
-    const parsed = parseEnvelope(record.payload.envelope);
+    const parsed = parseJournalEnvelope(record.payload.envelope);
     if (!parsed.ok) return rejected(`source_envelope_${parsed.code}`, i);
 
     const event = parsed.envelope;
@@ -128,7 +128,15 @@ export function decodeFeedbackSource(view: SessionRecordView, sessionId: string,
 
     if (!isToolReportClose(event.kind, event.payload)) continue;
 
-    if (!requests.has(key)) return rejected("source_response_without_request", i);
+    if (!requests.has(key)) {
+      // Older journals recorded a pre-execution argument rejection as a bare
+      // result. No call was ever exposed, so skipping it preserves the cohort
+      // instead of invalidating the whole session; anything else unpaired is
+      // still treated as source corruption.
+      if (isPreExecutionRejection(event)) continue;
+
+      return rejected("source_response_without_request", i);
+    }
 
     if (request) {
       close(request, event, i, String(event.payload.status));
@@ -140,4 +148,10 @@ export function decodeFeedbackSource(view: SessionRecordView, sessionId: string,
     observedThrough: last, tornTail: view.tornTail, decoder: TOOL_REPORT_DECODER,
     basisHash: contentHashOf({ decoder: TOOL_REPORT_DECODER, records: view.records, cohortThrough }),
     observedRequests: ordered.length, bindings: ordered.map(row => row.binding).filter(row => row.unit.registeredAt <= cohortThrough) } };
+}
+
+/** A refusal that happened before the tool ran; no exposure can exist for it. */
+function isPreExecutionRejection(event: Envelope): boolean {
+  return event.kind === "tool_result" && event.payload.status === "failed"
+    && event.payload.code === "invalid_arguments";
 }

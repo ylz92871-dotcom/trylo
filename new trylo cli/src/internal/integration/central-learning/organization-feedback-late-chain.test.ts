@@ -206,10 +206,29 @@ test("one real late workflow use and correction reach its original producer and 
       priorOutcomes.set(decisionRef, { factId: outcome.factId, unitRef: outcome.value.unitRef });
     }
 
-    const correction = parseWorkflowImprovementFeedback({ ...base,
-      userAssessment: { judgment: "harmed", evidenceRef: "user:late-chain-harmed" }, explanation: "The user says this same use hindered source investigation." });
+    // The CLI creates a new user assessment for the same execution. It cannot
+    // overwrite the original checker observation or assume its quality.
+    const feedbackId = "user:late-chain-harmed";
+    const correction = parseWorkflowImprovementFeedback({ feedbackId, useId, versionId: h.versionId, task: base.task,
+      executionId: base.executionId, exposure: base.exposure, quality: "unknown", followedStepIds: [], evidenceRefs: base.evidenceRefs,
+      userAssessment: { judgment: "harmed", evidenceRef: feedbackId }, explanation: "The user says this same use hindered source investigation." });
 
     assert.ok(correction.ok);
+    const overwrite = await commitWorkflowImprovementRecord(fx.boardRoot, { type: "workflow_improvement_feedback", schemaVersion: 1,
+      feedback: { ...correction.value, feedbackId: base.feedbackId } }, DOMAIN_TEST_NOW);
+    assert.ok(!overwrite.ok);
+    assert.equal(overwrite.code, "workflow_improvement_conflict");
+    const previousId = "user:late-chain-helped";
+    const initial = { ...correction.value, feedbackId: previousId,
+      userAssessment: { judgment: "helped" as const, evidenceRef: previousId }, explanation: "The operator initially found the workflow helpful." };
+    assert.ok((await commitWorkflowImprovementRecord(fx.boardRoot, { type: "workflow_improvement_feedback", schemaVersion: 1,
+      feedback: initial }, DOMAIN_TEST_NOW)).ok);
+    assert.equal((await refresh.refresh({ issueRefs: [h.issueId] }, signal)).status, "ready");
+    const positive = await h.service.read();
+    assert.ok(positive.status === "ready");
+    const previous = positive.projection.feedback.filter(row => row.value.result.kind === "correction"
+      && row.value.result.statement.includes("helped") && row.value.sourceRefs.includes(previousId));
+    assert.equal(previous.length, 2);
     assert.ok((await commitWorkflowImprovementRecord(fx.boardRoot, { type: "workflow_improvement_feedback", schemaVersion: 1,
       feedback: correction.value }, DOMAIN_TEST_NOW)).ok);
     const abort = new AbortController();
@@ -243,8 +262,15 @@ test("one real late workflow use and correction reach its original producer and 
       assert.ok(rows(decisionRef).some(row => row.value.result.kind === "outcome" && row.value.result.state === "observed"
         && row.value.result.attribution === "unknown" && row.value.result.summary.includes("failed")));
       assert.ok(rows(decisionRef).some(row => row.value.result.kind === "correction" && row.value.result.statement.includes("harmed")));
-      const revised = rows(decisionRef).find(row => row.value.result.kind === "outcome" && row.value.unitRef === priorOutcomes.get(decisionRef)!.unitRef)!;
-      assert.equal(revised.value.supersedes, priorOutcomes.get(decisionRef)!.factId, "same U/F correction replaces its prior organization outcome head");
+      const checker = rows(decisionRef).find(row => row.value.result.kind === "outcome" && row.value.unitRef === priorOutcomes.get(decisionRef)!.unitRef)!;
+      assert.equal(checker.factId, priorOutcomes.get(decisionRef)!.factId, "a later opinion cannot rewrite the independent check");
+      const prior = previous.find(row => row.value.decisionRef === decisionRef)!;
+      const corrections = rows(decisionRef).filter(row => row.value.result.kind === "correction");
+      assert.equal(corrections.length, 1, "the earlier positive opinion cannot keep a second vote");
+      const revised = corrections[0]!;
+      assert.equal(revised.value.unitRef, prior.value.unitRef);
+      assert.equal(revised.value.supersedes, prior.factId, "the same use and execution replace the previous operator assessment");
+      assert.ok(revised.value.sourceRefs.includes(feedbackId) && !revised.value.sourceRefs.includes(previousId));
     }
 
     assert.ok(h.newer.every(ref => !rows(ref).some(row => row.value.result.kind === "adoption" || row.value.result.kind === "outcome"
@@ -290,7 +316,9 @@ test("one real late workflow use and correction reach its original producer and 
     assert.equal((await createRefresh().refresh({ issueRefs: [h.issueId] }, signal)).status, "ready");
     assert.equal((await fx.load()).rewardV2Facts!.length, count, "repeat and restarted refresh must not add facts or samples");
     assert.equal(h.provider.requests.length, 1, "mechanical backfill never buys a planning or worker call");
-    assert.equal(base.feedbackId, correction.value.feedbackId);
+    assert.notEqual(base.feedbackId, correction.value.feedbackId);
+    assert.equal(base.executionId, correction.value.executionId);
+    assert.equal(base.versionId, correction.value.versionId);
     assert.equal(base.useId, correction.value.useId);
     assert.equal(canonicalJson(base.task), canonicalJson(correction.value.task));
   } finally { await h.runtime.close(); }

@@ -1,0 +1,296 @@
+.physical-fields {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  font-variant-numeric: tabular-nums;
+}
+
+.physical-fields__grid {
+  --field-values: clamp(138px, 53cqi, 224px);
+  --field-gap: clamp(5px, 2cqi, 10px);
+  --field-surface: color-mix(in srgb, var(--fg) 5%, transparent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.physical-fields__group {
+  padding-bottom: var(--space-3);
+  min-width: 0;
+}
+
+.physical-fields__group + .physical-fields__group,
+.physical-fields__advanced {
+  border-top: 1px solid var(--border);
+}
+
+.physical-fields__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 42px;
+  font-weight: 600;
+}
+
+.physical-fields__heading h3 {
+  margin: 0;
+  font: inherit;
+}
+
+.physical-fields__distance,
+.physical-fields__status,
+.physical-fields__unit {
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  margin-left: auto;
+}
+
+.physical-fields__group:has(.physical-fields__coordinates input:invalid) .physical-fields__distance {
+  visibility: hidden;
+}
+
+.physical-fields__advice {
+  grid-column: 1 / -1;
+  margin-bottom: var(--space-3);
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--warning-edge);
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.physical-fields__advice > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.physical-fields__advice svg {
+  color: var(--warning);
+}
+
+.physical-fields__advice span {
+  margin-left: auto;
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+
+.physical-fields__advice p {
+  margin: var(--space-1) 0 0;
+}
+
+@container (width < 548px) {
+  .physical-fields__advice[data-placement='position'] {
+    grid-row: 2;
+  }
+}
+
+/* Do not display advice based on an earlier valid value during an incomplete edit. */
+.physical-fields__group:has(input:invalid) ~ .physical-fields__advice,
+.physical-fields__row:not(:has(input:invalid)) > .physical-fields__recovery {
+  display: none;
+}
+
+.physical-fields__recovery {
+  grid-column: 1 / -1;
+  color: var(--danger);
+  font-size: var(--text-xs);
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+
+.physical-fields__row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) var(--field-values) 23px;
+  column-gap: var(--field-gap);
+  min-height: 36px;
+  color: var(--fg-muted);
+}
+
+.physical-fields__unit {
+  margin: 0;
+}
+
+.physical-fields__coordinates,
+.physical-fields__options {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
+.physical-fields__axis,
+.physical-fields__row > input[type='number'] {
+  height: 28px;
+  background: var(--field-surface);
+  border-radius: var(--radius-sm);
+}
+
+.physical-fields__axis {
+  display: flex;
+  align-items: center;
+  padding-left: 7px;
+  font-size: var(--text-xs);
+  cursor: text;
+}
+
+.physical-fields input[type='number'] {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 8px 0 3px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--fg);
+  border: 0;
+  outline: none;
+  appearance: textfield;
+}
+
+.physical-fields__axis input[type='number'] {
+  background: transparent;
+}
+
+.physical-fields input::-webkit-inner-spin-button {
+  appearance: none;
+}
+
+.physical-fields__axis:has(input:enabled):hover,
+.physical-fields__row > input[type='number']:enabled:hover {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+
+.physical-fields__axis:focus-within,
+.physical-fields__row > input[type='number']:focus {
+  background: var(--surface-card);
+  outline: 1.5px solid var(--mode-accent);
+  outline-offset: 0;
+}
+
+.physical-fields__axis:has(input:invalid),
+.physical-fields__row > input[type='number']:invalid {
+  outline: 1.5px solid var(--danger);
+}
+
+.physical-fields__advanced > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.physical-fields__advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.physical-fields__advanced svg {
+  color: var(--fg-muted);
+}
+
+.physical-fields__advanced[open] svg {
+  transform: rotate(90deg);
+}
+
+.physical-fields__advanced > summary:hover,
+.physical-fields__row:focus-within {
+  color: var(--fg);
+}
+
+.physical-fields__advanced > summary:hover :is(svg, .physical-fields__status) {
+  color: var(--mode-accent);
+}
+
+.physical-fields__content {
+  padding-bottom: var(--space-3);
+}
+
+.physical-fields__options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.physical-fields input[type='checkbox'] {
+  justify-self: start;
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  accent-color: var(--mode-accent);
+  cursor: pointer;
+}
+
+.physical-fields input[type='checkbox']:focus-visible,
+.physical-fields__advanced > summary:focus-visible {
+  outline: 2px solid var(--mode-accent);
+  outline-offset: 2px;
+}
+
+.physical-fields:disabled {
+  opacity: 1;
+}
+
+.physical-fields:disabled label,
+.physical-fields input:disabled {
+  cursor: default;
+}
+
+@container (max-width: 272px) {
+  .physical-fields__grid {
+    --field-values: 51cqi;
+    --field-gap: 4px;
+  }
+
+  .physical-fields__row {
+    grid-template-columns: minmax(0, 1fr) var(--field-values) 20px;
+    font-size: var(--text-xs);
+  }
+}
+
+@container (max-width: 260px) {
+  .physical-fields__row:has(.physical-fields__coordinates) {
+    grid-template-columns: minmax(0, 1fr) 20px;
+    row-gap: 3px;
+    padding-block: 4px;
+  }
+
+  .physical-fields__row:has(.physical-fields__coordinates) > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (min-width: 548px) {
+  .physical-fields__grid {
+    --field-values: clamp(132px, 24cqi, 232px);
+    --field-gap: 6px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: clamp(24px, 4cqi, 44px);
+  }
+
+  .physical-fields__group + .physical-fields__group {
+    border-top: 0;
+  }
+}
+
+@container (max-width: 324px) or (548px <= width <= 694px) {
+  .physical-fields__axis {
+    padding-left: 3px;
+  }
+
+  .physical-fields__axis input[type='number'] {
+    padding-inline: 1px 3px;
+    font-size: var(--text-xs);
+  }
+}

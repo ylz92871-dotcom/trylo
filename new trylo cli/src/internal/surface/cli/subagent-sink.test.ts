@@ -3,7 +3,6 @@ import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ExecutionProgressError } from "../../ports/execution-progress.js";
 import type { SessionPort } from "../../ports/session.js";
 import type { Envelope, JsonObject } from "../../protocol/envelope.js";
 import { createSubagentJournalSink } from "./subagent-sink.js";
@@ -56,11 +55,8 @@ function observation(member: string, text: string, kind = "text", round = 1, id 
   return { subagentId: member, round, observation: { id, round, kind, text } };
 }
 
-function expectFailure(error: unknown, code: string): boolean {
-  assert.ok(error instanceof ExecutionProgressError);
-  assert.equal(error.stage, "subagent");
-  assert.equal(error.code, code);
-  return true;
+async function expectFailure(result: Awaited<ReturnType<ReturnType<typeof createSubagentJournalSink>["flush"]>>, code: string) {
+  assert.deepEqual(result, { ok: false, code });
 }
 
 for (const kind of ["text", "thinking"]) {
@@ -177,11 +173,11 @@ test("128 independent pending events still exhaust the bounded queue explicitly"
   const sink = createSubagentJournalSink({ session: storage.session, sessionId: "session", turnId: "turn", now: () => 0 });
   for (let index = 0; index < 129; index += 1) sink.onEvent("subagent_update", { subagentId: "a", message: `independent ${index}` }, "root");
   storage.release();
-  await assert.rejects(sink.flush(), error => expectFailure(error, "subagent_write_queue_full"));
+  await expectFailure(await sink.flush(), "subagent_write_queue_full");
   assert.equal(storage.records.length, 128, "already accepted events must drain even after overflow");
 });
 
-test("append result failure remains an ExecutionProgressError and flush drains accepted events", async () => {
+test("append result failure returns a failure outcome to the host and flush drains accepted events", async () => {
   let appends = 0;
   const session = withAppend(async () => {
     appends += 1;
@@ -191,8 +187,8 @@ test("append result failure remains an ExecutionProgressError and flush drains a
 
   sink.onEvent("subagent_spawn", { subagentId: "a" }, "root");
   sink.onEvent("subagent_end", { subagentId: "a", status: "failed" }, "root");
-  await assert.rejects(sink.flush(), error => expectFailure(error, "disk_full"));
-  await assert.rejects(sink.flush(), error => expectFailure(error, "disk_full"));
+  await expectFailure(await sink.flush(), "disk_full");
+  await expectFailure(await sink.flush(), "disk_full");
   assert.equal(appends, 2);
 });
 
@@ -205,14 +201,14 @@ test("real filesystem append rejection remains an explicit session_append_threw 
   });
   const sink = createSubagentJournalSink({ session, sessionId: "session", turnId: "turn", now: () => 0 });
   sink.onEvent("subagent_end", { subagentId: "a", status: "failed" }, "root");
-  await assert.rejects(sink.flush(), error => expectFailure(error, "session_append_threw"));
+  await expectFailure(await sink.flush(), "session_append_threw");
 });
 
 test("a synchronous append throw is captured for flush rather than escaping the observer", async () => {
   const session = withAppend(() => { throw new Error("synchronous storage failure"); });
   const sink = createSubagentJournalSink({ session, sessionId: "session", turnId: "turn", now: () => 0 });
   assert.doesNotThrow(() => sink.onEvent("subagent_end", { subagentId: "a", status: "failed" }, "root"));
-  await assert.rejects(sink.flush(), error => expectFailure(error, "session_append_threw"));
+  await expectFailure(await sink.flush(), "session_append_threw");
 });
 
 test("events arriving as a writer becomes idle are included in flush", async () => {

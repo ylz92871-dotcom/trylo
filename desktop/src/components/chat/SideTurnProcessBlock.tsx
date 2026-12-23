@@ -4,6 +4,7 @@ import { compactionNoticePresentation } from './CompactionCard';
 import { ViewedImageStrip } from './ViewedImagePreview';
 import { isViewImageTool } from '../../tooling/use-workspace-image-url';
 import { toolEventTargetLabel, toolEventVerb } from './tool-event-presentation';
+import { isSubagentSpawnCall } from './orchestration-tools';
 import { useStreamedText } from './use-streamed-text';
 import { targetResultFactsOf, type TargetResultFacts } from '../../tooling/classifiers/windows-mcp-classifier';
 import type { SideBlockEntry } from './reasoning-turn-projection';
@@ -78,14 +79,15 @@ function takeoverBadgeLabel(entries: readonly SideProcessEntry[]): string | null
 
 function toolTargetText(tool: ToolMessage): string {
   const input = tool.input;
-  const raw =
-    input?.['command'] ??
-    input?.['file_path'] ??
-    input?.['path'] ??
-    input?.['pattern'] ??
-    input?.['query'] ??
-    input?.['url'] ??
-    input?.['prompt'];
+  const raw = isSubagentSpawnCall(tool)
+    ? input?.['taskName'] ?? input?.['prompt']
+    : input?.['command'] ??
+      input?.['file_path'] ??
+      input?.['path'] ??
+      input?.['pattern'] ??
+      input?.['query'] ??
+      input?.['url'] ??
+      input?.['prompt'];
   const fallback = toolEventTargetLabel(tool);
   const candidate = typeof raw === 'string' && raw.trim() ? raw.trim() : fallback;
   if (!candidate || candidate === '{}') return '';
@@ -397,11 +399,13 @@ function executionSummaryLabel(tools: readonly ToolMessage[], thoughts: readonly
       const onlyVerb = verbs[0]!;
       if (onlyVerb === '执行') return `运行了 ${tools.length} 次命令`;
       if (onlyVerb === '查看图片') return `查看了 ${tools.length} 张图片`;
+      if (onlyVerb === '委派') return `委派了 ${tools.length} 个子任务`;
       return `已${onlyVerb} ${tools.length} 项`;
     }
     const phrase = (verb: string, first: boolean): string => {
       if (verb === '执行') return first ? '已运行命令' : '运行了命令';
       if (verb === '查看图片') return first ? '已查看图片' : '查看了图片';
+      if (verb === '委派') return first ? '已委派子智能体' : '委派了子智能体';
       return first ? `已${verb}文件` : `${verb}了文件`;
     };
     const firstPhrase = phrase(verbs[0]!, true);

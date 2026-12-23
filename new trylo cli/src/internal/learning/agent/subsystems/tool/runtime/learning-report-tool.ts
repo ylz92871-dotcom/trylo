@@ -10,7 +10,13 @@ import { readToolUsageGuidance } from "./usage-lessons.js";
 
 const NAME = "tool_learning_report";
 const BINDING: ToolBinding = {
-  name: NAME, description: "Before choosing or revising a tool, operation=context with report:{query?:capability or tool ID,versionId?:asset version} retrieves scoped usage proposals and attributed feedback; check applicability before following them. Report meaningful tool opportunities or task feedback using actual call IDs. When the mounted catalog lacks a suitable capability before any call, report opportunity with toolCallIds:[] and explain the gap; the host must bind its actual captured catalog. This is a research hypothesis, not proven absence or a task oracle; do not make an unrelated call for evidence. Returned execution is not proven quality. operation=uses lists this session's version/use IDs. operation=opportunity takes report:{kind:opportunity,need,reason,tool?,toolCallIds,existingCapability:insufficient|configuration_sufficient|unknown,expectedBenefit?}. operation=feedback takes report:{versionId,useIds,situation,evidenceRefs,outcome:solved|partial|unsolved|unknown,attribution:implementation|usage|configuration|environment|unknown,summary,recommendation:retain|change_usage|improve|replace|avoid|unknown,observedMetrics?,baselineMetrics?}. Do not report every success. Reports cannot supply host task/catalog facts, approve, activate or stop a production tool.",
+  name: NAME,
+  description: "operation=context with report:{query?:capability or tool ID,versionId?:asset version} retrieves scoped usage proposals and attributed feedback; check applicability before following them. "
+    + "For a capability missing from the mounted catalog, always include toolCallIds:[] and omit tool. This also applies after unrelated reads. The host binds its actual catalog as research evidence. "
+    + "When reporting a problem with a mounted tool, use its exact name and cite only relevant actual call IDs. Returned execution alone does not prove quality. "
+    + "operation=uses lists this session's version/use IDs. operation=opportunity takes report:{kind:opportunity,need,reason,tool?,toolCallIds,existingCapability:insufficient|configuration_sufficient|unknown,expectedBenefit?}. "
+    + "operation=feedback takes report:{versionId,useIds,situation,evidenceRefs,outcome:solved|partial|unsolved|unknown,attribution:implementation|usage|configuration|environment|unknown,summary,recommendation:retain|change_usage|improve|replace|avoid|unknown,observedMetrics?,baselineMetrics?}. "
+    + "Report only meaningful opportunities or feedback. Reports cannot supply host task/catalog facts or authorize changes to a production tool.",
   sideEffect: "read_only", needsApproval: false, parallelSafe: false, timeoutMs: 10_000,
   outputLimits: { maxBytes: 12_000, maxLines: 100 },
   parameters: { type: "object", required: ["operation"], additionalProperties: false, properties: {
@@ -45,7 +51,7 @@ export function createToolLearningReportTools(options: Options): ToolPort {
       if (operation === "context") {
         if (report.query !== undefined && (typeof report.query !== "string" || report.query.length > 512)) return failure("invalid_tool_learning_report");
 
-        const usage = await readToolUsageContext(options.boardRoot, options.workspaceId, report.query);
+        const usage = await readToolUsageContext(options.boardRoot, options.workspaceId, report.query, options.workspaceId);
         if (!usage.ok) return failure(usage.code);
 
         if (report.versionId === undefined) return result({ guidance: usage.guidance, feedback: usage.feedback, relevance: usage.relevance });

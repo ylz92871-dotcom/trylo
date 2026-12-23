@@ -6,6 +6,9 @@ import { createExperienceRuntime } from "../orchestration/experience-runtime.js"
 import { reviseExperience } from "./experience-revision.js";
 import type { ExperienceModelPort } from "../experience-port.js";
 import { correctExperience } from "./experience-correction.js";
+import { LEARNING_SWITCH_METHOD, type MethodLearningSwitch } from "./learning-switch.js";
+
+export { LEARNING_SWITCH_METHOD, type MethodLearningSwitch } from "./learning-switch.js";
 
 /**
  * 方法子系统的组合根。
@@ -26,14 +29,9 @@ import { correctExperience } from "./experience-correction.js";
  */
 
 /**
- * 开关的唯一取值。
- *
- * 闭集只有一个成员，因为 M2 只有方法这一个子系统：将来若出现第二个，这里是
- * 一行联合类型，而不是一个布尔。
+ * 开关的唯一取值由 `learning-switch.ts` 定义；这里只消费与 re-export，
+ * 参数解析层 import 纯常量时不必拉起整个方法子系统组合根。
  */
-export const LEARNING_SWITCH_METHOD = "method";
-
-export type MethodLearningSwitch = typeof LEARNING_SWITCH_METHOD;
 
 /**
  * 这个值开不开方法学习。

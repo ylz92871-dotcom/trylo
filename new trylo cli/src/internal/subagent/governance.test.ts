@@ -49,8 +49,8 @@ test("SA-4 治理：并发上限硬顶，超出限制直接拒绝，防止派生
   assert.equal(tracker.getActiveCount(), 0);
 });
 
-test("SA-4 治理：Token 预算硬顶，超额消耗中止子代理，主任务不受牵连", async () => {
-  const governance = new SubagentGovernanceTracker({ tokenBudget: 500 });
+test("SA-4 治理：用量只累计不设硬顶，子代理不会被 token 预算中止", async () => {
+  const governance = new SubagentGovernanceTracker({ timeoutMs: 0 });
   const runtime = new SubagentRuntime({
     tools: createMockTools(),
     governance,
@@ -65,23 +65,20 @@ test("SA-4 治理：Token 预算硬顶，超额消耗中止子代理，主任务
     permissions: {
       allowedTools: [],
     },
-    governance: {
-      tokenBudget: 500,
-    },
     worker: async (ctx) => {
-      // Step 1: consume 200 tokens (allowed)
+      // 用量只是事实：超过旧上限也不中止，任务应正常完成。
       ctx.recordUsage(100, 100);
-
-      // Step 2: consume 400 more tokens (total 600 > 500, must trigger budget exhaustion)
       ctx.recordUsage(200, 200);
-      return "should_not_reach_here";
+      return "completed past former cap";
     },
   });
 
   const res = await handle.wait();
 
-  assert.equal(res.status, "failed");
-  assert.equal(res.error?.code, "token_budget_exhausted");
+  assert.equal(res.status, "completed");
+  assert.equal(res.usage.inputTokens, 300);
+  assert.equal(res.usage.outputTokens, 300);
+  assert.equal(res.budget?.tokenLimit, undefined);
   assert.equal(governance.getActiveCount(), 0); // slot cleaned up
 });
 

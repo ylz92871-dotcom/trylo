@@ -78,7 +78,7 @@ test("host durable composition: the real workspace write follows its fsynced int
 });
 
 for (const failureType of ["effect_issued", "effect_committed", "terminal"] as const) {
-  test("host durable composition: " + failureType + " write failure is visible and cannot print a completed result", async () => {
+  test("host durable composition: " + failureType + " write failure degrades to a warning and the turn still completes", async () => {
     const fx = fixture();
     try {
       await start(fx.store);
@@ -90,23 +90,35 @@ for (const failureType of ["effect_issued", "effect_committed", "terminal"] as c
       };
       const result = await executeTurn({ ...fx.input, session });
 
-      assert.equal(isTurnFailure(result), true);
+      assert.equal(isTurnFailure(result), false, "a journal write failure must not fail the running turn");
 
-      if (!isTurnFailure(result)) return;
+      if (isTurnFailure(result)) return;
 
-      assert.equal(result.exitCode, 52);
-      assert.match(result.message, /execution_progress_failed.*disk_full/);
-      assert.equal(fx.output.some(line => line.includes('"type":"result"') && line.includes('"status":"completed"')), false);
+      assert.equal(result.exitCode, 0);
+      assert.ok(fx.output.some(line => line.includes('"type":"run_result"') && line.includes('"status":"completed"')),
+        "the completed answer is still reported");
 
-      if (failureType === "effect_issued") assert.equal(existsSync(join(fx.root, "fixture-output.txt")), false);
+      if (failureType === "terminal") {
+        assert.ok(result.warnings.some(warning => warning.includes("session_append_failed:terminal:disk_full")),
+          "the unwritten terminal record is reported, never swallowed");
+      } else {
+        assert.ok(fx.output.some(line => line.includes('"type":"warning"') && line.includes("progress_not_saved")
+          && line.includes("disk_full")), "the degraded journal is announced to the user");
+      }
+
+      if (failureType === "effect_issued") {
+        assert.equal(existsSync(join(fx.root, "fixture-output.txt")), false,
+          "a tool whose intent could not be recorded is not executed");
+      }
 
       if (failureType === "terminal") assert.equal(existsSync(join(fx.root, "fixture-output.txt")), true);
 
-      const beforeRetry = await fx.store.readRecords();
-      const second = await executeTurn({ ...fx.input, session, turnId: "t-next" });
+      const next = await executeTurn({ ...fx.input, session, turnId: "t-next" });
 
-      assert.equal(isTurnFailure(second), true, "a durability failure must close this opened session");
-      assert.deepEqual(await fx.store.readRecords(), beforeRetry, "retry must not append facts or execute tools");
+      assert.equal(isTurnFailure(next), false, "a degraded journal does not close the session");
+      const after = await fx.store.readRecords();
+
+      assert.equal(after.ok, true, "the session remains readable for the next turn");
     } finally {
       await fx.store.release();
       rmSync(fx.root, { recursive: true, force: true });

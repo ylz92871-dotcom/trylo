@@ -15,7 +15,7 @@ export async function* translateBody(
     try {
       await reader.cancel();
     } catch {
-      /* A just-completed read may already have released the lock. */
+      // A finished or errored reader has already released transport ownership.
     }
   });
 }
@@ -29,13 +29,20 @@ async function* decodeBody(
   const translator = createOpenAiTranslator();
   const decoder = new TextDecoder();
   let buffer = "";
-  let sawAny = false;
   let heldFinish: Extract<ProviderEvent, { type: "finish" }> | undefined;
   const observation = observeReturn === true ? createOpenAiReturnObservation() : undefined;
   let doneFrame = false;
   let finishDeadline: AbortSignal | undefined;
   let finishTailTimedOut = false;
   let bodyClosed = false;
+
+  const onAbort = (): void => {
+    void reader.cancel(signal.reason).catch(() => {
+      // An errored reader delivers its failure through the pending read.
+    });
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
 
   try {
     stream: for (;;) {
@@ -67,7 +74,6 @@ async function* decodeBody(
             // must not leave the completed model turn looking like thinking.
             // This deadline never applies while the model is still generating.
             finishDeadline = AbortSignal.timeout(1_000);
-            sawAny = true;
             continue;
           }
 
@@ -78,7 +84,6 @@ async function* decodeBody(
             continue;
           }
 
-          sawAny = true;
           yield event;
 
           // Do not complete buffered tool fragments or accept later finish
@@ -91,9 +96,8 @@ async function* decodeBody(
   } catch (error) {
     bodyClosed = true;
 
-    // Past headers: an interrupted body is unknown-state, not retryable.
-    // A finish that already arrived still counts — the provider did conclude.
-    if (heldFinish !== undefined) {
+    // A received finish is authoritative even if the accounting tail drops.
+    if (heldFinish !== undefined && !signal.aborted) {
       yield heldFinish;
     }
 
@@ -107,6 +111,7 @@ async function* decodeBody(
 
     return;
   } finally {
+    signal.removeEventListener("abort", onAbort);
     try {
       if (!bodyClosed) {
         try {
@@ -126,28 +131,19 @@ async function* decodeBody(
   if (finishTailTimedOut) yield { type: "warning", code: "stream_finish_tail_timeout",
     message: "Provider finished but did not close its stream; usage includes only received frames." };
 
-  if (heldFinish === undefined) {
-    for (const event of translator.complete()) {
-      sawAny = true;
-      yield event;
-    }
-  } else {
-    // The finish already closed everything the translator tracks, so there
-    // is nothing left for complete() to settle — emitting it would only
-    // invent block closures the loop never saw open.
-    yield observation?.finish(heldFinish, !signal.aborted && !finishTailTimedOut
-      && (doneFrame || bodyClosed) && buffer.trim().length === 0) ?? heldFinish;
-  }
-
-  if (!sawAny) {
+  if (signal.aborted || heldFinish === undefined) {
     yield {
       type: "error",
-      class: "protocol",
+      class: signal.aborted ? "cancelled" : "protocol",
       retryable: false,
       phase: "after_stream_started",
-      message: "empty_stream",
+      message: signal.aborted ? "cancelled" : "stream_missing_finish_reason",
     };
+    return;
   }
+
+  yield observation?.finish(heldFinish, !finishTailTimedOut && (doneFrame || bodyClosed)
+    && buffer.trim().length === 0) ?? heldFinish;
 }
 
 /** Retain a fixed transport code, never a raw exception, endpoint or header. */

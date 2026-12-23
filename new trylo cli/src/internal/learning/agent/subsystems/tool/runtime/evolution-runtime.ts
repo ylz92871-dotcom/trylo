@@ -21,6 +21,13 @@ export type ToolEvolutionOutcome =
   | { readonly kind: "failed"; readonly code: string; readonly message: string; readonly attempts: number; readonly verification?: ToolEvolutionVerification; readonly rejectionCode?: string }
   | { readonly kind: "cancelled"; readonly attempts: number };
 
+export type UnverifiedToolGeneration = {
+  readonly request: ToolEvolutionRequest;
+  readonly candidate: ToolEvolutionCandidate;
+  readonly generationAttempt: number;
+  readonly generatedAt: string;
+};
+
 export type ToolEvolutionRuntimeOptions = {
   readonly runner: ToolRunnerPort;
   readonly verifier: ToolEvolutionVerifier;
@@ -31,6 +38,8 @@ export type ToolEvolutionRuntimeOptions = {
   readonly requirements?: readonly ToolEvolutionRequirement[];
   /** Read the already-bound original grant; never issue or refresh resources here. */
   readonly generationAllowance?: () => Promise<ToolEvolutionGenerationAllowance | undefined>;
+  /** Only a funded job host can retain source for a later local verification. */
+  readonly retainUnverified?: (input: UnverifiedToolGeneration, signal: AbortSignal) => Promise<{ readonly ok: boolean }>;
 };
 
 /** The worker proposes; the execution adapter checks; only the existing Board archives assets. */
@@ -72,6 +81,15 @@ export function createToolEvolutionRuntime(options: ToolEvolutionRuntimeOptions)
           failure = accepted.message;
           last = accepted.verification;
           continue;
+        }
+
+        if (!signal.aborted && accepted.kind === "failed" && accepted.code === "verification_unavailable"
+          && accepted.verification?.permissionBlocked === undefined && options.retainUnverified !== undefined) {
+          const retain = options.retainUnverified;
+          const retained = await invokePort(() => retain({ request, candidate: candidate.value, generationAttempt: attempt,
+            generatedAt: new Date(options.now()).toISOString() }, signal));
+          if (signal.aborted) return { kind: "cancelled", attempts: attempt };
+          if (!retained.ok || !retained.value.ok) return { ...accepted, rejectionCode: "verification_checkpoint_unavailable" };
         }
 
         return accepted;

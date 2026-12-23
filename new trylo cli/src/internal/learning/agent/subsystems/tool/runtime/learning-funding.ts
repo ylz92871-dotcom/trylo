@@ -9,14 +9,16 @@ import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { toolLearningJobId } from "../domain/evolution/pipeline.js";
 import { pipelineFailure } from "./pipeline-assets.js";
 import { toolLearningFundingIdentity, toolLearningFundingClaimId, toolLearningFundingClaimMatches } from "../domain/evolution/funding-identity.js";
-import { toolFundingInquiryFromBoard, toolFundingOriginFromBoard } from "./tool-funding-origin.js";
+import { toolCentralDispatchFailure, toolFundingInquiryFromBoard, toolFundingOriginFromBoard, toolLearningCentralRoot } from "./tool-funding-origin.js";
 import { planForJob } from "./pipeline-records.js";
 import { toolCentralSemanticFingerprint } from "./central-source.js";
 import type { CentralLearningSourceContext } from "../../../../control/source-context.js";
+import type { ManagedToolStage } from "./central-learning.js";
 
 export type ManagedToolFundingBinding = { readonly issueId: string; readonly grantId: string; readonly budgetId: string;
   readonly expectedIssueRevision: number;
   readonly semanticFingerprint?: string;
+  readonly evidenceBaseline?: ManagedToolStage;
   readonly centralSourceContext?: CentralLearningSourceContext;
   /** A stage envelope is derived from canonical spend; it carries no mutable balance. */
   readonly stage?: { readonly chargedAtStart: CentralLearningResources; readonly allowance: CentralLearningAllowance } };
@@ -101,8 +103,8 @@ export function createToolLearningFunding(options: Options) {
         const root = inquiry ? toolFundingInquiryFromBoard(loaded.state, plan, parentJobId, parent.attempt) : toolFundingOriginFromBoard(loaded.state, plan);
         if (!root.ok) return root;
 
-        if (options.managedBinding === undefined && loaded.state.centralLearningBudgets?.some(item => item.scope === (options.centralScope ?? options.scope))) {
-          return pipelineFailure("tool_central_dispatch_required", "An active central root requires its exact managed stage dispatcher");
+        if (options.managedBinding === undefined && toolLearningCentralRoot(loaded.state, options.centralScope ?? options.scope) !== undefined) {
+          return toolCentralDispatchFailure();
         }
 
         const existingOnly = parentJobId !== originJobId || plan.fundingOrigin !== undefined || plan.researchOrigin !== undefined || options.managedBinding !== undefined;

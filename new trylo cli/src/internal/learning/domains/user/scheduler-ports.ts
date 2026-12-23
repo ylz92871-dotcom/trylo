@@ -125,11 +125,15 @@ export type LedgerWriteResult =
  * 后台读取原账，在线读取可选投影。支持私密删除的宿主把读取代次绑定到后续写入。
  * 删除仍由用户学习宿主协调。写入失败通过结果传达，以便用户任务继续。
  */
+export const USER_LEDGER_APPEND_CONFLICT = "ledger_append_precondition_changed";
+
 export type LedgerPort = {
   readonly read: () => LedgerReadResult;
   readonly readOnline?: () => LedgerReadResult;
   readonly isCurrent?: (generation: string) => boolean;
-  readonly append: (records: readonly UserLearningRecord[], generation?: string) => LedgerWriteResult;
+  /** A guarded append verifies its source against the same snapshot the writer is about to extend. */
+  readonly append: (records: readonly UserLearningRecord[], generation?: string,
+    accepts?: (current: readonly UserLearningRecord[]) => boolean) => LedgerWriteResult;
 };
 
 export type UserLearningPorts = {
@@ -174,6 +178,19 @@ export function createLocalWorkOrderPort(granted: boolean, chars: number): WorkO
   };
 }
 
+/** Runtime capture and delivery each append one indivisible batch. A retry
+ * must not revive an old explicit default or double the same confirmed send. */
+export function replayedUserWrite(incoming: readonly UserLearningRecord[], current: readonly UserLearningRecord[]): boolean {
+  const first = incoming[0];
+  if (first?.record === "policy_fielding") {
+    return current.some(row => row.record === "policy_fielding" && row.fielding.receiptId === first.fielding.receiptId
+      && row.fielding.scopeFingerprint === first.fielding.scopeFingerprint);
+  }
+  if (first?.record !== "evidence" || !incoming.some(row => row.record === "explicit_policy_change")) return false;
+  return current.some(row => row.record === "evidence" && row.evidence.id === first.evidence.id
+    && row.evidence.source.workspaceId === first.evidence.source.workspaceId);
+}
+
 export type MemoryLedgerOptions = {
   readonly seed?: readonly UserLearningRecord[];
   /** 注入一次读失败，用来在用例里证明「读不到就 fail closed」。 */
@@ -190,10 +207,13 @@ export function createMemoryLedgerPort(options: MemoryLedgerOptions = {}): Ledge
       options.readError === undefined
         ? { ok: true, records: [...records], unreadable: 0 }
         : { ok: false, reason: options.readError },
-    append: (incoming) => {
+    append: (incoming, _generation, accepts) => {
       if (options.writeError !== undefined) {
         return { ok: false, reason: options.writeError };
       }
+      if (accepts !== undefined && !accepts(records)) return { ok: false, reason: USER_LEDGER_APPEND_CONFLICT };
+
+      if (replayedUserWrite(incoming, records)) return { ok: true, appended: 0 };
       records = [...records, ...incoming];
       return { ok: true, appended: incoming.length };
     },

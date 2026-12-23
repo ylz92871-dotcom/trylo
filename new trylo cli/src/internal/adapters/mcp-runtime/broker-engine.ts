@@ -47,7 +47,7 @@ export function createBrokerEngine(input: {
         // Concurrent callers share this connection attempt instead of spawning peers.
         const pending = (async () => {
             const pool = await openMcpPool({ registry: snapshotRegistry(entries.filter(entry => entry.name === name)),
-                cwd: input.cwd, clientFor: input.clientFor ?? createClientForEntry });
+                cwd: input.cwd, clientFor: input.clientFor ?? createClientForEntry, recovery: { now } });
             const server = pool.servers[0];
             if (closed || server === undefined) {
                 await pool.closeAll();
@@ -93,15 +93,8 @@ export function createBrokerEngine(input: {
         if (digest(spec) !== schemaHash)
             return { ok: false, code: "mcp_schema_changed", detail: "Tool definition changed; search and load it again." };
 
-        const result = await server.call(tool, args, timeoutMs, signal);
-        if (!result.ok && ["child_crashed", "not_initialized", "framing"].includes(result.code)) {
-            const prior = states.get(name);
-            states.set(name, { kind: "failed", reason: result.code, retryAt: now() + 30000 });
-            if (prior?.kind === "ready")
-                await prior.pool.closeAll();
-        }
+        return server.call(tool, args, timeoutMs, signal);
 
-        return result; // Never replay an operation whose dispatch may have happened.
     }
 
     async function resource(raw: unknown, signal: AbortSignal): Promise<unknown> {

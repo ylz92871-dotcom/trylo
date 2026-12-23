@@ -1,4 +1,5 @@
 import type { CapabilityDemand, ToolLibrary, ToolLibraryContext, ToolLibraryFilter } from "../index.js";
+import { TOOL_LIBRARY_LIMIT } from "../contracts.js";
 import { libraryFailure } from "../service.js";
 
 /** Register this host adapter in the shared protocol layer. Context comes from the host, never the payload. */
@@ -14,7 +15,7 @@ export function createToolLibraryCommandHandler(library: ToolLibrary) {
     }
 
     if (raw.operation === "resolve" || raw.operation === "configure") {
-      if (!Array.isArray(raw.toolIds) || raw.toolIds.length > 256 || !raw.toolIds.every((id): id is string => typeof id === "string")) return libraryFailure("invalid_selection", "toolIds must be bounded strings");
+      if (!Array.isArray(raw.toolIds) || raw.toolIds.length > TOOL_LIBRARY_LIMIT || !raw.toolIds.every((id): id is string => typeof id === "string")) return libraryFailure("invalid_selection", "toolIds must be bounded strings");
       if (raw.operation === "configure") return library.configure(context, raw.toolIds);
       const result = await library.resolve(context, raw.toolIds);
       return result.ok ? { ok: true, value: { references: result.value.references, rejected: result.value.rejected } } : result;

@@ -53,6 +53,10 @@ export type ProviderMessage = {
   readonly attachments?: ReadonlyArray<ProviderImageAttachment>;
   /** Byte-free references resolved at the composition boundary before send. */
   readonly imageReferences?: ReadonlyArray<ImageReference>;
+  /** Marks the synthetic user message that carries tool-result images. Its
+   * images are observations, not the user's words: a payload budget may omit
+   * older ones. Absent on user-authored messages, whose images are protected. */
+  readonly toolResultImages?: true;
   /** Required when role is "tool": which call this result answers. */
   readonly toolCallId?: string;
   /** Assistant messages that requested tools carry them here. */

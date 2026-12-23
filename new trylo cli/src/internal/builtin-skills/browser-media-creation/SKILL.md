@@ -7,6 +7,12 @@ description: Create images or videos through a user's web AI account when no sui
 
 Use this workflow for a requested image or video when direct generation tools are unavailable, or the user chooses a web service. A configured API remains a useful direct route; do not replace the user's choice.
 
+## Scope boundary: PPT authoring does not fall back to the browser
+
+While a PPT presentation task is in progress, do **not** open the browser or hand off to a web image site to fill an asset. If the image-generation backend is unconfigured, explicitly disabled, or its authentication fails, skip AI image generation silently and continue the deck with multi-source catalog imagery (`asset-search` / `asset-preview --contact-sheet`) and the WP native primitives. The PPT Plus/Ultra default tier being active does not disable this skill for ordinary non-PPT requests: outside presentation authoring, a direct image or video request may still use this web fallback when that is the only route the user has.
+
+This fallback is never triggered automatically by a missing backend. It applies only to a direct standalone media request, or when the user explicitly chooses a web service.
+
 1. Discover the current browser tool schemas and available generation tools. Do not infer availability from an earlier conversation. Check whether the request needs an image or a video and what output the user needs.
 2. If the service is unknown, use the structured user-question tool to ask which web AI accounts the user already has that can create the requested medium. Offer known accounts only when the user supplied them; otherwise ask for free text. Reuse an answer already in the conversation.
 3. Open the user's chosen service in the built-in browser. If login is required, hand browser control to the user and wait for confirmation that login is complete. Never request passwords, verification codes, cookies or tokens in chat, and do not inspect saved credentials.

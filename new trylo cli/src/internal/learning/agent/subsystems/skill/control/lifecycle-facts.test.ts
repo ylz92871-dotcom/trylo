@@ -25,6 +25,7 @@ function load(approvalRef: string): SkillLoadObservation {
 
 test("lifecycle payload is closed and old Boards preserve unknown rather than a fabricated failure", () => {
   assert.deepEqual(readSkillLifecycleFacts([], scope), { status: "ready", records: [] });
+  assert.equal(isSkillLifecycleObservation({ ...approval, action: ["patch"] }), false);
   assert.equal(isSkillLifecycleObservation({ ...approval, adopted: true }), false);
   assert.equal(isSkillLifecycleObservation({ ...approval, kind: "completed" }), false);
   assert.equal(isSkillLifecycleObservation({ ...approval, pendingRef: "hermes-pending:skills:" }), false);

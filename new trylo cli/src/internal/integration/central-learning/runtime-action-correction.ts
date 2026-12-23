@@ -7,7 +7,7 @@ import { CentralDeliberationError } from "./deliberation-contract.js";
 import { CENTRAL_REFERENCE_SELECTION_CONTRACT_REF, CENTRAL_REFERENCE_SELECTION_CONTRACT_SPEC, createCentralReferenceSelectionCapability,
   isCentralChangeReferenceRejection, readCentralReferenceSelectionCapability, type CentralChangeReferenceRejection } from "./change-reference-contract.js";
 import { centralActionCorrectionOperationId, isCentralActionCorrectionOperation } from "./runtime-action-correction-identity.js";
-import type { CentralActionRejection } from "./runtime-action-rejection.js";
+import { CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON, type CentralActionRejection } from "./runtime-action-rejection.js";
 import { isActionableCentralChangeStructureRejection, type CentralChangeStructureRejection } from "./change-structure-rejection.js";
 import { isCentralChangeInputVersion, usesCentralShortReferenceHandles } from "./change-input-contract.js";
 import { CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON, isCentralCitationRejection,
@@ -27,15 +27,26 @@ const citationInterpretation = "One reassessment after a definite derived-purpos
   + "A typed diagnostic identifies only the original output slot and validation cause; it does not reproduce the rejected quote or supply evidence. "
   + "Use the current action/reference contracts and actual delivered bodies to choose a useful corrected create/revise, a necessary original read, or an accurate wait yourself. "
   + "Never replay the original operation, invent the missing old value or treat this feedback as business evidence or learning gain.";
+const judgmentInterpretation = "One reassessment after the host refused a prior central judgment as new business grounding. No prior action took effect. Preserve its charge. "
+  + "Use original business bodies for citations, additional parents, or new knowledge. Read the advertised source when its original body is missing. "
+  + "A previous central judgment can inform reasoning and continuation. Keep previously accepted grounding, revise the affected claim using actual evidence, or state the precise wait. "
+  + "This feedback supplies no business evidence and does not identify the rejected reference or field.";
 
 type CorrectionKnowledge = { readonly kind: "legacy_reason_only" }
   | { readonly kind: "typed_reference_rejection"; readonly value: CentralChangeReferenceRejection }
   | { readonly kind: "typed_structure_rejection"; readonly value: CentralChangeStructureRejection }
   | { readonly kind: "typed_citation_rejection"; readonly value: CentralCitationRejection };
 
+function correctionInterpretation(reason: CentralActionRejection["reason"], knowledge: CorrectionKnowledge): string {
+  if (reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON) return judgmentInterpretation;
+  if (reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON) return citationInterpretation;
+  return knowledge.kind === "typed_structure_rejection" ? structureInterpretation : interpretation;
+}
+
 function isCorrectionKnowledge(value: unknown, reason: unknown): value is CorrectionKnowledge {
   return fields(value, ["kind"]) && value.kind === "legacy_reason_only"
-      && (reason === "central_learning_change_handle_unbound" || reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON)
+      && (reason === "central_learning_change_handle_unbound" || reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON
+        || reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON)
     || fields(value, ["kind", "value"]) && (value.kind === "typed_reference_rejection" && isCentralChangeReferenceRejection(value.value)
         && (reason === "central_learning_change_handle_unbound" || reason === "central_learning_change_invalid"
           && (value.value.cause === "checkpoint_missing" || value.value.cause === "checkpoint_mismatch"))
@@ -58,6 +69,7 @@ export function centralActionCorrection(state: CentralLearningRuntimeState, hist
       || original.citationRejection !== undefined && !isCentralCitationRejection(original.citationRejection))) return undefined;
 
   if (original.citationRejection !== undefined && original.reason !== CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON) return undefined;
+  if (original.reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON && original.semanticRejection !== undefined) return undefined;
 
   const operationId = centralActionCorrectionOperationId(state.scope, budgetId, original.operation.operationId);
   if (history.operations.some(row => row.operationId === operationId)
@@ -76,8 +88,7 @@ export function centralActionCorrection(state: CentralLearningRuntimeState, hist
     rejectionFactRef: original.rejectionFactRef, rejectionHash: contentHashOf(original.rejection.text),
     reservationId: original.reservationId, reason: original.reason, knowledge,
     referenceContractRef: CENTRAL_REFERENCE_SELECTION_CONTRACT_REF,
-    interpretation: original.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON ? citationInterpretation
-      : original.structureRejection === undefined ? interpretation : structureInterpretation };
+    interpretation: correctionInterpretation(original.reason, knowledge) };
   const feedback: CentralRuntimeMaterial = { ref: `${PREFIX}${contentHashOf([state.scope, budgetId, body])}`,
     kind: "feedback", text: canonicalJson(body), sourceRefs: [original.operation.operationId, original.rejectionRef,
       original.rejectionFactRef, original.reservationId, CENTRAL_REFERENCE_SELECTION_CONTRACT_REF] };
@@ -124,7 +135,7 @@ export function assertCentralActionCorrectionDelivery(request: CentralDeliberati
     || !identity(body.rejectionRef) || !identity(body.rejectionFactRef)
     || !identity(body.reservationId) || typeof body.rejectionHash !== "string" || !/^[a-f0-9]{64}$/.test(body.rejectionHash)
     || body.reason !== "central_learning_change_handle_unbound" && body.reason !== "central_learning_change_invalid"
-      && body.reason !== CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON
+      && body.reason !== CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON && body.reason !== CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON
     || feedback.text !== canonicalJson(body) || feedback.ref !== `${PREFIX}${contentHashOf([request.scope, request.budgetId, body])}`
     || canonicalJson(feedback.sourceRefs) !== canonicalJson([body.originalOperationId, body.rejectionRef,
       body.rejectionFactRef, body.reservationId, body.referenceContractRef])) return fail();
@@ -132,14 +143,13 @@ export function assertCentralActionCorrectionDelivery(request: CentralDeliberati
   const knowledge = body.knowledge;
   if (!isCorrectionKnowledge(knowledge, body.reason)) return fail();
 
-  if (body.interpretation !== (body.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON ? citationInterpretation
-    : knowledge.kind === "typed_structure_rejection" ? structureInterpretation : interpretation)) return fail();
+  if (body.interpretation !== correctionInterpretation(body.reason, knowledge)) return fail();
 
   const original = materials.find(row => row.ref === body.rejectionRef);
   if (original === undefined || contentHashOf(original.text) !== body.rejectionHash) return fail();
 
   if (knowledge.kind === "typed_structure_rejection" || knowledge.kind === "typed_citation_rejection"
-    || body.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON) {
+    || body.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON || body.reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON) {
     let refusal: unknown;
 
     try { refusal = JSON.parse(original.text); } catch { return fail(); }
@@ -155,8 +165,8 @@ export function assertCentralActionCorrectionDelivery(request: CentralDeliberati
     if (knowledge.kind === "typed_citation_rejection" && (!("reservationId" in refusal) || refusal.reservationId !== body.reservationId
       || !("citationRejection" in refusal) || canonicalJson(refusal.citationRejection) !== canonicalJson(knowledge.value))) return fail();
 
-    if (body.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON && knowledge.kind === "legacy_reason_only"
-      && (Object.hasOwn(refusal, "citationRejection") || Object.hasOwn(refusal, "semanticRejection") || Object.hasOwn(refusal, "structureRejection"))) return fail();
+    if (knowledge.kind === "legacy_reason_only" && (Object.hasOwn(refusal, "citationRejection")
+      || Object.hasOwn(refusal, "semanticRejection") || Object.hasOwn(refusal, "structureRejection"))) return fail();
   }
 
   return { feedbackRef: feedback.ref, capabilityRef: descriptor.contractRef, rejectionRef: body.rejectionRef };

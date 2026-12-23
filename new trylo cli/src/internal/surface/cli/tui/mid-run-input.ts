@@ -12,6 +12,7 @@ import {
 import { readMultiLine } from "../multiline.js";
 import type { TuiIo } from "./io.js";
 import type { Composer } from "./composer.js";
+import type { PromptContext } from "./prompt-layout.js";
 
 /**
  * The shell's one line reader, which can also feed a running turn (WP08: C03,
@@ -106,7 +107,7 @@ export type MidRunInput = {
    * The shell's own read. Blocks until a line is spoken, or answers `undefined`
    * at end of input — the same way the prompt's reader always did.
    */
-  readonly takeLine: () => Promise<string | undefined>;
+  readonly takeLine: (context?: PromptContext) => Promise<string | undefined>;
   /** How many words are still owed to the turn in flight; for the queue projection. */
   readonly waiting: () => number;
 };
@@ -298,7 +299,7 @@ export function createMidRunInput(options: MidRunInputOptions): MidRunInput {
       return drained.taken;
     },
 
-    takeLine: async () => {
+    takeLine: async (context) => {
       if (composer !== undefined) {
         // Typeahead from between the prompts comes first, then a fresh
         // composition. End of input is the composer's Ctrl-D on an empty line.
@@ -311,7 +312,7 @@ export function createMidRunInput(options: MidRunInputOptions): MidRunInput {
           return undefined;
         }
 
-        const line = await composer.compose(promptFor());
+        const line = await composer.compose(promptFor(), context);
 
         atPromptStart = true;
 

@@ -81,7 +81,7 @@ function recallCatalog(raw: unknown, scope: string, secrets: readonly string[]):
     && fields(raw.display, ["availableCandidateCards", "shownCandidateCards", "omittedCandidateCards", "descriptionPreviewChars", "interpretation"])
     && [raw.display.availableCandidateCards, raw.display.shownCandidateCards, raw.display.omittedCandidateCards, raw.display.descriptionPreviewChars].every(sequence)
     && raw.display.interpretation === "bounded_retrieval_catalog_not_question_identity_or_answer_adequacy"
-    && ["lexical_then_scope_recency", "semantic_recall"].includes(String(raw.selection)) && raw.relevanceIsNotIdentityOrAdequacy === true
+    && ["lexical_then_scope_recency", "semantic_recall", "conditioned_reference"].includes(String(raw.selection)) && raw.relevanceIsNotIdentityOrAdequacy === true
     && isRedactedTopicData({ ...raw, scope: "[canonical_scope]" }, secrets);
 }
 

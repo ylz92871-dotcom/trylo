@@ -1,5 +1,7 @@
 import { useState, type ReactElement } from 'react'
 import catalog from '../../tooling/tool-catalog.generated.json'
+import { DESIGN_ID, DESIGN_INFO } from '../../tooling/physical-design'
+import { SimulationLauncher } from '../physical-design/SimulationLauncher'
 import type { ToolPackageHealth } from '../../services-host/methods'
 import {
   derivePackageView,
@@ -25,9 +27,10 @@ export interface WorkToolsSettingsProps {
   readonly onSelectBrowser?: (debug: boolean) => void
 }
 
-const GROUPS = ['全部', '办公文档', '浏览器', '电脑控制', 'CAD / EDA', '其他工具'] as const
+const GROUPS = ['全部', '办公文档', '浏览器', '电脑控制', 'CAD / EDA', DESIGN_INFO.group, '其他工具'] as const
 type Group = (typeof GROUPS)[number]
 const INFO: Record<string, { group: Group; description: string }> = {
+  [DESIGN_ID]: DESIGN_INFO,
   officecli: { group: '办公文档', description: '创建、编辑与校验 Word、Excel、PowerPoint 文档。' },
   playwright: { group: '浏览器', description: '网页导航、内容读取、表单交互与截图。' },
   'chrome-devtools': { group: '浏览器', description: '浏览器调试、网络请求检查与性能分析。' },
@@ -72,7 +75,7 @@ function PackageRow({
   const actionState = platform?.actions[item.id]
   const view = connected && pkg ? derivePackageView(pkg, actionState) : null
   const checking = connected && platform.loading && !actionState
-  const core = ['officecli', 'playwright', 'windows-mcp', 'chrome-devtools'].includes(item.id)
+  const core = ['officecli', 'playwright', 'windows-mcp', 'chrome-devtools', DESIGN_ID].includes(item.id)
   const staleService = connected && core && platform?.needsServiceReload === true
   const notInstalled = view?.uiState === 'unusable' && pkg?.state === 'not-installed' && !pkg.builtIn
   const label = checking
@@ -111,7 +114,7 @@ function PackageRow({
         <div className="work-tools__identity">
           <h4>{item.displayName}</h4>
           <span className="work-tools__selection">
-            {['officecli', 'windows-mcp'].includes(item.id)
+            {item.id === DESIGN_ID ? '可用时自动启用' : ['officecli', 'windows-mcp'].includes(item.id)
               ? '默认启用'
               : ['playwright', 'chrome-devtools'].includes(item.id)
                 ? (selected === undefined ? '浏览器工具' : selected ? '当前浏览器' : '备用浏览器')
@@ -143,6 +146,7 @@ function PackageRow({
       <p className="work-tools__description">
         {info?.description ?? '由工具服务提供的扩展工具包。'}
       </p>
+      {item.id === DESIGN_ID && <SimulationLauncher platform={platform} />}
       <div className="work-tools__package-meta">
         <span>{info?.group ?? '其他工具'}</span>
         <span>

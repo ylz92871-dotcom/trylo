@@ -68,6 +68,29 @@ describe("DocumentSynchroniser", () => {
     assert.deepEqual(sent.map((entry) => entry.method), ["textDocument/didOpen", "textDocument/didOpen"]);
   });
 
+  it("orders concurrent updates to the same canonical document", async () => {
+    let releaseOpen: (() => void) | undefined;
+    const opening = new Promise<void>(resolve => { releaseOpen = resolve; });
+    const sent: Array<{ method: string; params: unknown }> = [];
+    const connection = {
+      async sendNotification(method: string, params: unknown): Promise<void> {
+        sent.push({ method, params });
+        if (method === "textDocument/didOpen") await opening;
+      },
+    };
+    const sync = new DocumentSynchroniser("D:/w");
+    const first = sync.push(connection as never, { ...DOC, version: 4 });
+    const second = sync.push(connection as never, { ...DOC, path: "D:/w/src/a.ts", text: "updated" });
+    await Promise.resolve();
+    releaseOpen?.();
+    assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: true }]);
+    assert.deepEqual(sent.map(entry => entry.method), ["textDocument/didOpen", "textDocument/didChange"]);
+    const change = sent[1]?.params as { textDocument: { version: number }; contentChanges: Array<{ text: string }> };
+    assert.equal(change.textDocument.version, 5);
+    assert.equal(change.contentChanges[0]?.text, "updated");
+    assert.equal(sync.heldCount, 1);
+  });
+
   it("forgets everything when the connection is gone", async () => {
     // A new server has never seen these files, so a replayed didChange would ask
     // it to update a document it never opened.

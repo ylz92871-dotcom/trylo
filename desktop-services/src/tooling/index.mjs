@@ -25,6 +25,10 @@ import { createToolProfileService } from './tool-profile-service.mjs';
 import { createViewportBridge } from './browser/viewport-bridge.mjs';
 import { createBrowserObserver } from './browser/browser-observer.mjs';
 import { createNativeBrowserService } from './browser/native-browser-service.mjs';
+import { findVideoRuntime } from './video/runtime.mjs';
+import { DESIGN } from './physical-design/contract.mjs';
+import { designHealth, findDesignRuntime } from './physical-design/runtime.mjs';
+import { createManualSimulation } from './physical-design/manual.mjs';
 import { createModelPreviewService } from './model-preview-service.mjs';
 import { createSoftwareWorkspace, softwareRuntimeEntry } from './software-workspace-service.mjs';
 import { createComputerPreviewStream, resolveComputerPreviewPython } from './computer-control/windows/computer-preview-stream.mjs';
@@ -119,8 +123,13 @@ export function createToolingServices(options = {}) {
     resolveExecutable: () => resolveComputerPreviewPython({ catalog, packages }),
     ...(seam.computerPreview ?? {}),
   });
+  const designRuntime = enableRepositoryTools
+    ? (root, signal) => findDesignRuntime(root, options.localToolRegistryPath, signal)
+    : seam.designRuntime && (root => seam.designRuntime(root));
+  const manual = createManualSimulation({ resolve: designRuntime, emit: emitViewport });
   const macosComputerPermissions = createMacosComputerPermissions({ target, hostEntrypoint: options.hostEntrypoint, ...(seam.macosComputerPermissions ?? {}) });
   const profiles = createToolProfileService({
+    designRuntime,
     platform: target.split('-')[0],
     catalog,
     packages,
@@ -129,6 +138,7 @@ export function createToolingServices(options = {}) {
     storageRoot,
     browserObserver,
     modelPreview,
+    videoRuntime: options.seam === undefined ? findVideoRuntime : seam.videoRuntime,
     // This implementation owns Win32 desktops; unsupported hosts must not advertise it.
     ...(target.startsWith('win32-') ? { softwareWorkspace } : {}),
     macosComputerEnabled: enableRepositoryTools && target === 'darwin-arm64' && process.env.TRYLO_MACOS_COMPUTER_USE === '1',
@@ -247,7 +257,10 @@ export function createToolingServices(options = {}) {
     /** `tooling.health` — per-package health for Diagnostics / Settings. */
     async health(params = {}) {
       const id = params.id ? String(params.id) : null;
-      const records = id ? [await health.forId(id)].filter(Boolean) : await health.listAll();
+      const records = id ? [await health.forId(id)].filter(Boolean) : [...await health.listAll()];
+      if (designRuntime && (!id || id === DESIGN.id)) {
+        records.push((await designHealth(designRuntime)).health);
+      }
       return {
         ok: true,
         coreToolsRevision: CORE_TOOL_RUNTIME_REVISION,
@@ -389,6 +402,8 @@ export function createToolingServices(options = {}) {
     },
 
     softwareWorkspace(params = {}) { return softwareWorkspace.command(params); },
+    simulateBody(params) { return manual.run(params); },
+    cancelBodySimulation(params) { return manual.cancel(params); },
 
     computerPreviewStop(params = {}) {
       return computerPreview.stop(params);
@@ -414,6 +429,7 @@ export function createToolingServices(options = {}) {
 
     /** Bounded flush on host exit. Nothing here holds a process. */
     dispose() {
+      manual.dispose();
       void nativeBrowser.dispose();
       void modelPreview.dispose();
       void softwareWorkspace.dispose();

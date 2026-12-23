@@ -26,6 +26,7 @@ import { createRuntimeCentralAdvisoryContext } from "../../integration/central-l
 import { createCentralRuntimeAdvisoryAccess } from "./central-runtime-advisory-access.js";
 import type { CliContext } from "./context.js";
 import { centralRuntimeResultSignal } from "./central-runtime-signal.js";
+import { workspaceIdentity } from "./workspace-identity.js";
 
 /** Independent CLI process composition. No business Execution Loop, session writer, team or approval channel is borrowed. */
 export async function createCentralRuntimeHost(ctx: CliContext, supplied: unknown) {
@@ -70,7 +71,7 @@ export async function createCentralRuntimeHost(ctx: CliContext, supplied: unknow
   const advisories = { ...createRuntimeCentralAdvisoryPublisher(advisoryOptions), recall: advisoryContext.recall };
   const contextForIssue = createCentralRuntimeContextReader({ boardRoot: bound.boardRoot, scope: ctx.cwd, enabled,
     fallback: sourceFactories.contextForIssue });
-  const domains = createCentralRuntimeDomains({ ctx, boardRoot: bound.boardRoot, scope: ctx.cwd,
+  const domains = createCentralRuntimeDomains({ ctx, secrets: connection.secrets, boardRoot: bound.boardRoot, scope: ctx.cwd,
     compatibleScopes: sourceFactories.compatibleScopes,
     readCompatibleScopes: sourceFactories.readCompatibleScopes,
     workspaceId: configuration.workspaceId, provider: connection.provider, model: connection.model,
@@ -86,8 +87,11 @@ export async function createCentralRuntimeHost(ctx: CliContext, supplied: unknow
     warn: reason => ctx.stderr(`warning: user_learning:${reason}\n`) }, { provider: connection.provider, model: connection.model,
     maxOutputTokens: generationLimits.maxOutputTokens, enabled, fundingOwnerId: ctx.cwd,
     funding: createCentralAccountingFundingAtRoot({ ...bound, owner: { kind: "user_learning", ownerId: ctx.cwd } }) }));
+  const toolWorkspaceId = workspaceIdentity(ctx.cwd);
   const source = createCentralRuntimeSource({ boardRoot: bound.boardRoot, scope: ctx.cwd, ports: domains.ports,
+    ...(toolWorkspaceId === configuration.workspaceId ? { toolWorkspaceId } : {}),
     enabled, secrets: connection.secrets, domainFeedback: sourceFactories.domainFeedback,
+    onSourceUnavailable: source => ctx.stderr(`warning: central_runtime_source_unavailable:${source}\n`),
     providerConnection: { providerId: connection.providerId, model: connection.model, decisionFormat: outputMode,
       decisionVersion: CENTRAL_SINGLE_ACTION_VERSION,
       providerConnectionRef: centralLearningProviderConnectionRef(connection.connection) },

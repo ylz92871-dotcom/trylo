@@ -119,7 +119,7 @@ export class CentralDeliberationError extends Error {
     }
 
     this.failureClass = reason === "central_deliberation_incomplete" && delivery === "returned"
-      && isCompleteCentralOutputCapacityRejection(outputDiagnostics) ? "resources"
+      && isCompleteCentralOutputCapacityRejection(outputDiagnostics, reason) ? "resources"
       : /already_reserved/.test(reason) ? "duplicate" : /cancelled|collect_disabled/.test(reason) ? "cancelled"
       : reason === "learning_budget_stale" ? "accounting"
         : isCentralDeliberationInputCapacity(reason) ? "contract"

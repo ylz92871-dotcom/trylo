@@ -1,39 +1,13 @@
 import { execFile } from "node:child_process";
+import { win32 } from "node:path";
+import { env, platform } from "node:process";
 
 /**
- * Ending a process *tree*, not just a process.
- *
- * # Why this module exists
- *
- * Every other module here kills one pid. That is not the same act, and on
- * Windows the difference is not academic — `probe-c13d` (evidence
- * `2026-10-05-WP07/01-c13-kill-current.log`) shows a `cmd.exe` → `node` →
- * `node` chain where `child.kill()` removes the shell from `tasklist` while the
- * **grandchild stays listed and still runs**: it wrote its marker file eight
- * seconds after the "kill". A caller told "stopped" would then wait forever for
- * output a surviving grandchild will never send.
- *
- * # Where the mechanism comes from
- *
- * Codex's `utils/pty/src/process_group.rs` is the obvious candidate and it is
- * **the wrong file on this platform**: every function in it is `#[cfg(unix)]`
- * with a `#[cfg(not(unix))]` no-op twin, so on Windows it does nothing at all.
- * Its real Windows implementation is `utils/pty/src/win/job.rs` (a Job Object
- * with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), which Codex reaches from Rust.
- *
- * Reaching a Job Object from Node needs either a native addon or a helper
- * process, and this repository has no native addon and no Rust build for this
- * path (verified: no `binding.gyp`, no `.node` artifacts). Codex itself takes
- * the helper route when a Job Object is not in hand — `exec-server` and
- * `hooks` both fall back to `taskkill /T /F`
- * (`evidence/2026-10-05-WP07/02-c13-taskkill-fix.log` shows it removing the
- * whole tree here). So the mechanism below is the same one, reached the same
- * way, and it is the shortest route that is actually runnable today.
- *
- * What is given up, stated plainly: `taskkill` is a helper process, so a tree
- * can in principle outrun it, and it reports through an exit code rather than
- * telling us which descendant it reached. The Job Object route would be
- * stronger. It is recorded as `OPEN-WP07-2`, not quietly treated as done.
+ * Explicit tree termination for process and terminal lifecycle owners.
+ * Windows-owned launches additionally use a private kill-on-close Job Object
+ * in owned-process.ts, which contains descendants after the root exits.
+ * taskkill handles cancellation while that owner is alive. POSIX launches own
+ * detached process groups, observed through graceful and forced termination.
  */
 
 /** How a termination ended, as a fact the caller can report. */
@@ -133,10 +107,7 @@ export const DEFAULT_GRACE_MS = 2_000;
 const DEFAULT_SETTLE_MS = 1_000;
 const GROUP_POLL_MS = 50;
 
-function defaultRun(
-  file: string,
-  args: ReadonlyArray<string>,
-): Promise<number | undefined> {
+function defaultRun(file: string, args: ReadonlyArray<string>): Promise<number | undefined> {
   return new Promise<number | undefined>((resolve) => {
     // `windowsHide` so a kill does not flash a console at the user.
     execFile(file, [...args], { windowsHide: true, timeout: 10_000 }, (error, _stdout, stderr) => {
@@ -162,10 +133,19 @@ function defaultRun(
 }
 
 /** The dependencies a real run uses; tests override one or more. */
-export function defaultTreeKillDeps(): TreeKillDeps {
+export function defaultTreeKillDeps(
+  host: { readonly platform: NodeJS.Platform; readonly systemRoot: string | undefined } = {
+    platform, systemRoot: env["SystemRoot"],
+  },
+): TreeKillDeps {
   return {
-    platform: process.platform,
-    run: defaultRun,
+    platform: host.platform,
+    run: (file, args) => {
+      if (host.platform !== "win32" || file !== TASKKILL) return defaultRun(file, args);
+      const systemRoot = host.systemRoot;
+      if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) return Promise.resolve(undefined);
+      return defaultRun(win32.join(systemRoot, "System32", "taskkill.exe"), args);
+    },
     // Signal 0 performs the permission and existence check without delivering
     // anything, which is what makes "is it gone" an observation rather than a
     // guess: a group that outlived SIGKILL still answers it.
@@ -405,8 +385,11 @@ export async function terminateWindowsTree(
 export async function terminateProcessTree(
   child: ProcessHandle,
   deps: TreeKillDeps = defaultTreeKillDeps(),
+  options: { readonly includeExitedGroup?: boolean } = {},
 ): Promise<TreeTermination> {
-  if (hasObservedExit(child)) {
+  // Detached POSIX groups remain addressable after the direct child exits.
+  // A Windows PID without its living root cannot identify an equivalent tree.
+  if (hasObservedExit(child) && (deps.platform === "win32" || !options.includeExitedGroup)) {
     return { ok: true, how: "already_gone" };
   }
 

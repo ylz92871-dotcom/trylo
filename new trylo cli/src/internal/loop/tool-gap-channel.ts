@@ -1,4 +1,5 @@
 import type { ProviderEvent } from "../ports/provider.js";
+import { AUXILIARY_FENCE, auxiliaryFenceSpan } from "./auxiliary-fence-span.js";
 import { TOOL_GAP_FENCE } from "./tool-gap-port.js";
 
 /**
@@ -35,8 +36,7 @@ export { TOOL_GAP_FENCE };
 /** 扣留上限。超过它说明模型在写别的文档，不是在写自报。 */
 export const MAX_TOOL_GAP_HELD_CHARS = 1200;
 
-const FENCE = "```";
-const MARKER = `${FENCE}${TOOL_GAP_FENCE}`;
+const MARKER = `${AUXILIARY_FENCE}${TOOL_GAP_FENCE}`;
 
 export type ToolGapDispositionCode = "held_over_cap" | "fence_unterminated" | "self_report_not_json";
 
@@ -90,14 +90,14 @@ function walk(text: string, holdOpen: boolean): Walked {
 
     visible += rest.slice(0, open);
     const held = rest.slice(open);
-    if (held.length > MAX_TOOL_GAP_HELD_CHARS) {
+    const fence = auxiliaryFenceSpan(held, MARKER.length);
+    if (fence.length > MAX_TOOL_GAP_HELD_CHARS) {
       visible += held;
       code ??= "held_over_cap";
       break;
     }
 
-    const close = held.slice(MARKER.length).indexOf(FENCE);
-    if (close === -1) {
+    if (fence.close === -1) {
       if (holdOpen) {
         break;
       }
@@ -106,7 +106,7 @@ function walk(text: string, holdOpen: boolean): Walked {
       break;
     }
 
-    const body = held.slice(MARKER.length, MARKER.length + close).trim();
+    const body = held.slice(MARKER.length, fence.close).trim();
     if (!isJson(body)) {
       visible += held;
       code ??= "self_report_not_json";
@@ -115,7 +115,7 @@ function walk(text: string, holdOpen: boolean): Walked {
 
     // 第一处合法自报生效：一拍一句话，第二处不是本层要处理的东西。
     selfReport ??= body;
-    rest = held.slice(MARKER.length + close + FENCE.length);
+    rest = held.slice(fence.length);
   }
 
   return { visible, selfReport, code };

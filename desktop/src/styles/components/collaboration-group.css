@@ -24,6 +24,9 @@ button.collaboration__member:hover,button.collaboration__member[aria-pressed=tru
 .collaboration__name{overflow-wrap:anywhere}
 .collaboration__failure,.collaboration__state--failed,.collaboration__status-icon--failed{color:var(--danger)!important}
 .collaboration__status-icon--done{color:var(--ink-fog)}
+.collaboration__status-icon--running{animation:collaboration-status-spin 1.2s linear infinite}
+@keyframes collaboration-status-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.collaboration__status-icon--running{animation:none}}
 .agent-participation{display:flex;align-items:flex-start;gap:12px;margin:20px 0 24px;color:var(--ink-paper);font-size:13px;line-height:1.8;min-width:0}
 .agent-participation>.agent-avatar{margin-top:1px}
 .agent-participation__content{min-width:0}

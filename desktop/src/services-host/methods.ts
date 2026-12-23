@@ -850,7 +850,11 @@ export type ToolUnavailableReasonCode =
   | 'input_permission_probe_failed'
   | 'server_name_collision'
   | 'hermes_unavailable'
-  | 'model_preview_unavailable';
+  | 'model_preview_unavailable'
+  | 'video_ffmpeg_missing'
+  | 'design_python_missing'
+  | 'design_runtime_unavailable'
+  | 'video_runtime_unavailable';
 
 /** Why a package is not contributing tools this run (§4.4). */
 export type ToolPackageState =
@@ -1359,6 +1363,7 @@ export type RemoteStatusEvent = RemoteStatusResult;
 
 export interface ServiceEventMap {
   readonly 'tooling.softwareWorkspaceState': import('../tooling/software-workspace-types').SoftwareState;
+  readonly 'tooling.bodySimulationPart': { readonly requestId: string; readonly index: number; readonly text: string };
   readonly 'host.permissionDecision': PermissionDecisionEvent;
   readonly 'host.petChat': PetChatRequestMessage;
   readonly 'host.remoteRequest': RemoteRequestEvent;
@@ -1378,6 +1383,8 @@ export interface ServiceEventMap {
   readonly 'tooling.viewportAction': ViewportActionEvent;
   readonly 'tooling.computerPreviewFrame': ComputerPreviewFrameEvent;
   readonly 'tooling.computerPreviewStatus': ComputerPreviewStatusEvent;
+  /** Outcome of one controlled recompute, including its cancellation. */
+  readonly 'tooling.embodimentRerun': EmbodimentRerunEvent;
 }
 
 export type ServiceEventTopic = keyof ServiceEventMap;
@@ -1399,8 +1406,140 @@ export interface NativeBrowserState {
 
 // ── method table (name → params/result) ──────────────────────────────
 
+// One body run, two mutually exclusive call contracts. `mode` is the entry
+// discriminant: the slide envelope has no mode, a synthesis request must say
+// "synthesis". Each branch keeps its own params and result, so a chain reply
+// cannot be read as a slide run merely because both share the host method.
+export type BodySimulationPartReply = { readonly parts: number };
+export type SlideBodySimulationParams = {
+  readonly requestId: string;
+  readonly experiment: import('../components/physical-design/types').Experiment;
+  readonly verify?: boolean;
+  readonly optimize?: boolean;
+};
+export type SynthesisBodySimulationParams = {
+  readonly mode: 'synthesis';
+  readonly requestId: string;
+  readonly experiment: import('../components/physical-design/synthesis/types').ChainInput;
+};
+export type BodySimulationParams = SlideBodySimulationParams | SynthesisBodySimulationParams;
+export type BodySimulationMethod =
+  | {
+    readonly mode?: undefined;
+    readonly params: SlideBodySimulationParams;
+    readonly result: import('../components/physical-design/types').SimulationRun | BodySimulationPartReply;
+  }
+  | {
+    readonly mode: 'synthesis';
+    readonly params: SynthesisBodySimulationParams;
+    readonly result: import('../components/physical-design/synthesis/types').ChainRun | BodySimulationPartReply;
+  };
+
+// ── embodiment preview host surface (NWP-13) ─────────────────────────
+// The host owns the two boundaries a renderer cannot: the confined read of a
+// published preview under `.trylo/out/embodiment/previews` and the recompute
+// that steps the recorded model/controller again. A read answers as a bounded
+// projection; a recompute answers as a request handle whose outcome arrives
+// later on `tooling.embodimentRerun`, so a long run never holds the IPC call
+// open. Reading is never a trust relaxation: a manifest outside the control
+// root or one that does not parse is a typed refusal.
+
+export interface EmbodimentPreviewArtifact {
+  readonly name: string;
+  readonly path: string;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+export interface EmbodimentPreviewRunSummary {
+  readonly runId: string;
+  readonly runDir: string;
+  readonly status?: 'completed' | 'diverged' | 'aborted' | 'error';
+  readonly simTimeS?: number;
+  readonly truthLevel?: 'simulated';
+  readonly engine?: { readonly name: string; readonly version: string; readonly numpy?: string };
+  readonly contentId?: string;
+  readonly evaluation?: { readonly verdict?: string; readonly summary?: unknown };
+  readonly artifacts?: readonly EmbodimentPreviewArtifact[];
+  readonly frameCount?: number;
+  readonly sampleHz?: number;
+  /** A missing per-run artifact narrows this run; the preview stays readable. */
+  readonly error?: string;
+}
+
+/**
+ * The bounded form of one published preview. Full view modules are returned
+ * while they fit one IPC frame; past that the host sets `truncated`, names what
+ * it dropped and degrades each view to a summary object. Nothing here may pass
+ * a reduced view off as a complete one.
+ */
+export interface EmbodimentPreviewProjection {
+  readonly schema: 'trylo-embodiment-preview/1';
+  readonly previewId: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly domainTag?: string;
+  readonly layout: import('../components/embodiment/types').ManifestLayoutV1;
+  readonly primaryViewId: string;
+  readonly primaryRunId?: string;
+  readonly truthBadge: import('../components/embodiment/types').TruthBadgeV1;
+  readonly bookmarks: readonly import('../components/embodiment/types').ManifestBookmarkV1[];
+  readonly views: readonly unknown[];
+  readonly runs: readonly EmbodimentPreviewRunSummary[];
+  readonly truncated: boolean;
+  readonly dropped?: readonly string[];
+}
+
+export interface EmbodimentReadPreviewParams {
+  readonly projectRoot: string;
+  readonly previewId: string;
+}
+
+export interface EmbodimentRerunParams {
+  readonly projectRoot: string;
+  /** Needed when the recorded controller is `sandbox_python`: the host verifies
+   *  the approval record for exactly this conversation. */
+  readonly conversationId?: string;
+  readonly runId: string;
+  readonly durationS?: number;
+  readonly sampleHz?: number;
+  readonly overrides?: Readonly<Record<string, unknown>>;
+  readonly perturbations?: readonly Readonly<Record<string, unknown>>[];
+}
+
+export interface EmbodimentRerunHandle {
+  readonly ok: boolean;
+  readonly requestId: string;
+  readonly sourceRunId: string;
+  readonly durationS: number;
+}
+
+export interface EmbodimentRerunEvent {
+  readonly requestId: string;
+  readonly conversationId?: string;
+  readonly sourceRunId?: string;
+  readonly runId?: string;
+  readonly status?: 'completed' | 'diverged' | 'aborted' | 'error';
+  readonly contentId?: string | null;
+  readonly expectedContentId?: string | null;
+  readonly contentIdMatch?: boolean;
+  /** True when the source model, scene, controller and frames were reproduced. */
+  readonly reproduced?: boolean;
+  readonly simTimeS?: number;
+  readonly frameCount?: number;
+  readonly durationMs?: number;
+  readonly error?: string;
+  readonly detail?: string;
+  readonly cancelled?: boolean;
+}
+
 export interface ServiceMethodMap {
   readonly 'tooling.softwareWorkspace': { params: import('../tooling/software-workspace-types').SoftwareCommand; result: import('../tooling/software-workspace-types').SoftwareResult };
+  readonly 'tooling.simulateBody': BodySimulationMethod;
+  readonly 'tooling.cancelBodySimulation': { params: { readonly requestId: string }; result: { readonly cancelled: boolean } };
+  readonly 'tooling.embodimentReadPreview': { params: EmbodimentReadPreviewParams; result: EmbodimentPreviewProjection };
+  readonly 'tooling.embodimentRerun': { params: EmbodimentRerunParams; result: EmbodimentRerunHandle };
+  readonly 'tooling.embodimentCancelRerun': { params: { readonly requestId: string }; result: { readonly ok: boolean; readonly cancelled: boolean } };
   readonly 'pet.enable': { params: PetEnableParams; result: PetEnableResult };
   readonly 'pet.disable': { params: undefined; result: PetDisableResult };
   readonly 'pet.openChat': { params: undefined; result: PetOpenChatResult };

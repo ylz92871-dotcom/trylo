@@ -27,6 +27,7 @@ export type SkillManagedDispatch = {
   readonly issueId: string;
   readonly grantId: string;
   readonly expectedIssueRevision: number;
+  readonly expectedJobAttempt?: number;
   readonly sourceBindingRef: string;
   /** The selected future macro-stage cap, distinct from the lifetime grant. */
   readonly stageResources: CentralLearningRemaining;

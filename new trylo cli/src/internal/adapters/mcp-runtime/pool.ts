@@ -12,6 +12,7 @@ import type { McpRegistryDiagnostic, McpRegistryPort, McpServerEntry } from "../
 import { qualifyMcpToolName } from "../../mcp/names.js";
 import { registryDiagnosticWarning } from "../mcp-registry/diagnostics.js";
 import type { McpClientOpen } from "./factory.js";
+import { adapterFailure, closeMcpClient, McpServerConnection, startMcpClient, type McpRecoveryOptions } from "./server-connection.js";
 
 /**
  * Eager open, fail-soft, one fact per server.
@@ -92,11 +93,11 @@ export type McpPool = {
 export type McpPoolInput = {
   readonly registry: McpRegistryPort;
   readonly cwd: string;
+  readonly recovery?: McpRecoveryOptions;
   readonly clientFor: (entry: McpServerEntry, cwd: string) => McpClientOpen;
 };
 
 type PoolState = {
-  readonly live: McpStdioClient[];
   readonly servers: McpRuntimeServer[];
   readonly failures: McpOpenFailure[];
   readonly skipped: McpSkippedServer[];
@@ -107,7 +108,7 @@ type PoolState = {
 const STARTUP_CONCURRENCY = 4;
 
 function emptyPoolState(): PoolState {
-  return { live: [], servers: [], failures: [], skipped: [], headerKeys: [] };
+  return { servers: [], failures: [], skipped: [], headerKeys: [] };
 }
 
 export async function openMcpPool(input: McpPoolInput): Promise<McpPool> {
@@ -128,22 +129,22 @@ export async function openMcpPool(input: McpPoolInput): Promise<McpPool> {
   const pending = names.value.map(name => ({ name, state: emptyPoolState() }));
   const queue = pending.values();
   const worker = async (): Promise<void> => {
-    for (const item of queue) await openOne(input, item.state, item.name);
+    for (const item of queue) {
+      try {
+        await openOne(input, item.state, item.name);
+      } catch (error) {
+        const { code, detail } = adapterFailure(error);
+        item.state.failures.push({ serverId: item.name, code, detail });
+      }
+    }
   };
-  const outcomes = await Promise.allSettled(Array.from({ length: Math.min(STARTUP_CONCURRENCY, pending.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(STARTUP_CONCURRENCY, pending.length) }, worker));
 
   for (const item of pending) {
-    state.live.push(...item.state.live);
     state.servers.push(...item.state.servers);
     state.failures.push(...item.state.failures);
     state.skipped.push(...item.state.skipped);
     state.headerKeys.push(...item.state.headerKeys);
-  }
-
-  const rejected = outcomes.find(outcome => outcome.status === "rejected");
-  if (rejected?.status === "rejected") {
-    await poolOf(state).closeAll();
-    throw rejected.reason;
   }
 
   return poolOf(state);
@@ -168,57 +169,28 @@ async function openOne(input: McpPoolInput, state: PoolState, name: string): Pro
     state.headerKeys.push({ serverId: name, keys: headerKeys });
   }
 
-  const opened = input.clientFor(entry, input.cwd);
+  const create = (): McpClientOpen => input.clientFor(entry, input.cwd);
+  const opened = create();
   if (!opened.ok) {
     state.failures.push({ serverId: name, code: opened.code, detail: opened.detail });
     return;
   }
 
   const client = opened.client;
-  const started = await startClient(client, entry);
+  const started = await startMcpClient(client, entry.name);
   if (!started.ok) {
-    await closeQuietly(client);
+    await closeMcpClient(client);
     state.failures.push({ serverId: name, code: started.code, detail: started.detail });
     return;
   }
 
-  state.live.push(client);
-  state.servers.push(serverOf(entry, client, started.tools));
-}
-
-type Started =
-  | { readonly ok: true; readonly tools: ReadonlyArray<McpToolSpec> }
-  | { readonly ok: false; readonly code: string; readonly detail: string };
-
-/**
- * The two calls that make a server *listed* rather than merely spawned.
- *
- * A client that throws is `adapter_exception` rather than a propagated error:
- * the transport implementations report failures as values, so a throw here is a
- * bug in the layer below, and the run still must not die of it.
- */
-async function startClient(client: McpStdioClient, entry: McpServerEntry): Promise<Started> {
-  try {
-    const connected = await client.connect();
-    if (!connected.ok) {
-      return { ok: false, code: connected.code, detail: connected.detail };
-    }
-
-    const listed = await client.listTools();
-    if (!listed.ok) {
-      return { ok: false, code: listed.code, detail: listed.detail };
-    }
-
-    return { ok: true, tools: listed.value };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : "mcp_adapter_exception";
-    return { ok: false, code: "adapter_exception", detail: `${entry.name}: ${detail}` };
-  }
+  const connection = new McpServerConnection(entry.name, create, client, started.tools, input.recovery);
+  state.servers.push(serverOf(entry, connection, started.tools));
 }
 
 function serverOf(
   entry: McpServerEntry,
-  client: McpStdioClient,
+  connection: McpServerConnection,
   tools: ReadonlyArray<McpToolSpec>,
 ): McpRuntimeServer {
   return {
@@ -230,53 +202,56 @@ function serverOf(
         return { ok: false, code: qualified.code, detail: qualified.detail };
       }
 
+      const acquired = await connection.acquire(signal);
+      if (signal.aborted) return { ok: true, outcome: { outcome: "cancelled" } };
+      if (!acquired.ok) return acquired;
+
+      if (!connection.acceptsTool(acquired, serverToolName)) {
+        return { ok: false, code: "mcp_tool_catalog_changed", detail: "The tool schema changed during reconnect. Reload its binding before calling it." };
+      }
+
+      const client = acquired.client;
+      let confirmed = false;
       try {
-        const result = await client.callTool({
-          qualifiedName: qualified.value,
-          arguments: args,
-          timeoutMs,
-          signal,
-        });
-        return result.ok
-          ? { ok: true, outcome: result.outcome }
-          : { ok: false, code: result.code, detail: result.detail };
+        const result = await client.callTool({ qualifiedName: qualified.value, arguments: args, timeoutMs, signal });
+        confirmed = result.ok && result.outcome.outcome === "result";
+        return result;
       } catch (error) {
-        const detail = error instanceof Error ? error.message : "mcp_adapter_exception";
-        return { ok: false, code: "adapter_exception", detail };
+        return { ok: true, outcome: { outcome: "unknown", code: "mcp_adapter_exception", message: adapterFailure(error).detail } };
+      } finally {
+        connection.recordResult(client, signal.aborted ? "cancelled" : confirmed ? "confirmed" : "unconfirmed");
       }
     },
-    async listResources(cursor, timeoutMs) {
-      return resourceCall(() => client.listResources(cursor, timeoutMs));
+    listResources(cursor, timeoutMs) {
+      return resourceCall(connection, client => client.listResources(cursor, timeoutMs));
     },
-    async listResourceTemplates(cursor, timeoutMs) {
-      return resourceCall(() => client.listResourceTemplates(cursor, timeoutMs));
+    listResourceTemplates(cursor, timeoutMs) {
+      return resourceCall(connection, client => client.listResourceTemplates(cursor, timeoutMs));
     },
-    async readResource(uri, timeoutMs, signal) {
-      return resourceCall(() => client.readResource({ uri, timeoutMs, signal }));
+    readResource(uri, timeoutMs, signal) {
+      return resourceCall(connection, client => client.readResource({ uri, timeoutMs, signal }), signal);
     },
-    async close() {
-      await client.close();
-    },
+    close: () => connection.close(),
   };
 }
 
-/**
- * One resource round trip as a value. The transport implementations report
- * failures as values, so a throw here is a bug in the layer below — recorded
- * as `adapter_exception` while the run keeps its other servers, exactly like
- * `call` above rather than in a second vocabulary.
- */
 async function resourceCall<T>(
-  roundTrip: () => Promise<{ readonly ok: true; readonly value: T } | McpResourceFailure>,
+  connection: McpServerConnection,
+  roundTrip: (client: McpStdioClient) => Promise<{ readonly ok: true; readonly value: T } | McpResourceFailure>,
+  signal?: AbortSignal,
 ): Promise<McpResourceCall<T>> {
+  const acquired = await connection.acquire(signal);
+  if (!acquired.ok) return acquired;
+
+  let confirmed = false;
   try {
-    const result = await roundTrip();
-    return result.ok
-      ? { ok: true, value: result.value }
-      : { ok: false, code: result.code, detail: result.detail };
+    const result = await roundTrip(acquired.client);
+    confirmed = result.ok;
+    return result;
   } catch (error) {
-    const detail = error instanceof Error ? error.message : "mcp_adapter_exception";
-    return { ok: false, code: "adapter_exception", detail };
+    return adapterFailure(error);
+  } finally {
+    connection.recordResult(acquired.client, signal?.aborted ? "cancelled" : confirmed ? "confirmed" : "unconfirmed");
   }
 }
 
@@ -287,18 +262,7 @@ function poolOf(state: PoolState): McpPool {
     skipped: state.skipped,
     headerKeys: state.headerKeys,
     async closeAll() {
-      const live = [...state.live];
-      state.live.length = 0;
-      await Promise.all(live.map((client) => closeQuietly(client)));
+      await Promise.all(state.servers.map(server => server.close()));
     },
   };
-}
-
-async function closeQuietly(client: McpStdioClient): Promise<void> {
-  try {
-    await client.close();
-  } catch {
-    // A server that cannot be closed cleanly is still not a reason to leave
-    // the run's other servers open: the process exit is the backstop.
-  }
 }

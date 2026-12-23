@@ -41,6 +41,8 @@ export type SlashCommand = {
   readonly aliases: ReadonlyArray<string>;
   readonly arg?: string;
   readonly summary: string;
+  /** Localised keyboard-menu wording where the line REPL has a different summary. */
+  readonly menuSummary?: string;
   readonly kind: SlashKind;
 };
 
@@ -51,20 +53,20 @@ export const SLASH_COMMANDS: ReadonlyArray<SlashCommand> = [
   { name: "/model", aliases: ["/models"], arg: "[model-id]", summary: "更换模型（开启新会话）", kind: "model" },
   { name: "/connect", aliases: [], arg: "[edit <id>]", summary: "添加或编辑模型连接", kind: "connect" },
   { name: "/settings", aliases: [], summary: "查看当前连接与配置，修改设置", kind: "settings" },
-  { name: "/compact", aliases: [], summary: "summarise the history and keep going", kind: "compact" },
-  { name: "/status", aliases: [], summary: "session id, provider, model, budget", kind: "status" },
-  { name: "/usage", aliases: ["/cost"], summary: "tokens and time the last turn took", kind: "usage" },
-  { name: "/doctor", aliases: [], summary: "check config, provider and credentials", kind: "doctor" },
+  { name: "/compact", aliases: [], summary: "summarise the history and keep going", menuSummary: "压缩上下文，继续当前会话", kind: "compact" },
+  { name: "/status", aliases: [], summary: "session id, provider, model, budget", menuSummary: "查看会话、服务、模型与预算", kind: "status" },
+  { name: "/usage", aliases: ["/cost"], summary: "tokens and time the last turn took", menuSummary: "查看上一轮的用量和耗时", kind: "usage" },
+  { name: "/doctor", aliases: [], summary: "check config, provider and credentials", menuSummary: "检查配置、服务与凭据", kind: "doctor" },
   { name: "/mode", aliases: [], arg: "[read-only|confirm|auto-edit]", summary: "选择操作权限", kind: "mode" },
-  { name: "/allow", aliases: [], arg: "<tool>", summary: "approve a whole tool for this session", kind: "allow" },
-  { name: "/deny", aliases: [], arg: "<tool>", summary: "deny a whole tool for this session", kind: "deny" },
-  { name: "/revoke", aliases: [], arg: "<tool>", summary: "forget a tool's allow/deny and its calls", kind: "revoke" },
-  { name: "/grants", aliases: [], arg: "[revoke <pattern>]", summary: "show permissions, or revoke one grant", kind: "grants" },
-  { name: "/details", aliases: [], arg: "[last|<n>|call-id]", summary: "show a tool result in full", kind: "details" },
-  { name: "/diff", aliases: [], summary: "show the workspace diff, untracked files included", kind: "diff" },
-  { name: "/review", aliases: [], arg: "[<n>|<turn-id>]", summary: "review one turn: tools, files, checkpoints, problems", kind: "review" },
-  { name: "/rollback", aliases: [], arg: "<n>", summary: "preview returning to the nth user message", kind: "rollback" },
-  { name: "/exit", aliases: ["/quit"], summary: "leave the REPL", kind: "exit" },
+  { name: "/allow", aliases: [], arg: "<tool>", summary: "approve a whole tool for this session", menuSummary: "本次会话始终允许该工具", kind: "allow" },
+  { name: "/deny", aliases: [], arg: "<tool>", summary: "deny a whole tool for this session", menuSummary: "本次会话禁用该工具", kind: "deny" },
+  { name: "/revoke", aliases: [], arg: "<tool>", summary: "forget a tool's allow/deny and its calls", menuSummary: "撤销工具及其调用的授权或禁用", kind: "revoke" },
+  { name: "/grants", aliases: [], arg: "[revoke <pattern>]", summary: "show permissions, or revoke one grant", menuSummary: "查看权限或撤销一项授权", kind: "grants" },
+  { name: "/details", aliases: [], arg: "[last|<n>|call-id]", summary: "show a tool result in full", menuSummary: "展开完整工具结果", kind: "details" },
+  { name: "/diff", aliases: [], summary: "show the workspace diff, untracked files included", menuSummary: "查看工作区改动，含未跟踪文件", kind: "diff" },
+  { name: "/review", aliases: [], arg: "[<n>|<turn-id>]", summary: "review one turn: tools, files, checkpoints, problems", menuSummary: "回顾一轮的工具、文件、检查点和问题", kind: "review" },
+  { name: "/rollback", aliases: [], arg: "<n>", summary: "preview returning to the nth user message", menuSummary: "预览回退到第 n 条用户消息", kind: "rollback" },
+  { name: "/exit", aliases: ["/quit"], summary: "leave the REPL", menuSummary: "退出 Trylo", kind: "exit" },
 ];
 
 export function isSlashInput(input: string): boolean {
@@ -140,23 +142,21 @@ export function parseSlash(input: string): SlashParse {
 /**
  * The keys worth knowing, printed under the command list.
  *
- * Not a keymap dump: only the three a person hits by reflex and cannot
- * discover otherwise. Multi-line is first because it is the one that silently
- * mangles a pasted prompt when you do not know it exists.
+ * Keep shortcuts in one table for both the line REPL and the TUI.
  */
-const KEYS: ReadonlyArray<readonly [string, string]> = [
-  ["\\ + enter", "continue on the next line"],
-  ["up / down", "walk back through what you typed"],
-  ["tab", "complete a command name"],
-  ["ctrl-r", "search input history"],
-  ["ctrl-g", "edit the draft in your editor"],
-  ["ctrl-c", "stop this turn; twice to leave"],
+export const SLASH_KEYS: ReadonlyArray<readonly [key: string, description: string, menu: string]> = [
+  ["\\ + enter", "continue on the next line", "换行"],
+  ["up / down", "walk back through what you typed", "浏览历史输入"],
+  ["tab", "complete a command name", "补全命令"],
+  ["ctrl-r", "search input history", "搜索历史输入"],
+  ["ctrl-g", "edit the draft in your editor", "用外部编辑器修改草稿"],
+  ["ctrl-c", "stop this turn; twice to leave", "中断本轮，连按两次退出"],
 ];
 
 /** The widest key plus a gutter, so every description starts on one column. */
 function keyLines(): ReadonlyArray<string> {
-  const wide = Math.max(...KEYS.map(([key]) => key.length)) + 2;
-  return KEYS.map(([key, what]) => `  ${key.padEnd(wide)}${what}`);
+  const wide = Math.max(...SLASH_KEYS.map(([key]) => key.length)) + 2;
+  return SLASH_KEYS.map(([key, what]) => `  ${key.padEnd(wide)}${what}`);
 }
 
 export function slashHelpText(): string {

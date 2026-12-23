@@ -14,6 +14,8 @@ export type CliLibraryCommandHosts = {
 
 export type CliLibraryHostFactory = (input: { readonly workspaceRoot: string; readonly signal: AbortSignal;
   readonly purpose?: "collaboration";
+  /** Catalog-only expert reads need the profile store, not a provider/MCP/tool runtime. */
+  readonly readOnlyExpert?: boolean;
   /** Trusted host-to-host request channel, never parsed from a command payload. */
   readonly approval?: Pick<InteractivePermissionIo, "requestApproval" | "onApproval" | "supportsMemberApproval">;
 }) => Promise<CliLibraryCommandHosts>;

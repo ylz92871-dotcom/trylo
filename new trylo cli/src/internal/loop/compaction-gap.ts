@@ -8,7 +8,7 @@ import { journalView, type CompactionEntry, type CompactionLedger } from "./comp
 import type { CompactionEvent, CompactionInput, CompactionWiring } from "./compact-boundary.js";
 import { requestTokenBasis, localViewBasis } from "./prompt-measurement.js";
 import { automaticGapTokens, automaticViewTokens } from "./automatic-pressure.js";
-import { compactionPrefixLength, prefixEndSequence } from "./compaction-retention.js";
+import { compactionPrefixLength, forcedRetentionTarget, prefixEndSequence } from "./compaction-retention.js";
 import { autoCompactTokenLimit } from "../compaction/policy.js";
 
 export { promptViewMessages, summaryMessage, coveredExchangeTail } from "./prompt-view.js";
@@ -103,7 +103,7 @@ export async function runCompactionFor(
   // gap, where no stream is in flight and no envelope ordering can be broken.
   ledger.attempted = true;
   options?.onStart?.(estimated);
-  const prefixLength = compactionPrefixLength(input);
+  const prefixLength = compactionPrefixLength(input, options?.force === true ? forcedRetentionTarget(input) : undefined);
   if (prefixLength === 0) {
     return { events: [degradation("nothing_to_compact")], storedWindow: false, projectedPromptTokens: estimated };
   }

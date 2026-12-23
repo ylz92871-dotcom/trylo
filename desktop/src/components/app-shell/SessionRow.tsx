@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement, type MouseEvent as ReactMouseEvent } from 'react';
 import { Archive, ArchiveRestore, PanelsTopLeft, Code2, Pencil, Pin, PinOff, X } from 'lucide-react';
 import type { ConversationSession } from '../../host-adapter/conversation-history';
 import { showNativeContextMenu } from '../../host-adapter/native-shell';
@@ -131,7 +131,7 @@ export function SessionRow(props: SessionRowProps): ReactElement {
       )}
       {props.isRunning && (
         <span className="session-row__running" role="status" aria-label="任务运行中" title="任务运行中">
-          <span className="spinner spinner--xs" aria-hidden="true" />
+          <SessionRunningRing />
           <span className="session-row__running-label" aria-hidden="true">运行中</span>
         </span>
       )}
@@ -215,6 +215,27 @@ export function SessionRow(props: SessionRowProps): ReactElement {
         </span>
       )}
     </li>
+  );
+}
+
+// ── SessionRunningRing ────────────────────────────────────────────────
+// Indeterminate ring for a running session. The faint track and gradient
+// comet arc live in spinner.css; the gradient id is unique per row so
+// multiple concurrent runs can share the document safely.
+function SessionRunningRing(): ReactElement {
+  const gradientId = `session-running-ring-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  return (
+    <svg className="spinner" viewBox="0 0 16 16" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradientId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop className="spinner__stop--head" offset="0" />
+          <stop className="spinner__stop--tail" offset="0.85" />
+        </linearGradient>
+      </defs>
+      <circle className="spinner__track" cx="8" cy="8" r="6.4" />
+      <circle className="spinner__arc" cx="8" cy="8" r="6.4" stroke={`url(#${gradientId})`} />
+    </svg>
   );
 }
 

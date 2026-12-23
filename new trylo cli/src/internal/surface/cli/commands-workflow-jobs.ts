@@ -7,7 +7,7 @@ import { parseWorkflowProviderFlags, standaloneWorkflowContext, withWorkflowLear
 import { workflowSessionEvidence } from "./workflow-session-evidence.js";
 import {
   enqueueWorkflowLearningJob, readPendingWorkflowLearningJobs, readWorkflowLearningJob, recoverWorkflowLearningJob, retryWorkflowLearningJob,
-  type WorkflowLearningJobView,
+  type WorkflowLearningJobView, type WorkflowPendingJob,
 } from "../../integration/workflow-learning/automatic-jobs.js";
 import { processAutomaticWorkflowInput } from "../../integration/workflow-learning/automatic-runtime.js";
 import { knownAutomaticWorkflowFamilies } from "../../integration/workflow-learning/known-families.js";
@@ -15,18 +15,19 @@ import { contentHashOf } from "../../learning/control/hash.js";
 import type { WorkflowLearningResult } from "../../learning/domains/workflow/trace-contracts.js";
 import { workflowFailure } from "../../learning/domains/workflow/trace-parse.js";
 
-export async function handleWorkflowJobCommand(ctx: CliContext, argv: readonly string[]): Promise<WorkflowLearningResult<unknown>> {
+/** Read-only results keep their concrete types through the display boundary. */
+export async function readWorkflowJobCommand(
+  ctx: CliContext, argv: readonly string[],
+): Promise<WorkflowLearningResult<readonly WorkflowPendingJob[] | WorkflowLearningJobView>> {
   const [verb, ...rest] = argv, split = splitWorkflowProviderArgs(rest);
-  const allowed = verb === "jobs" ? ["scope", "limit"] : verb === "recover" ? ["attempt"]
-    : verb === "retry" ? ["grant", "tokens", "calls"] : verb === "work" ? ["prompt-file"] : [];
-  const parsed = parseWorkflowOperatorArgs(split.head, allowed);
+  if (verb !== "jobs" && verb !== "job") return workflowFailure("workflow_usage", "unknown workflow job query");
+
+  const parsed = parseWorkflowOperatorArgs(split.head, verb === "jobs" ? ["scope", "limit"] : []);
   if (!parsed.ok) return parsed;
 
   const { positional, values } = parsed.value;
-
-  if (positional.length !== (verb === "jobs" ? 0 : 1) || (verb !== "work" && split.provider.length !== 0)) return workflowFailure("workflow_usage", "invalid workflow job arguments");
-
-  const boardRoot = workflowBoardRoot(ctx), jobId = positional[0] ?? "", issuedAt = new Date(ctx.now()).toISOString();
+  if (positional.length !== (verb === "jobs" ? 0 : 1) || split.provider.length !== 0) return workflowFailure("workflow_usage", "invalid workflow job arguments");
+  const boardRoot = workflowBoardRoot(ctx);
 
   if (verb === "jobs") {
     const limit = workflowIntegerOption(values.get("limit"), 50, 128);
@@ -34,7 +35,20 @@ export async function handleWorkflowJobCommand(ctx: CliContext, argv: readonly s
     return readPendingWorkflowLearningJobs({ boardRoot, scope: values.get("scope") ?? workspaceIdentity(ctx.cwd), limit: limit.value });
   }
 
-  if (verb === "job") return readWorkflowLearningJob({ boardRoot, jobId });
+  return readWorkflowLearningJob({ boardRoot, jobId: positional[0]! });
+}
+
+export async function handleWorkflowJobCommand(ctx: CliContext, argv: readonly string[]): Promise<WorkflowLearningResult<unknown>> {
+  const [verb, ...rest] = argv, split = splitWorkflowProviderArgs(rest);
+  if (verb === "jobs" || verb === "job") return readWorkflowJobCommand(ctx, argv);
+
+  const allowed = verb === "recover" ? ["attempt"] : verb === "retry" ? ["grant", "tokens", "calls"] : verb === "work" ? ["prompt-file"] : [];
+  const parsed = parseWorkflowOperatorArgs(split.head, allowed);
+  if (!parsed.ok) return parsed;
+
+  const { positional, values } = parsed.value;
+  if (positional.length !== 1 || (verb !== "work" && split.provider.length !== 0)) return workflowFailure("workflow_usage", "invalid workflow job arguments");
+  const boardRoot = workflowBoardRoot(ctx), jobId = positional[0]!, issuedAt = new Date(ctx.now()).toISOString();
 
   if (verb === "recover") {
     const attempt = workflowIntegerOption(values.get("attempt"), undefined, 8);

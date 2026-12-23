@@ -11,13 +11,21 @@ export function intentOn(state: BoardState, turnId: string, beat: number): boole
 /** All requests use the latest canonical archive read by the same planning hook. */
 export async function requestSlotFor(state: BoardState, request: MethodRequest): Promise<MethodSlotDelivery | undefined> {
   const limit = Math.min(state.grant.slotChars, request.availableChars ?? Infinity);
-  if (limit <= 0 && request.availableChars !== undefined) return deliver(state, request, undefined, false);
   await state.load;
   const runtime = state.options.experience;
-  const refreshed = await runtime?.slot(request.turnId, request.toolNames, request.retrievalCue, request.retrievalSequence,
-    request.requestBoundarySequence, request.previousExecutionSpan);
-  const experience = request.toolNames.includes(METHOD_CONTEXT_TOOL)
-    && (request.availableChars === undefined || (refreshed?.message.content.length ?? 0) <= limit) ? refreshed : undefined;
+  // Input changes and settled actions invalidate old bindings even when
+  // another owner has reserved every character of this request.
+  const refreshed = request.feedbackOnly ? undefined : await runtime?.slot(request.turnId, request.toolNames,
+    request.retrievalCue, request.retrievalSequence, request.requestBoundarySequence, request.previousExecutionSpan, limit);
+  if (limit <= 0) {
+    reportSlotPressure(state, request, limit);
+    return deliver(state, request, undefined, false);
+  }
+  if (request.feedbackOnly) {
+    const closeout = await runtime?.feedbackSlot?.(request);
+    return deliver(state, request, withinBudget(state, request, closeout, limit), false);
+  }
+  const experience = request.toolNames.includes(METHOD_CONTEXT_TOOL) ? withinBudget(state, request, refreshed, limit) : undefined;
 
   if (runtime !== undefined) state.archive = runtime.legacyArchive();
 
@@ -25,12 +33,17 @@ export async function requestSlotFor(state: BoardState, request: MethodRequest):
 
   if (runtime !== undefined && !runtime.allowLegacy(request.turnId)) {
     const bound = boundSlot(state, experience, intent, limit);
+    if (experience?.receipts.length && !bound.delivery?.receipts.length) reportSlotPressure(state, request, limit);
     return deliver(state, request, bound.delivery, bound.intent);
   }
 
   const textLimit = runtime === undefined && request.availableChars === undefined ? Infinity : limit;
+  // A prior turn or an intervening beat cannot establish current applicability.
+  const hookLabels = state.turnId === request.turnId && state.hookBeat + 1 === request.beat
+    ? hookLabelsFor(state, request.beat) : undefined;
   const compiled = compileSlot({ archive: state.archive.filter(item => runtime?.legacyEligible?.(item.versionId) ?? true), toolNames: request.toolNames,
-    currentFamily: state.unresolvedFamily, hookLabels: hookLabelsFor(state, request.beat),
+    ...(request.retrievalCue === undefined ? {} : { retrievalCue: request.retrievalCue }),
+    currentFamily: state.unresolvedFamily, hookLabels,
     slotChars: limit, slotCards: state.grant.slotCards });
   let fielded = fieldedHintsOf(compiled);
   let legacy = methodMessage({ fielded, intent, vocabulary: state.vocabulary });
@@ -48,6 +61,18 @@ export async function requestSlotFor(state: BoardState, request: MethodRequest):
 
   return deliver(state, request, { message: { role: "system", content: experience.message.content + "\n" + legacy.message.content },
     receipts: legacy.receipts }, intent);
+}
+
+function withinBudget(state: BoardState, request: MethodRequest, delivery: MethodSlotDelivery | undefined, limit: number) {
+  if (delivery === undefined || delivery.message.content.length <= limit) return delivery;
+  reportSlotPressure(state, request, limit);
+  return undefined;
+}
+
+function reportSlotPressure(state: BoardState, request: MethodRequest, availableChars: number) {
+  // A rejected segment has no exposure. Only the host's provider receipt proves delivery.
+  state.options.emit("observation", { component: "method_slot", turnId: request.turnId, beat: request.beat,
+    reason: "budget", availableChars });
 }
 
 function boundSlot(state: BoardState, experience: MethodSlotDelivery | undefined, intent: boolean, limit: number) {

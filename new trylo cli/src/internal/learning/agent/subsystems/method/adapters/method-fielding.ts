@@ -4,6 +4,7 @@ import { shortId } from "../../../../domains/shared/hash.js";
 import type { VariantRecord } from "../domain/contracts.js";
 import type { FeedbackInput, UseInput } from "../port.js";
 import { methodUsageOf } from "../../../../control/method-usage.js";
+import { effectiveRetentionLayer } from "../../../../control/method-retention-policy.js";
 import { experienceSourceOf } from "../domain/experience-source.js";
 import { archived, projectMaturity, scopesOf } from "../domain/experience-state.js";
 
@@ -52,18 +53,25 @@ export function withUsesProjected(
   const retention = new Map((state.methodRetentions ?? []).map(item => [item.versionId, item]));
   const experience = experienceSourceOf(state);
   const maturity = projectMaturity(experience);
+  // Withdrawal is independent of method-specific exits. Keep the historical
+  // row and its uses, but never plan another exposure from a withdrawn asset.
+  const withdrawn = new Set(state.tombstones.map(item => item.entityId));
+  for (const proposal of state.proposals) {
+    if (["rejected", "retired", "suspended", "rolled_back"].includes(proposal.lifecycle)) withdrawn.add(proposal.proposalId);
+  }
 
   return archive.map((variant) => {
     const seen = fielded.get(variant.versionId);
     const lifecycle = retention.get(variant.versionId);
     const last = seen?.lastUsedAt;
+    const unavailable = withdrawn.has(variant.versionId) || withdrawn.has(variant.proposalId) || archived(experience, variant.versionId);
 
     return {
       ...variant,
       layer: scopesOf(experience, variant.versionId).some(scope => maturity(scope.hypothesis) !== undefined)
-        ? "stable" : lifecycle?.layer === "stable" ? "middle" : lifecycle?.layer ?? "working",
+        ? "stable" : effectiveRetentionLayer(lifecycle?.layer, seen),
       retention: lifecycle?.retention ?? "retained",
-      ledger: { ...variant.ledger, ...(archived(experience, variant.versionId) ? { state: "archived" as const } : {}),
+      ledger: { ...variant.ledger, ...(unavailable ? { state: "archived" as const } : {}),
         uses: seen?.turns.size ?? 0, lastUsedSeq: seen?.lastSeq ?? 0,
         fieldedCount: seen?.turns.size ?? 0, helpedCount: seen?.helpedTurns.size ?? 0,
         ...(last === undefined ? {} : { lastUsedAt: last }) },

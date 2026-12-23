@@ -1,5 +1,6 @@
 import { canonicalJson } from "../../../../control/hash.js";
 import type { BoardStore } from "../../../../control/store-port.js";
+import type { BoardState } from "../../../../control/state.js";
 import type { ExperienceBoundaryReceipt, ExperienceUseFeedback } from "../../../../../protocol/collaboration-experience.js";
 import type { CollaborationRuntimeReceipt } from "../../../../../protocol/collaboration-resource.js";
 import { isCollaborationRuntimeReceipt } from "../../../../control/collaboration-runtime-parse.js";
@@ -8,6 +9,7 @@ import type { CollaborationExperienceContent, ExperienceResult, PreparedExperien
 import { isPrepareExperienceInput, isPublishExperienceInput } from "./parse.js";
 import { experienceOwnerFingerprint, selectExperience } from "./policy.js";
 import { collaborationExperiencePublicationValid } from "./provenance.js";
+import { experienceRevisionIssue } from "./lineage.js";
 import { isExperienceQueryOptions, queryExperience, type ExperienceQueryOptions, type ExperienceQueryResult } from "./query.js";
 
 export type ExperienceStoreOptions = {
@@ -52,6 +54,8 @@ export function createCollaborationExperienceStore(options: ExperienceStoreOptio
 
       const content = contentFor(owned, issue.decision.revision);
       if (!collaborationExperiencePublicationValid(loaded.state, options.scope, content)) return { ok: false, reason: "experience_sources_invalid" };
+      const reason = experienceRevisionIssue(loaded.state, options.scope, content);
+      if (reason) return { ok: false, reason };
 
       return { ok: true, input: owned, content };
     } catch { return { ok: false, reason: "board_unavailable" }; }
@@ -67,7 +71,8 @@ export function createCollaborationExperienceStore(options: ExperienceStoreOptio
     const checked = await validatePublication(input);
     if (!checked.ok) return checked;
     const content = checked.content;
-    try { return await publishCollaborationArtifact(options, { issueId: content.issueId, familyId: content.familyId,
+    const publisher = { ...options, revisionCurrent: (state: BoardState) => experienceRevisionIssue(state, options.scope, content) === undefined };
+    try { return await publishCollaborationArtifact(publisher, { issueId: content.issueId, familyId: content.familyId,
         title: content.situation, hypothesis: content.practice, sourceRefs: content.sourceRefs, content, schemaVersion: 1,
         ...(content.parentVersionId === undefined ? {} : { parentVersionId: content.parentVersionId }), kind: "experience" });
     } catch { return { ok: false, reason: "board_unavailable" }; }

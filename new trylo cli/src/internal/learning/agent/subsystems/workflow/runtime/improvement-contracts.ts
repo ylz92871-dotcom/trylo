@@ -8,7 +8,10 @@ import type { CentralLearningSourceContext } from "../../../../control/source-co
 import type { WorkflowResearchCheckpoint, WorkflowResearchHead } from "./research-state.js";
 import type { WorkflowResearchFundingPort } from "./research-funding-contracts.js";
 
-export const WORKFLOW_IMPROVEMENT_LIMITS = Object.freeze({ maxRunCalls: 4, maxPromptChars: 24_000,
+/** Bound automatic feedback references and public context independently of internal checker receipts. */
+export const WORKFLOW_TOOL_EVIDENCE_WINDOW = 24;
+
+export const WORKFLOW_IMPROVEMENT_LIMITS = Object.freeze({ maxResearchCalls: 4, maxPromptChars: 24_000,
   minProposalOutputTokens: 1536, maxDispatchTokens: 8192, maxProviderTimeoutMs: 90_000 });
 
 export type WorkflowImprovementFunding = {
@@ -69,12 +72,15 @@ export type WorkflowImprovementPublishOwner = {
 
 export type WorkflowImprovementAdoption = { readonly versionId: string; readonly dispatchChecked?: true; readonly hostGuidance?: string };
 
+/** The writer must recheck automatic selection as automatic, not as a targeted trial. */
+export type WorkflowImprovementSelection = { readonly versionId?: string; readonly issueKey?: string };
+
 export type WorkflowImprovementStorePort = {
   read(): Promise<WorkflowLearningResult<WorkflowImprovementBoardView>>;
   save(content: WorkflowImprovementBoardContent, issuedAt: string, signal?: AbortSignal): Promise<WorkflowLearningResult<{ readonly versionId: string }>>;
   /** Recheck current lineage, correction floor and contextual standing under the writer lock. */
   adopt(record: WorkflowImprovementUseRecord, issuedAt: string, signal?: AbortSignal,
-    dispatchPolicy?: WorkflowImprovementDispatchPolicy): Promise<WorkflowLearningResult<WorkflowImprovementAdoption>>;
+    dispatchPolicy?: WorkflowImprovementDispatchPolicy, selection?: WorkflowImprovementSelection): Promise<WorkflowLearningResult<WorkflowImprovementAdoption>>;
   publish(artifact: WorkflowImprovement, issuedAt: string, owner: WorkflowImprovementPublishOwner): Promise<WorkflowLearningResult<{ readonly versionId: string }>>;
   saveResearch?(record: WorkflowResearchCheckpoint, owner: WorkflowImprovementPublishOwner): Promise<WorkflowLearningResult<{ readonly versionId: string }>>;
 };
@@ -91,6 +97,8 @@ export type WorkflowImprovementFundingPort = {
 
 /** A receipt says what ran; it does not by itself attest every quality invariant. */
 export type WorkflowImprovementReceipt = {
+  /** Journal issuance precedes settlement. Older host projections carry only sequence. */
+  readonly issuedSequence?: number;
   readonly ref: string;
   readonly sequence: number;
   readonly executionId: string;

@@ -354,6 +354,8 @@
 .code-reasoning__passage-text { font: 400 14px/1.8 var(--font-body); color: var(--reasoning-ink); white-space: normal; overflow-wrap: anywhere; }
 .code-reasoning__passage--short .code-reasoning__passage-text,
 .code-reasoning__passage--short .code-reasoning__passage-text > p { display: inline; margin: 0; }
+/* Live reasoning bypasses Markdown parsing; keep its line breaks visible. */
+.code-reasoning__stream-text { display: inline; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-reasoning__passage--long .code-reasoning__passage-label { display: block; margin: 0 0 8px; }
 .code-reasoning__passage-text p { margin: 0 0 12px; }
 .code-reasoning__passage-text p:last-child { margin-bottom: 0; }

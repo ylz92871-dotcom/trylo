@@ -5,21 +5,22 @@ import { mergeContentBatches } from "../../../learning/central/content/material.
 import { isContentRetrievalQuery } from "../../../learning/central/content/material-parse.js";
 import { readContentRecords } from "../records.js";
 import { createBoardContentSource } from "../source.js";
-import { contentRecallMaterialBatch } from "./content-recall.js";
+import { applicationConditions, contentRecallMaterialBatch } from "./content-recall.js";
 import { boardArtifactMaterialBatch, contentSubsystem, mapBoardContentArtifacts } from "./artifact.js";
-import { rankContentRecall } from "./board-recall.js";
+import { rankContentRecall, taskRecall, type RecallEntry } from "./board-recall.js";
+import { assetFields } from "./task-match.js";
 import { readBoardContentMaterial, type ContentMaterialPage } from "./artifact-read.js";
 import { contentTaskReferenceMaterialJson, projectContentRecallCatalog } from "./board-catalog.js";
 import { readIssueSessionSourceCatalog, sessionIssueSourceCatalogMaterial, sessionSourceAddressCatalogForIssue } from "./session-issue-address.js";
 import { canReadNativeAsset, canReadNativeContentRecord, explicitNativeMethodMaterials, nativeMethodKnowledgeCandidates,
   readNativeKnowledgeMaterial } from "./native-knowledge.js";
-import type { BoardTaskReferenceInput, BoardTaskReferenceRead, ContentRecallCandidate, ContentTaskReferenceCoverage } from "./board-contract.js";
+import type { BoardTaskReferenceInput, BoardTaskReferenceRead, ContentTaskReferenceCoverage } from "./board-contract.js";
 import { nativeCentralAdvisoryCandidates, type TaskCentralAdvisory } from "./native-central-advisory.js";
 import { pageContentMaterial } from "./artifact-read.js";
 
 export type * from "./board-contract.js";
 
-type Candidate = { readonly description: ContentRecallCandidate; readonly batch: () => ContentMaterialBatch; readonly advisory?: TaskCentralAdvisory };
+type Candidate = RecallEntry & { readonly batch: (includeSiblings?: boolean) => ContentMaterialBatch; readonly advisory?: TaskCentralAdvisory };
 
 const empty = (): ContentMaterialBatch => ({ records: [], requirements: [], answers: [], materials: [] });
 
@@ -140,12 +141,14 @@ async function prepareReferences(board: BoardState, input: BoardTaskReferenceInp
   const visible = nativeVisibleBoard(board, input);
   const central = await nativeCentralAdvisoryCandidates(visible, { scope: input.scope, enabled: input.enabled,
     ...(input.advisoryAccess === undefined ? {} : { access: input.advisoryAccess }) }, signal);
-  const candidates: readonly Candidate[] = [...boardCandidates(visible, input.scope), ...central.map(row => ({
-    description: row.description, batch: empty, advisory: row.advisory }))];
-  const ranked = rankContentRecall(candidates.map(row => row.description), input.taskPurpose);
+  const automatic = input.purpose === "automatic";
+  const localDefaults = automatic && input.recall === undefined && input.maximumChars === undefined;
+  const candidates: readonly Candidate[] = [...boardCandidates(visible, input.scope, automatic),
+    ...central.map(row => ({ ...row, batch: empty }))];
+  const assessment = automatic ? taskRecall(candidates, input.taskPurpose, input.recall ? "semantic" : "local") : undefined;
+  const ranked = assessment?.ranked ?? rankContentRecall(candidates.map(row => row.description), input.taskPurpose);
   const considered = ranked.slice(0, maximumCandidates);
-  const advisoryCatalog = central.filter(row => considered.some(candidate => candidate.id === row.description.id)).map(row => row.advisory);
-  const ids = input.recall === undefined ? considered.slice(0, maximumSelected).map(row => row.id)
+  const ids = input.recall === undefined ? (automatic ? considered : considered.slice(0, maximumSelected)).map(row => row.id)
     : await input.recall.recall({ scope: input.scope, taskPurpose: input.taskPurpose, candidates: considered,
       omittedCandidates: candidates.length - considered.length, maximumSelected }, signal);
 
@@ -153,28 +156,37 @@ async function prepareReferences(board: BoardState, input: BoardTaskReferenceInp
 
   if (!input.enabled()) return { ok: false, reason: "collect_disabled" };
 
-  if (!Array.isArray(ids) || ids.length > maximumSelected || new Set(ids).size !== ids.length || ids.some(id => !considered.some(row => row.id === id))) {
+  if (!Array.isArray(ids) || (input.recall !== undefined && ids.length > maximumSelected)
+    || new Set(ids).size !== ids.length || ids.some(id => !considered.some(row => row.id === id))) {
     return { ok: false, reason: "content_material_invalid" };
   }
 
   const mappings = mapBoardContentArtifacts(visible, input.scope);
+  const advisoryCatalog = central.filter(row => ids.includes(row.description.id)
+    || (!automatic && considered.some(candidate => candidate.id === row.description.id))).map(row => row.advisory);
   const batches = [empty()], selected: string[] = [], advisories: TaskCentralAdvisory[] = [];
 
   for (const id of ids) {
+    if (selected.length === maximumSelected) break;
     const candidate = candidates.find(row => row.description.id === id)!;
-    const batch = candidate.batch(), trial = mergeContentBatches([...batches, batch]);
+    const includeSiblings = localDefaults && selected.length === 0;
+    const batch = candidate.batch(includeSiblings), trial = mergeContentBatches([...batches, batch]);
     // Whole source products are admitted; the catalog below exposes any candidate omitted for capacity.
     const nextAdvisories = [...advisories, ...(candidate.advisory === undefined ? [] : [candidate.advisory])];
-    if (trial.ok && canonicalJson(trial.value).length + (nextAdvisories.length === 0 ? 0 : canonicalJson(nextAdvisories).length) <= maximumChars) {
+    // Extra space is for sibling conclusions of one source. It must not
+    // bring a second, less relevant project into the ordinary turn.
+    const limit = localDefaults && !includeSiblings ? 12000 : maximumChars;
+    if (trial.ok && canonicalJson(trial.value).length + (nextAdvisories.length === 0 ? 0 : canonicalJson(nextAdvisories).length) <= limit) {
       batches.push(batch);
       selected.push(id);
       if (candidate.advisory !== undefined) advisories.push(candidate.advisory);
-    }
+    } else assessment?.skipped.set(id, trial.ok ? "capacity" : trial.reason);
   }
 
   const coverage: ContentTaskReferenceCoverage = { scope: input.scope, boardSequence: board.sequence, availableCandidates: candidates.length,
     consideredCandidates: considered.length, selectedCandidates: selected, omittedCandidates: candidates.length - selected.length,
-    selection: input.recall === undefined ? "lexical_then_scope_recency" : "semantic_recall", relevanceIsNotIdentityOrAdequacy: true, candidates: considered };
+    selection: input.recall ? "semantic_recall" : automatic ? "conditioned_reference" : "lexical_then_scope_recency",
+    relevanceIsNotIdentityOrAdequacy: true, candidates: considered };
   const combined = mergeContentBatches([...batches, coverageBatch(input, coverage)]);
   if (!combined.ok) return combined;
 
@@ -182,6 +194,7 @@ async function prepareReferences(board: BoardState, input: BoardTaskReferenceInp
   if (materialJson.length > maximumChars + 16000) return { ok: false, reason: "content_material_capacity" };
 
   return { ok: true, value: { batch: combined.value, source, mappings, coverage, materialJson,
+    ...(assessment === undefined ? {} : { skipped: assessment.skipped }),
     ...(advisories.length === 0 ? {} : { advisories }),
     ...(advisoryCatalog.length === 0 ? {} : { advisoryCatalog }) } };
 }
@@ -210,15 +223,19 @@ function nativeVisibleBoard(board: BoardState, input: BoardTaskReferenceInput): 
     rewardV2Facts: (board.rewardV2Facts ?? []).filter(fact => !deniedFacts.has(fact.id)) };
 }
 
-function boardCandidates(board: BoardState, scope: string): readonly Candidate[] {
+function boardCandidates(board: BoardState, scope: string, automatic: boolean): readonly Candidate[] {
   const records = readContentRecords(board.rewardV2Facts ?? [], scope, board.sequence), mappings = mapBoardContentArtifacts(board, scope);
   const candidates: Candidate[] = records.map(record => {
-    const text = [record.packet.requirements.map(row => row.requirement).join("\n"), ...record.output.applied.knowledge.map(row => row.statement),
-      ...record.output.applied.applications.map(row => row.result), ...record.output.applied.preparations.map(row => row.description),
+    const original = automatic ? applicationConditions(record) : undefined;
+    const claims = [...record.output.applied.knowledge.map(row => row.statement),
+      ...record.output.applied.applications.map(row => row.result), ...record.output.applied.preparations.map(row => row.description)];
+    const text = [record.packet.requirements.map(row => row.requirement).join("\n"), ...claims,
       record.output.review.recommendation.reason].join("\n");
     return { description: { id: record.factId, kind: "public_content", subsystem: contentSubsystem(record.packet.domain), sequence: record.sequence,
       active: false, description: text.slice(0, 2000), descriptionOmittedChars: Math.max(0, text.length - 2000), sourceRefs: [record.factId] },
-      batch: () => contentRecallMaterialBatch(record, scope) };
+      fields: { claims, conditions: [...record.output.applied.knowledge.map(row => row.conditions),
+        ...record.output.applied.applications.map(row => row.conditions), ...Array.from(original?.values() ?? []).flat()] },
+      batch: includeSiblings => contentRecallMaterialBatch(record, scope, undefined, includeSiblings, original) };
   });
 
   candidates.push(...nativeMethodKnowledgeCandidates(board, scope));
@@ -233,6 +250,7 @@ function boardCandidates(board: BoardState, scope: string): readonly Candidate[]
     candidates.push({ description: { id: `asset:${asset.versionId}`, kind: "asset", subsystem: mapping.subsystem,
       sequence: Math.max(0, ...activations.map(row => row.boardSequence)), active: activations.some(row => row.pointer === "active" && !row.breaker?.open),
       description: text.slice(0, 2000), descriptionOmittedChars: Math.max(0, text.length - 2000), sourceRefs: [asset.versionId] },
+      ...(automatic ? { fields: assetFields(asset, board) } : {}),
       batch: () => boardArtifactMaterialBatch(board, scope, mapping) });
   }
 

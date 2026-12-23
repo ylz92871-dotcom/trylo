@@ -18,7 +18,7 @@ export function transcriptToMessages(transcript: Transcript): ReadonlyArray<Prov
   const flushImages = (): void => {
     if (images.length === 0) return;
     // Keep a batch's tool results contiguous before the multimodal input.
-    messages.push({ role: "user", content: "Images returned by the preceding tools.", imageReferences: images });
+    messages.push({ role: "user", content: "Images returned by the preceding tools.", imageReferences: images, toolResultImages: true });
     images = [];
   };
 

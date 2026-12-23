@@ -1,6 +1,6 @@
 import type { WorkflowImprovementRuntimeOptions, WorkflowImprovementOpportunityRecord } from "./improvement-contracts.js";
 import { latestWorkflowImprovement, workflowImprovementHistory } from "./improvement-selection.js";
-import { workflowCorrectionAllows } from "./improvement-lineage.js";
+import { workflowCorrectionPolicy } from "./improvement-lineage.js";
 import { parseWorkflowImprovementEvidence, workflowImprovementEditScope } from "../improvement/index.js";
 import type { WorkflowImprovementEvidence } from "../improvement/contracts.js";
 import { workflowFailure } from "../domain/trace-parse.js";
@@ -24,7 +24,8 @@ export async function prepareWorkflowImprovement(options: Pick<WorkflowImproveme
     if (!edit.ok) return edit;
   }
 
-  if (!workflowCorrectionAllows(view.value.versions, view.value.opportunities, record.opportunity, record.parentVersionId)) {
+  const corrections = workflowCorrectionPolicy(view.value);
+  if (!corrections.allows(record.opportunity, record.parentVersionId)) {
     return workflowFailure("workflow_correction_pending", "A later user correction must be incorporated before older research");
   }
 
@@ -34,6 +35,7 @@ export async function prepareWorkflowImprovement(options: Pick<WorkflowImproveme
   if (!feedbackEvidence.ok) return feedbackEvidence;
 
   for (const item of [...record.evidence, ...feedbackEvidence.value]) {
+    if (corrections.retired.has(item.ref)) continue;
     const previous = byRef.get(item.ref);
     if (previous !== undefined && (previous.kind !== item.kind || previous.summary !== item.summary || previous.executionId !== item.executionId)) {
       return workflowFailure("improvement_evidence_conflict", "A feedback reference cannot change its observed meaning");

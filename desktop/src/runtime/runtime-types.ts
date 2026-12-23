@@ -10,6 +10,7 @@
 
 import type { FilePath, ProcessId } from '../host-adapter/types'
 import type { ReasoningEffort } from '../settings/reasoning-effort'
+import type { SubagentMode } from '../settings/subagent-mode'
 import type { CentralRuntimePolicy } from '../host-adapter/trylo-v1-runner'
 
 /**
@@ -22,6 +23,8 @@ export interface SettingsForCodeRun {
   readonly mediaGeneration?: import('../settings/media-generation').MediaGenerationSettings
   readonly cliPath: FilePath
   readonly cwd: FilePath
+  /** Optional custom CLI home (`TRYLO_HOME`), forwarded to Code and Work CLI invocations. */
+  readonly tryloHome?: string
   /**
    * WP-CL / B: the effective user-learning setting for THIS run, forwarded to
    * the CLI as `--learning=<value>`.
@@ -59,6 +62,7 @@ export interface SettingsForCodeRun {
   readonly apiKeyPrefix?: string
   readonly extraHeadersText?: string
   readonly systemPrompt?: string
+  readonly subagentMode?: SubagentMode
   /**
    * P08 §3.4: which new-CLI provider this run selects. Empty ⇒ the CLI's
    * own default (fixture in the dev path). Never a credential — the new

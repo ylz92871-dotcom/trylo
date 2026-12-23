@@ -320,6 +320,7 @@ export function buildRunOptions(state: RunParseState): ParsedCommand {
     ...(state.permissionLedger ? { permissionLedger: true } : {}),
     ...(state.subagent ? { subagent: true } : {}),
     ...(state.allowWeb ? { allowWeb: true } : {}),
+    ...(state.sessionTitle === true ? { sessionTitle: true as const } : {}),
     ...(state.compactSummary === undefined ? {} : { compactSummary: state.compactSummary }),
   };
 

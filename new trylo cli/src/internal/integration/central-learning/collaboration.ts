@@ -149,8 +149,10 @@ export function createCentralCollaborationExecution(options: CentralCollaboratio
 
       if (input.authorizedAllowance.maxPromptChars !== grant.allowance.maxPromptChars) return unavailable("original_prompt_envelope_mismatch", refs);
 
-      if (grant.allowance.maxTokens > input.authorizedAllowance.maxTokens || grant.allowance.maxCalls > input.authorizedAllowance.maxCalls
-        || grant.allowance.maxSteps > input.authorizedAllowance.maxSteps) return unavailable("collaboration_existing_envelope_exceeds_authorization", refs);
+      if (input.operationAllowance === undefined && (grant.allowance.maxTokens > input.authorizedAllowance.maxTokens
+        || grant.allowance.maxCalls > input.authorizedAllowance.maxCalls || grant.allowance.maxSteps > input.authorizedAllowance.maxSteps)) {
+        return unavailable("collaboration_existing_envelope_exceeds_authorization", refs);
+      }
     }
 
     const spent = grant === undefined ? { tokens: 0, calls: 0, steps: 0 } : centralLearningSpent(grant), cap = input.authorizedAllowance;

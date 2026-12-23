@@ -1,3 +1,4 @@
+import { sessionOnlyInstruction } from "../../learning/domains/user/instruction-scope.js";
 import type { MemoryFactKind } from "../../learning/domains/user/memory-fact.js";
 
 /** Normalization is only for verbatim grounding, never for inventing a claim. */
@@ -134,6 +135,7 @@ function memoryNegations(text: string): ReadonlyArray<number> {
 
 /** Persistence eligibility belongs here; unlike local grammar, mixed work and quotations are not blanket denials. */
 export function allowsDurableMemorySource(text: string): boolean {
+  if (sessionOnlyInstruction(text)) return false;
   if (/临时|暂时|暂用|(?:仅|只).{0,6}(?:本次|这次|本轮|这轮|这回|一次)|(?:本次|这次|本轮).{0,4}有效|示例|举例|例如|假设|\b(?:only(?: for)? (?:this|the current) (?:turn|session|conversation)|temporarily|for this turn only|this session only|for now|for the moment|as an example|hypothetically)\b/iu.test(text)) return false;
   return memoryNegations(text).every(offset => !/保存|记住|记忆|(?:修改|更正|改正|撤回|删除).{0,12}(?:身份|记忆|记录)|忘掉|忘记|遗忘|正式记录|持久|长期|\b(?:save|remember|memory|identity|record|forget|retract|persist)\b/iu.test(text.slice(offset)));
 }

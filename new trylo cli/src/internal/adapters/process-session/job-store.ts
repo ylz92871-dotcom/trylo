@@ -1,6 +1,7 @@
 import {
   closeSync,
   fsyncSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -9,7 +10,6 @@ import {
   readSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -119,12 +119,14 @@ function isRecord(value: unknown): value is BackgroundJobRecord {
 
 function publishAtomic(file: string, text: string, ownerPid: number, seq: number): boolean {
   const dir = path.dirname(file);
+  let ownTemp: string | undefined;
   try {
     mkdirSync(dir, { recursive: true });
     // `wx` on a name only this process can invent: two writers for the same record
     // stay separate until the rename, so a reader never sees a partial file.
     const temp = `${file}.${ownerPid}.${seq}.tmp`;
-    const fd = openSync(temp, "w");
+    const fd = openSync(temp, "wx");
+    ownTemp = temp;
 
     try {
       writeFileSync(fd, text, "utf8");
@@ -134,6 +136,7 @@ function publishAtomic(file: string, text: string, ownerPid: number, seq: number
     }
 
     renameSync(temp, file);
+    ownTemp = undefined;
 
     try {
       // fsyncing the directory is what makes the rename survive a crash. win32
@@ -154,6 +157,23 @@ function publishAtomic(file: string, text: string, ownerPid: number, seq: number
     // A record that cannot be written must not be reported as written: `bg ps`
     // then honestly shows fewer jobs than the owner thinks it started.
     return false;
+  } finally {
+    if (ownTemp !== undefined) {
+      try { rmSync(ownTemp, { force: true }); }
+      catch {
+        // The failed publication remains the result if Windows still holds
+        // a handle to the temporary file during cleanup.
+      }
+    }
+  }
+}
+
+function releaseLogFd(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // The OS already closed an invalidated descriptor. Retrying can close a
+    // different file if that descriptor number has been reused.
   }
 }
 
@@ -249,14 +269,14 @@ export function createJobStore(options: JobStoreOptions): JobStore {
     append(id: ProcessSessionId, chunk: Buffer): void {
       let writer = writers.get(id);
       if (writer === undefined) {
+        let fd: number | undefined;
         try {
-          const fd = openSync(logFile(options.home, id), "a");
-          const existing = statSync(logFile(options.home, id)).size;
-          writer = { fd, bytes: existing, dropped: false };
+          fd = openSync(logFile(options.home, id), "a");
+          writer = { fd, bytes: fstatSync(fd).size, dropped: false };
           writers.set(id, writer);
         } catch {
-          // No log file and no way to open one: the session keeps running with its
-          // in-memory buffer, which is what it did before this table existed.
+          if (fd !== undefined) releaseLogFd(fd);
+          // The in-memory buffer remains usable when durable output is unavailable.
           return;
         }
       }
@@ -281,6 +301,7 @@ export function createJobStore(options: JobStoreOptions): JobStore {
         // The descriptor went away (swept, unmounted). Drop it; the next append
         // reopens, and the in-memory buffer is still feeding the model.
         writers.delete(id);
+        releaseLogFd(writer.fd);
       }
     },
 
@@ -311,6 +332,7 @@ export function createJobStore(options: JobStoreOptions): JobStore {
 
       // Nothing will ever append to this id again.
       writers.delete(id);
+      if (writer !== undefined) releaseLogFd(writer.fd);
       published.delete(id);
 
       return ok;

@@ -38,13 +38,24 @@ export function jsonOutput(text: string): JsonValue {
   catch { return text; }
 }
 
-export function formatRuns(runs: readonly DailyCheckRun[]): string {
-  const visible = runs.slice(0, 2).map(run => ({ runId: run.runId, versionId: run.versionId,
+export type CheckRunReport = { readonly run: DailyCheckRun; readonly toolCallId?: string };
+
+export function formatRuns(reports: readonly CheckRunReport[]): string {
+  const failures: CheckRunReport[] = [], other: CheckRunReport[] = [];
+
+  for (const report of reports) {
+    const outcome = report.run.outcome;
+    (outcome.kind === "checked" && outcome.verdict.status === "fail" ? failures : other).push(report);
+  }
+
+  // Retained failures are actionable even when earlier checks passed.
+  const visible = [...failures, ...other.slice(0, Math.max(0, 2 - failures.length))].map(({ run, toolCallId }) => ({
+    runId: run.runId, versionId: run.versionId, ...(toolCallId === undefined ? {} : { toolCallId }),
     ...(run.outcome.kind !== "checked" ? run.outcome : { kind: "checked", verdict: {
       status: run.outcome.verdict.status, findings: run.outcome.verdict.findings.slice(0, 2).map(finding => ({
         requirementRef: finding.requirementRef, message: finding.message.slice(0, 160),
       })), additionalFindings: Math.max(0, run.outcome.verdict.findings.length - 2),
     } }),
   }));
-  return `[Trylo learned checks] ${JSON.stringify({ runs: visible, additionalRuns: Math.max(0, runs.length - visible.length) })}`;
+  return `[Trylo learned checks] ${JSON.stringify({ runs: visible, additionalRuns: reports.length - visible.length })}`;
 }

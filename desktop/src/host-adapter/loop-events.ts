@@ -18,6 +18,7 @@ import type { AnyToolResultContent } from '../tooling/tool-result-content';
 export type LoopEventType =
   | 'goal_state'
   | 'workflow_state'
+  | 'session_title'
   // Session lifecycle (3)
   | 'session_start'
   | 'loop_start'
@@ -384,6 +385,7 @@ export interface PlanModeTransitionEvent extends BaseEvent {
 type StrictLoopEvent =
   | (BaseEvent & { readonly type: 'workflow_state'; readonly workflow: import('../domain/workflow-state').WorkflowState })
   | (BaseEvent & { readonly type: 'goal_state'; readonly goal: import('../domain/goal').GoalSnapshot })
+  | (BaseEvent & { readonly type: 'session_title'; readonly title: string })
   | SessionStartEvent
   | LoopStartEvent
   | SessionEndEvent

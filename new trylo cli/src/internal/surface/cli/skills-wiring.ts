@@ -6,6 +6,11 @@ import { createNodeSkillReader, discoverSkills, type SkillRoot } from "../../ada
 import type { SkillCatalogPort } from "../../ports/skills.js";
 import { learnedSkillCatalog, type LearnedSkillCatalogInput } from "../../integration/skill-learning/catalog.js";
 import { tryloHome } from "./session-paths.js";
+import { SKILL_TOOL_NAME } from "../../adapters/tools/skill/names.js";
+import { requestedSkillUse, type SkillUse } from "../../learning/agent/subsystems/skill/host/skill-use.js";
+import { isHermesSkillTool } from "../../learning/agent/subsystems/skill/host/mcp-client-for.js";
+import { SKILL_PROPOSALS_TOOL_NAME } from "../../learning/agent/subsystems/skill/host/pending-review.js";
+import { isLegacyBootstrapText } from "./user-input-source.js";
 
 /**
  * Where a run's skills come from (WP14.1/C51).
@@ -27,6 +32,31 @@ export type SkillsWiring = {
   readonly problems: ReadonlyArray<string>;
 };
 
+/** Decide before any directory scan. An explicitly selected team member
+ * still owns its separate frozen skill and associated tool restrictions. */
+export function skillsForTurn(homeDir: string, env: Readonly<Record<string, string | undefined>>, root: string,
+  currentRequest: string | undefined): SkillsWiring & { use: SkillUse; teamCatalog: SkillCatalogPort | undefined } {
+  const use = currentRequest === undefined || isLegacyBootstrapText(currentRequest) ? "ordinary" : requestedSkillUse(currentRequest);
+  if (use === "ordinary") {
+    const skills = skillsPortFor(homeDir, env, root);
+    return { ...skills, use, teamCatalog: skills.catalog };
+  }
+
+  let explicit: SkillsWiring | undefined;
+  const installed = () => (explicit ??= skillsPortFor(homeDir, env, root)).catalog;
+  return { use, catalog: undefined, problems: [], teamCatalog: {
+    list: () => installed()?.list() ?? [],
+    load: (name, args) => installed()?.load(name, args) ?? { kind: "unknown_skill", name },
+  } };
+}
+
+/** Preserve empty ceilings and all unrelated selections, including unknown
+ * names that must still be reported by the normal turn-start checks. */
+export function selectedForSkillUse(names: readonly string[], use: SkillUse) {
+  return use === "ordinary" ? names : names.filter(name =>
+    name !== SKILL_TOOL_NAME && name !== SKILL_PROPOSALS_TOOL_NAME && !isHermesSkillTool(name));
+}
+
 export function skillsPortFor(
   homeDir: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -43,6 +73,11 @@ export function skillsPortFor(
   let mediaProblem: string | undefined;
   try { browserFallback = readMediaConfiguration(env.TRYLO_MEDIA_CONFIG)?.browserFallback !== false; }
   catch { mediaProblem = "Invalid media connection configuration; the builtin browser fallback is unavailable until settings are corrected."; }
+  // The browser-media skill stays mounted for ordinary standalone media
+  // requests. It is not hidden just because a PPT Plus/Ultra tier is the
+  // default; the PPT no-fallback rule (no browser handoff when the image
+  // backend is unconfigured, disabled or unauthorized) lives in the skill
+  // body, and the office adapter probes capabilities before generating.
   const skills = discovery.skills.filter(skill => browserFallback || skill.source !== "builtin" || skill.name !== "browser-media-creation");
   const installed = createSkillCatalog(skills);
   const learning = learned === undefined ? undefined : learnedSkillCatalog({ ...learned, contentRoot: workspaceRoot });

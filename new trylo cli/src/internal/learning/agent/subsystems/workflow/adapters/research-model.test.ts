@@ -4,6 +4,7 @@ import { emptyUsage, type ProviderEvent, type ProviderPort, type ProviderRequest
 import type { WorkflowImprovement, WorkflowImprovementResearchInput } from "../improvement/contracts.js";
 import { searchImprovementFixture, searchImprovementWithRecoveryFixture } from "../testing/improvement-fixtures.js";
 import { createWorkflowImprovementModel } from "./improvement-model.js";
+import { workflowResearchPrompt } from "./research-model.js";
 import type { WorkflowResearchFinding, WorkflowResearchObservation } from "../improvement/research-contracts.js";
 import { parseWorkflowResearchFinding } from "../improvement/research-finding.js";
 
@@ -13,6 +14,19 @@ function context(): WorkflowImprovementResearchInput {
   const source = searchImprovementFixture();
   return { opportunity: source.opportunity, evidence: source.evidence, feedback: [], observations: [] };
 }
+
+test("directory excerpts never hide an addressable nominated observation or counterexample", () => {
+  const records = Array.from({ length: 24 }, (_, i) => ({ ref: "episode:" + i + ":" + "a".repeat(82),
+    kind: "tool_success" as const, summary: "done ".repeat(60), executionId: "execution:" + i }));
+  const correction = { ref: "correction:last", kind: "user_correction" as const, summary: "Keep the original input order." };
+  const source = context();
+  const proposed = workflowResearchPrompt({ ...source, opportunity: { ...source.opportunity,
+    evidenceRefs: records.map(item => item.ref) }, evidence: [...records, correction] }, 32000);
+  assert.ok(proposed.ok);
+  assert.deepEqual(new Set(proposed.value.materialRefs), new Set([...records, correction].map(item => item.ref)));
+  assert.deepEqual(proposed.value.visibleEvidenceRefs, [], "directory navigation is not proof of a read");
+  assert.ok(proposed.value.reservedInput + proposed.value.maxOutputTokens <= 32000);
+});
 
 function modelFor(responses: readonly { readonly text: string; readonly complete?: boolean; readonly totalTokens?: number }[]) {
   const requests: ProviderRequest[] = [];
@@ -285,4 +299,47 @@ test("the reusable finding parser rejects oversized, duplicate, empty or authori
     finding({ nextQuestion: "x".repeat(1001) }), finding({ sourceRefs: [] }), finding({ sourceRefs: ["same", "same"] }),
     finding({ sourceRefs: Array.from({ length: 9 }, (_value, i) => `source:${i}`) }), { ...finding(), permission: "approved" },
     { ...finding(), kind: "verified_fact" }]) assert.equal(parseWorkflowResearchFinding(raw).ok, false);
+});
+
+test("explicitly requested positive feedback stays readable and citable in the research material", async () => {
+  const { improvementFeedbackFixture } = await import("../testing/improvement-fixtures.js");
+  const { projectWorkflowImprovementFeedback } = await import("../runtime/improvement-feedback-evidence.js");
+  const feedback = [improvementFeedbackFixture()];
+  const projected = projectWorkflowImprovementFeedback(feedback);
+  assert.ok(projected.ok);
+  const evidenceRefs = [feedback[0]!.feedbackId];
+  const input: WorkflowImprovementResearchInput = { ...context(), feedback, evidence: [...context().evidence, ...projected.value],
+    observations: [{ kind: "material_read", evidenceRefs }] };
+  const finding = { kind: "interpretation", statement: "The selected path was independently checked.",
+    conditions: "Only the observed case.", sourceRefs: evidenceRefs };
+  const { model, requests } = modelFor([{ text: JSON.stringify({ kind: "record_finding", finding }) }]);
+  const result = await model.research!(input, new AbortController().signal, 32000);
+  assert.deepEqual(JSON.parse(requests[0]!.messages[1]!.content).currentMaterial.evidence, projected.value);
+  assert.ok(result.ok);
+});
+
+test("a tight grant prioritizes read facts and a full action over material directory excerpts", async () => {
+  const { minProposalOutputTokens } = (await import("../runtime/improvement-contracts.js")).WORKFLOW_IMPROVEMENT_LIMITS;
+  const input = context();
+  const evidenceRefs = input.evidence.map(item => item.ref);
+  const current: WorkflowImprovementResearchInput = { ...input, observations: [{ kind: "material_read", evidenceRefs }] };
+  const stop = { text: JSON.stringify({ kind: "stop", reason: "No further supported edits." }) };
+  const { model, requests } = modelFor([stop, stop]);
+  const signal = new AbortController().signal;
+  assert.ok((await model.research!(current, signal, 32000)).ok);
+  const full = requests[0]!;
+  const allowance = 32000 - full.maxOutputTokens! + minProposalOutputTokens - 1;
+
+  const bounded = await model.research!(current, signal, allowance);
+  assert.ok(bounded.ok);
+  const sent = requests[1]!;
+  const material = JSON.parse(sent.messages[1]!.content);
+  assert.deepEqual(material.currentMaterial.evidence, input.evidence);
+  assert.deepEqual(material.materialIndex.entries.map((item: { ref: string }) => item.ref),
+    JSON.parse(full.messages[1]!.content).materialIndex.entries.map((item: { ref: string }) => item.ref));
+  assert.ok(sent.maxOutputTokens! >= minProposalOutputTokens);
+  const bytes = new TextEncoder().encode(sent.messages.map(item => item.content).join("")).length;
+  assert.ok(bytes + 512 + sent.maxOutputTokens! <= allowance);
+  assert.equal((await model.research!(current, signal, minProposalOutputTokens)).ok, false);
+  assert.equal(requests.length, 2);
 });

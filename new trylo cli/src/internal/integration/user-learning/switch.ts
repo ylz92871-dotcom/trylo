@@ -1,4 +1,4 @@
-import { LEARNING_SWITCH_METHOD } from "../method/wiring.js";
+import { LEARNING_SWITCH_METHOD } from "../../learning/agent/subsystems/method/adapters/learning-switch.js";
 
 /**
  * `--learning` 的**总开关闭集**（UE-4 / WP §8-1；工具学习那一半由 TP-1 §12 补上）。
@@ -8,9 +8,10 @@ import { LEARNING_SWITCH_METHOD } from "../method/wiring.js";
  *  - **闭集与判据只有一处。** `isLearningSwitch` 是唯一判据，别的
  *    地方只传值不判值——宽容一个拼错的值会让它**静默**变成另一种行为，而开关的
  *    全部意义就是「我明确要它」。
- *  - **`method` 那一个字面量不在这里复制。** 它属于方法子系统的组合根
- *    （`integration/method/wiring.ts::LEARNING_SWITCH_METHOD`），这里 import 它。
- *    第二份字面量就是第二个会漂的地方。
+ *  - **`method` 那一个字面量不在这里复制。** 它由方法子系统的
+ *    `adapters/learning-switch.ts::LEARNING_SWITCH_METHOD` 单独持有（组合根
+ *    `integration/method/wiring.ts` 继续 re-export），这里只 import 纯常量，
+ *    不让参数解析拉起整个方法子系统运行时。
  *  - **「`all` 要不要给方法子系统一个自己的取值」这个问题的答案是「不」。**
  *    `wireMethodLearning` 只认 `method` 一个字，所以 `surface/cli/wiring.ts` 在
  *    总开关开启 method 那一半时，交给它的是**它唯一的取值**——这不是第二个字面量，

@@ -45,6 +45,7 @@ import type { CliSessionStore } from './cli-session-store'
 import { RecoveredTeamOutput, type TeamOutputRecovery } from './recovered-team-output'
 import { CodeInputRegistry } from './code-input-registry'
 import { cancelSubagent } from '../host-adapter/trylo-v1-subagent-control'
+import { DEFAULT_SUBAGENT_MODE, type SubagentMode } from '../settings/subagent-mode'
 import { buildUserPrompt } from '../host-adapter/control-protocol'
 import type { PersistedRecoveryRun } from './recovery-output-selection'
 function controllerKey(projectKey: string, conversationId: string): string {
@@ -776,6 +777,7 @@ function userLearningTurnFor(
 export function settingsForCodeRun(
   settings: {
     mediaGeneration?: import('../settings/media-generation').MediaGenerationSettings
+    tryloHome?: string
     apiKey?: string
     apiHost?: string
     apiModel?: string
@@ -789,6 +791,7 @@ export function settingsForCodeRun(
     apiKeyPrefix?: string
     extraHeadersText?: string
     systemPrompt?: string
+    subagentMode?: SubagentMode
     /** P08 §3.4: new-CLI provider selection (no credential). */
     providerId?: string
     /**
@@ -818,9 +821,11 @@ export function settingsForCodeRun(
   const cliPath = resolution?.cliScript ?? ''
   const context = resolveContextPreference(contextPreference(settings))
   const reasoningEffort = modelReasoningEffort(settings)
+  const tryloHome = settings.tryloHome?.trim()
   return {
     cliPath: cliPath as FilePath,
     cwd,
+    ...(tryloHome ? { tryloHome } : {}),
     ...{
       contextTokenLimit: context.requested,
       modelContextWindow: context.capacity,
@@ -838,6 +843,7 @@ export function settingsForCodeRun(
       ? undefined
       : settings.extraHeadersText || undefined,
     systemPrompt: settings.systemPrompt || undefined,
+    subagentMode: settings.subagentMode ?? DEFAULT_SUBAGENT_MODE,
     // P08 §3.4: provider selection travels with the run; the credential
     // never does (the new CLI reads its own ledger).
     providerId: settings.poolModel?.trim() ? 'openai-compatible' : settings.providerId || undefined,

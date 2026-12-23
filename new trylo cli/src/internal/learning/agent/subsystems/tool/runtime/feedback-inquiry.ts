@@ -2,6 +2,7 @@ import type { BoardState } from "../../../../control/state.js";
 import { toolFeedbackIsExternal, type ToolTaskFeedback } from "../domain/evolution/task-feedback.js";
 import { TOOL_JOB_PREFIX, type ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { toolLearningFeedbackScope } from "./feedback-input-facts.js";
+import { checkedToolDeliveries } from "./feedback-delivery.js";
 import { feedbackHandoffFromBoard } from "./feedback-handoff.js";
 import { planForJob } from "./pipeline-queue.js";
 import { pipelineFailure, type PipelineFailure } from "./pipeline-assets.js";
@@ -66,8 +67,10 @@ export function selectToolFeedbackInquiry(state: BoardState, input: { readonly p
   // Before the first enqueue, all schedulers still see the same earliest
   // committed feedback anchor. Its unchanged plan hash lets the original Board
   // enqueue owner arbitrate the race without a second store or nested writer.
+  const resolved = checkedToolDeliveries(state);
   const anchor = entries.find(entry => !toolFeedbackIsExternal(entry.feedback) && toolFeedbackChangeKind(entry.feedback) !== undefined
-    && input.feedback.useIds.every(useId => entry.feedback.useIds.includes(useId)));
+    && input.feedback.useIds.every(useId => entry.feedback.useIds.includes(useId))
+    && !resolved(entry.feedback));
 
   return anchor === undefined || anchor.feedbackVersionId === input.feedbackVersionId ? { ok: true as const }
     : { ok: true as const, anchorFeedbackVersionId: anchor.feedbackVersionId };

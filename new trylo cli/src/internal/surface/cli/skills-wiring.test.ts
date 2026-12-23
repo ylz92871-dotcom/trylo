@@ -98,6 +98,16 @@ test("a fresh run discovers and loads the official browser-media skill without g
   if (loaded.kind === "loaded") assert.match(loaded.skill.content, /login/);
 });
 
+test("the browser-media skill keeps the PPT no-fallback boundary in its body", () => {
+  const builtins = skillsPortFor(home, {}, path.join(workspace, "nowhere")).catalog!;
+  const loaded = builtins.load("browser-media-creation", "");
+  assert.equal(loaded.kind, "loaded");
+  if (loaded.kind === "loaded") {
+    assert.match(loaded.skill.content, /PPT presentation task/i);
+    assert.match(loaded.skill.content, /skip AI image generation silently/i);
+  }
+});
+
 test("a run with skills mounts the skill tool and serves a model call", async () => {
   const wiring = wire(wiredSkills());
   assert.equal(wiring.ports.tools.snapshot().some((binding) => binding.name === SKILL_TOOL_NAME), true);

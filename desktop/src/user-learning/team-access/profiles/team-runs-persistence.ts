@@ -1,4 +1,5 @@
 import { parseTeamRunsFile, serializeTeamRunsFile, type PersistableTeamRun } from '../persist';
+import { isTeamRunOpen } from '../../../domain/team-run-lifecycle';
 
 export interface TeamRunsStorage {
   load(workspaceRoot: string): Promise<string | null>;
@@ -14,6 +15,16 @@ export interface TeamRunMutation {
 export function sameTeamRun(a: PersistableTeamRun | undefined, b: PersistableTeamRun | undefined): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
+
+export function acceptsTeamRunMutation(current: PersistableTeamRun | undefined,
+  { run, onlyIfUnchanged }: Pick<TeamRunMutation, 'run' | 'onlyIfUnchanged'>): boolean {
+  if (onlyIfUnchanged && !sameTeamRun(current, onlyIfUnchanged)) return false;
+  // Late progress cannot reopen a closed run. Actual terminal output can
+  // still replace an earlier absence reconciliation made by another window.
+  return current === undefined || !isTeamRunOpen(run)
+    || (isTeamRunOpen(current) && run.updatedAt >= current.updatedAt);
+}
+
 function readRuns(raw: string | null): readonly PersistableTeamRun[] {
   if (raw === null) return [];
   const parsed = parseTeamRunsFile(raw);
@@ -29,8 +40,7 @@ export async function commitTeamRuns(storage: TeamRunsStorage, workspaceRoot: st
     if (!isCurrent()) return null;
     const merged = new Map(readRuns(expected).map(run => [run.id, run]));
     for (const mutation of mutations) {
-      if (mutation.onlyIfUnchanged && !sameTeamRun(merged.get(mutation.run.id), mutation.onlyIfUnchanged)) continue;
-      merged.set(mutation.run.id, mutation.run);
+      if (acceptsTeamRunMutation(merged.get(mutation.run.id), mutation)) merged.set(mutation.run.id, mutation.run);
     }
     const json = serializeTeamRunsFile(workspaceId, [...merged.values()]);
     const candidateRuns = readRuns(json); // Validate before any durable replacement.

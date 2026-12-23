@@ -1,10 +1,10 @@
-import type { CapabilityRequest, CapabilityResponse, LibraryResult, ToolLibraryCatalog, ToolLibraryEntry, ToolRuntimeReference } from "./contracts.js";
+import { TOOL_LIBRARY_LIMIT, type CapabilityRequest, type CapabilityResponse, type LibraryResult, type ToolLibraryCatalog, type ToolLibraryEntry, type ToolRuntimeReference } from "./contracts.js";
 
 function record(raw: unknown): raw is Record<string, unknown> { return raw !== null && typeof raw === "object" && !Array.isArray(raw); }
 
 function text(raw: unknown): raw is string { return typeof raw === "string" && raw.length > 0 && raw.length <= 8192; }
 
-function strings(raw: unknown): raw is string[] { return Array.isArray(raw) && raw.length <= 256 && raw.every(text); }
+function strings(raw: unknown): raw is string[] { return Array.isArray(raw) && raw.length <= TOOL_LIBRARY_LIMIT && raw.every(text); }
 
 function entry(raw: unknown): raw is ToolLibraryEntry {
   return record(raw) && text(raw.id) && text(raw.name) && typeof raw.description === "string" && raw.description.length <= 65536 && strings(raw.capabilities)
@@ -15,14 +15,14 @@ function entry(raw: unknown): raw is ToolLibraryEntry {
 }
 
 export function isToolLibraryCatalog(raw: unknown): raw is ToolLibraryCatalog {
-  return record(raw) && raw.formatVersion === 1 && Array.isArray(raw.items) && raw.items.length <= 256
+  return record(raw) && raw.formatVersion === 1 && Array.isArray(raw.items) && raw.items.length <= TOOL_LIBRARY_LIMIT
     && typeof raw.total === "number" && Number.isSafeInteger(raw.total) && raw.total >= raw.items.length
     && raw.items.every(item => record(item) && typeof item.configured === "boolean" && ["configurable", "blocked"].includes(String(item.configuration))
       && (item.reason === undefined || text(item.reason)) && entry(item)) && new Set(raw.items.map(item => item.id)).size === raw.items.length;
 }
 
 export function isToolRuntimeReferences(raw: unknown): raw is readonly ToolRuntimeReference[] {
-  return Array.isArray(raw) && raw.length <= 256 && raw.every(item => record(item) && text(item.toolId) && text(item.runtimeName)
+  return Array.isArray(raw) && raw.length <= TOOL_LIBRARY_LIMIT && raw.every(item => record(item) && text(item.toolId) && text(item.runtimeName)
     && typeof item.bindingHash === "string" && /^[a-f0-9]{64}$/.test(item.bindingHash));
 }
 

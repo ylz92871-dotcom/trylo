@@ -4,11 +4,10 @@ import type { CentralEffectMeasurement, CentralEffectSupport, CentralEffectWindo
 import { summarizeCentralEffectSupport } from "../../learning/control/decision/effect-support.js";
 import { isCentralResponseTarget } from "../../learning/control/decision/prediction-validation.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
-import { activeEmpiricalTopicSupport, type TopicMeasurementSelector, type TopicPairedMeasurement } from "../../learning/domains/shared/topics/empirical-model.js";
+import type { TopicMeasurementSelector, TopicPairedMeasurement } from "../../learning/domains/shared/topics/empirical-model.js";
 import { fields, identity, sequence } from "../../validation/json-shape.js";
-import { topicMeasurements } from "../learning-topics/measurement-source.js";
 import { centralResponseRegistrationsOf } from "./response-registration.js";
-import { buildCentralResponseHistoryFromBoard, centralResponseMeasurementHead, hasPendingCentralResponseAssignment } from "./response-source.js";
+import { qualifyCentralResponseMembers, sameCentralResponseSelector } from "./response-source.js";
 import type { CentralResponseWindow } from "./response-source.js";
 
 /** Accepts the minimal source protocol and legacy full empirical policies. Only
@@ -53,7 +52,7 @@ function isSourcePolicy(value: unknown): value is CentralEffectSourcePolicy {
 }
 
 function selectEffectWindows(windows: readonly CentralResponseWindow[], history: readonly CentralResponseHistory[],
-  family: readonly TopicPairedMeasurement[], active: readonly TopicPairedMeasurement[]) {
+  members: ReadonlyMap<string, TopicPairedMeasurement>) {
   const qualified: CentralEffectWindow[] = [];
   const unqualifiedWindows: { readonly unitId: string; readonly reason: string; readonly sourceRef: string }[] = [];
 
@@ -67,10 +66,8 @@ function selectEffectWindows(windows: readonly CentralResponseWindow[], history:
 
     const measurements: CentralEffectMeasurement[] = [];
 
-    // The registered unit remains in the denominator. Its outcome members are
-    // unusable until the original prospective assignment is actually recorded.
-    for (const id of hasPendingCentralResponseAssignment(projected) ? [] : window.measurementIds) {
-      const { head } = centralResponseMeasurementHead(id, family, active);
+    for (const id of window.measurementIds) {
+      const head = members.get(id);
       if (head === undefined) continue;
       measurements.push({ comparisonId: id, revisionRef: head.id, sourceRef: head.sourceRef,
         outcome: head.kind === "measured" ? { kind: "measured", candidateUtility: head.candidateUtility, baselineUtility: head.baselineUtility }
@@ -109,24 +106,15 @@ export function projectCentralEffectSupportFromBoard(input: CentralEffectSourceI
   }
 
   const selected = input.windowIds === undefined ? candidates : candidates.filter(record => input.windowIds!.includes(record.window.unitId));
-  if (selected.some(record => record.protocol !== null && !["scope", "experimentRef", "experimentVersion", "conditionHash", "utilityUnit"]
-    .every(key => Reflect.get(record.protocol!, key) === Reflect.get(policy, key)))) {
+  if (selected.some(record => record.protocol !== null && !sameCentralResponseSelector(record.protocol, policy))) {
     return { status: "invalid", reason: "central_effect_source_protocol_selection" };
   }
 
   const windows = selected.map(record => record.window);
-  const gate = buildCentralResponseHistoryFromBoard({ board, target, measurementPolicy: policy, windows });
+  const gate = qualifyCentralResponseMembers({ board, target, measurementPolicy: policy, windows });
   if (gate.status !== "ready") return gate;
 
-  // The shared head selector only walks this family, validated by the original
-  // canonical revision resolver; there is no second revision ledger here.
-  const rows = topicMeasurements(board.rewardV2Facts ?? [], policy.scope).filter(row => row.sequence <= board.sequence);
-  const active = activeEmpiricalTopicSupport(policy, rows, board.sequence);
-  if (active === undefined) return { status: "invalid", reason: "response_measurement_revision_conflict" };
-
-  const family = rows.filter(row => ["scope", "experimentRef", "experimentVersion", "conditionHash", "utilityUnit"]
-    .every(key => Reflect.get(row, key) === Reflect.get(policy, key)));
-  const { qualified, unqualifiedWindows } = selectEffectWindows(windows, gate.history, family, active);
+  const { qualified, unqualifiedWindows } = selectEffectWindows(windows, gate.history, gate.members);
   let effectSupport: CentralEffectSupport | null = null;
 
   if (qualified.length > 0) {

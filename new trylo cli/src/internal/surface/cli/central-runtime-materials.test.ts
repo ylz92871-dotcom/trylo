@@ -14,6 +14,10 @@ import { centralKnowledgeQueryRef, centralMaterialFromPage, centralMaterialPageR
 import { sessionContentAddress, sessionTaskAddress } from "../../integration/learning-content/sources/session.js";
 import { sessionSourceAddressCatalogForIssue } from "../../integration/learning-content/sources/session-issue-address.js";
 import { createCentralRuntimeMaterials } from "./central-runtime-materials.js";
+import { createCentralLearningDriver } from "../../integration/central-learning/runtime-driver.js";
+import { createCentralRuntimeStore } from "../../integration/central-learning/runtime-store.js";
+import { createCentralRuntimeSource } from "../../integration/central-learning/runtime-source.js";
+import { centralDeliveredSourceRefs, packCentralDeliberationContext } from "../../integration/central-learning/deliberation-context.js";
 import { createRuntimeSessionMaterials } from "./central-runtime-materials-session.js";
 import { readSessionPublicTurnAddress } from "../../integration/learning-content/sources/session-public-turn.js";
 import type { CliContext } from "./context.js";
@@ -76,6 +80,117 @@ async function session(ctx: CliContext, id: string, workspaceId: string, userTex
 
   return store;
 }
+
+test("the original task named by a wake reaches the bounded snapshot ahead of newer journals", async () => {
+  const f = fixture(), selected = "priority-original";
+  const ctx = { ...f.ctx, readDir: (directory: string) => f.ctx.readDir(directory).map(entry => ({
+    ...entry, modifiedAtMs: entry.name.startsWith(selected) ? 1 : 2,
+  })) };
+  const store = await session(ctx, selected, f.workspaceId, "A user correction in the triggering task.");
+  await store.release();
+  for (let index = 0; index < 8; index++) {
+    const other = await session(ctx, `newer-${index}`, f.workspaceId, "Unrelated newer business material.");
+    await other.release();
+  }
+
+  const source = createCentralRuntimeMaterials({ ctx, workspaceId: f.workspaceId, enabled: () => true });
+  const snapshot = await source.snapshot(ctx.cwd, signal, {
+    subjects: [], sourceRefs: [], wakeSourceRefs: [sessionContentAddress({ sessionId: selected, turnId: `turn-${selected}` })],
+  });
+
+  assert.equal(snapshot.hasMore, true);
+  assert.match(JSON.stringify(snapshot.materials), /priority-original/u);
+});
+
+test("an addressed continuation reads its own journal even when another session cannot be discovered", async () => {
+  const f = fixture(), id = "original-ledger", body = "📎 source samples ".repeat(600);
+  const file = await session(f.ctx, id, f.workspaceId, body);
+  await file.release();
+
+  const source = createCentralRuntimeMaterials({ ...f, enabled: () => true });
+  const address = sessionContentAddress({ sessionId: id, journalSequence: 2 });
+  const first = JSON.parse((await source.read(f.ctx.cwd, [address], PAGE_ENVELOPE_CHARS, signal))[0]!.text);
+  const turn = sessionContentAddress({ sessionId: id, turnId: "turn-" + id });
+  const collection = JSON.parse((await source.read(f.ctx.cwd, [turn], PAGE_ENVELOPE_CHARS, signal))[0]!.text);
+  const corrupt = sessionPath(f.ctx.homeDir, f.ctx.env, "other-journal");
+  writeFileSync(corrupt, "invalid-header\n");
+
+  for (const prior of [first, collection]) {
+    assert.ok(prior.nextRef);
+    const next = JSON.parse((await source.read(f.ctx.cwd, [prior.nextRef], PAGE_ENVELOPE_CHARS, signal))[0]!.text);
+    assert.equal(next.start, prior.end);
+    assert.equal(next.sourceHash, prior.sourceHash);
+    assert.equal(next.originalRef, prior.originalRef);
+    assert.ok(next.end > next.start);
+  }
+  const page = await source.pageReader.read(address, signal, first.end, 900);
+  assert.ok(page.ok);
+  assert.equal(page.value.text, body.slice(first.end, page.value.end));
+
+  // Discovery, task uniqueness and damaged targets still require their own proofs.
+  await assert.rejects(source.snapshot(f.ctx.cwd, signal), /session_header_invalid/u);
+  await assert.rejects(source.read(f.ctx.cwd, [sessionTaskAddress("turn-" + id)], PAGE_ENVELOPE_CHARS, signal), /session_header_invalid/u);
+  await assert.rejects(source.read(f.ctx.cwd, [sessionContentAddress({ sessionId: "other-journal", journalSequence: 2 })],
+    PAGE_ENVELOPE_CHARS, signal), /session_header_invalid/u);
+});
+
+test("one catalog pass uses the registered journals without relisting the full directory for each one", async () => {
+  const f = fixture();
+  let enumerations = 0;
+  const ctx = { ...f.ctx, readDir(directory: string) {
+    if (directory === sessionsDir(f.ctx.homeDir, f.ctx.env)) enumerations++;
+    return f.ctx.readDir(directory);
+  } };
+  for (let i = 0; i < 5; i++) {
+    const file = await session(ctx, "ledger-" + i, f.workspaceId, "Original ledger " + i);
+    await file.release();
+  }
+  const source = createCentralRuntimeMaterials({ ...f, ctx, enabled: () => true });
+  const snapshot = await source.snapshot(ctx.cwd, signal);
+  assert.equal(snapshot.materials.filter(row => row.ref.startsWith("central-business-catalog:")).length, 5);
+  assert.equal(enumerations, 1);
+
+  const update = await session(ctx, "later-ledger", f.workspaceId, "Corrected ledger");
+  await update.release();
+  const next = await source.snapshot(ctx.cwd, signal, { subjects: [], sourceRefs: snapshot.sourceRefs });
+  assert.ok(next.materials.some(row => row.text.includes("Corrected ledger")));
+  assert.equal(enumerations, 2);
+});
+
+test("two open questions share a rejected or known page read and keep independent reviews of new evidence", async () => {
+  const f = fixture(), sessionId = "review-evidence", turnId = "turn-" + sessionId;
+  const file = await session(f.ctx, sessionId, f.workspaceId, "Review ledger evidence.");
+  try {
+    assert.ok((await file.append({ type: "transcript_item", sessionId, turnId, at,
+      payload: { kind: "tool_result", name: "read_file", sequence: 1, toolCallId: "sample",
+        output: "ledger evidence from acquisition", outcome: "succeeded", truncated: false } })).ok);
+    const options = { ...f, enabled: () => true };
+    const source = createCentralRuntimeMaterials(options);
+    const sessions = createRuntimeSessionMaterials(options);
+    const input = sessionContentAddress({ sessionId, journalSequence: 2 });
+    const first = (await source.read(f.ctx.cwd, [input], PAGE_ENVELOPE_CHARS, signal))[0]!;
+    const questions = ["sums", "origin"].map(questionRef => ({ subject: { plane: "central" as const, questionRef },
+      purpose: "Review ledger evidence", residual: [], sourceRefs: [first.ref] }));
+    const spans = [{ ...JSON.parse(first.text), materialRef: first.ref }];
+    let reads = 0;
+    const review = (sourceRefs: readonly string[], totalChars: number) => sessions.reconsider({ subjects: [], purposes: questions, sourceRefs },
+      signal, { questions, spans, pageChars: PAGE_ENVELOPE_CHARS, totalChars, async read(ref, maximum) {
+        reads++;
+        return (await source.read(f.ctx.cwd, [ref], maximum, signal))[0];
+      } });
+    const fresh = await review([], PAGE_ENVELOPE_CHARS);
+    assert.equal(fresh.materials.length, 1);
+    assert.equal(fresh.changes.length, 2);
+    assert.ok(fresh.changes.every(row => row.sourceRefs.includes(fresh.materials[0]!.ref)));
+    assert.equal(reads, 1);
+    const known = await review([fresh.materials[0]!.ref], PAGE_ENVELOPE_CHARS);
+    assert.deepEqual(known, { materials: [], changes: [] });
+    assert.equal(reads, 2);
+    const limited = await review([], 1);
+    assert.deepEqual(limited, { materials: [], changes: [] });
+    assert.equal(reads, 3);
+  } finally { await file.release(); }
+});
 
 test("a cold advisory host authenticates an original public session address before checking its retained opaque source ref", async () => {
   const f = fixture(), store = await session(f.ctx, "advisory-original", f.workspaceId, "The original receiver declares a structured representation.");
@@ -152,13 +267,18 @@ test("a cold advisory host authenticates an original public session address befo
 });
 
 test("a considered frozen turn suppresses only the same automatic directory version and preserves its unread continuation", async () => {
-  const f = fixture(), store = await session(f.ctx, "ordinary-frontier", f.workspaceId, "Receiver premise. ".repeat(700));
+  const f = fixture(), store = await session(f.ctx, "ordinary-frontier", f.workspaceId, "Verify packetLatency provenance. "
+    + "Receiver premise. ".repeat(700) + " Verify packetLatency provenance under calibration.");
   const turnId = "turn-ordinary-frontier", address = sessionContentAddress({ sessionId: "ordinary-frontier", turnId });
   const options = { ...f, enabled: () => true };
 
   try {
     assert.ok((await store.append({ type: "transcript_item", sessionId: "ordinary-frontier", turnId, at,
-      payload: { kind: "assistant_text", sequence: 1, blockId: "handback", text: "A bounded handback awaits actual use", redacted: false } })).ok);
+      payload: { kind: "assistant_text", sequence: 1, blockId: "handback", text: "packetLatency measured according to the draft", redacted: false } })).ok);
+    const padding = "unrelated sample ".repeat(800);
+    assert.ok((await store.append({ type: "transcript_item", sessionId: "ordinary-frontier", turnId, at,
+      payload: { kind: "tool_result", sequence: 2, toolCallId: "trace", name: "read_file", outcome: "succeeded", truncated: false,
+        output: padding + " packet_latency provenance: simulator only. " + padding } })).ok);
     const source = createCentralRuntimeMaterials(options), initial = await source.snapshot(f.ctx.cwd, signal);
     const catalog = initial.materials.find(row => row.ref.startsWith("central-business-catalog:"));
     assert.ok(catalog);
@@ -211,6 +331,30 @@ test("a considered frozen turn suppresses only the same automatic directory vers
     assert.equal(await restarted.owns(f.ctx.cwd, catalog.ref), true);
     assert.equal((await restarted.read(f.ctx.cwd, [catalog.ref], CATALOG_ENVELOPE_CHARS, signal))[0]?.sourceRefs.includes(catalog.ref), true);
 
+    const subject = { plane: "central" as const, questionRef: "latency-provenance" };
+    const purposes = [{ subject, purpose: "Verify packetLatency provenance", sourceRefs: [material.ref] }];
+    const query = { subjects: [subject], purposes, sourceRefs: [material.ref, page.originalRef, ...initial.sourceRefs] };
+    const host = createCentralRuntimeSource({ boardRoot, scope: f.ctx.cwd, enabled: options.enabled, ports: [], peerSources: [restarted] });
+    const unrelated = await host.snapshot(f.ctx.cwd, signal, { ...query,
+      purposes: [{ subject, purpose: "Estimate foliage humidity", sourceRefs: [material.ref] }] });
+    assert.deepEqual(unrelated.reconsider, []);
+    const focused = await host.snapshot(f.ctx.cwd, signal, query);
+    const refs = focused.reconsider?.flatMap(change => change.sourceRefs) ?? [];
+    const packed = packCentralDeliberationContext({ ...request, materials: focused.materials,
+      operation: { ...request.operation, sourceRefs: refs } }, candidate => JSON.stringify(candidate).length < 18000);
+    const bodies = packed.materials.filter(row => refs.includes(row.ref)).map(row => JSON.parse(row.text));
+
+    assert.ok(bodies.some(body => body.origin === "execution_result" && body.start > 8192 && body.text.includes("simulator only")),
+      "a returned partial turn must not hide the middle counterexample from the next packed request");
+    assert.ok(bodies.some(body => body.origin === "user_statement" && body.start > 0 && body.text.includes("under calibration")));
+    assert.ok(bodies.some(body => body.origin === "model_proposal" && body.text.includes("measured")));
+    assert.ok(!JSON.stringify(packed).includes("CENTRAL_CONTROL_OUTPUT_MUST_NOT_BE_BUSINESS_EVIDENCE"));
+    const acknowledged = { ...query, sourceRefs: [...query.sourceRefs, ...centralDeliveredSourceRefs(packed)] };
+    const quiet = await host.snapshot(f.ctx.cwd, signal, acknowledged);
+    assert.deepEqual(quiet.reconsider, []);
+    assert.deepEqual(quiet.sourceRefs.filter(ref => !acknowledged.sourceRefs.includes(ref)), []);
+    assert.deepEqual((await host.snapshot(f.ctx.cwd, signal, { ...query, purposes: [] })).reconsider, []);
+
     const otherVersion = `session-public-turn:${JSON.stringify({ sessionId: frozen.sessionId, sourceHash: "0".repeat(64), through: frozen.through, turnId: frozen.turnId })}`;
 
     assert.equal((await createRuntimeSessionMaterials(options).catalogs(signal, [], 8, [otherVersion])).items.length, 1,
@@ -220,6 +364,12 @@ test("a considered frozen turn suppresses only the same automatic directory vers
     const advanced = await createRuntimeSessionMaterials(options).catalogs(signal, [], 8, [page.originalRef]);
 
     assert.equal(advanced.items.length, 1);
+    const late = await store.append({ type: "turn_input", sessionId: "ordinary-frontier", turnId: "correction", at,
+      payload: { text: "Correction: " + padding + " packetLatency provenance revised to replay." } });
+    assert.ok(late.ok);
+    const corrected = await host.snapshot(f.ctx.cwd, signal, acknowledged);
+    assert.ok(corrected.materials.some(row => row.text.includes("revised to replay") && JSON.parse(row.text).origin === "user_statement"
+      && corrected.reconsider?.some(change => change.sourceRefs.includes(row.ref))));
     assert.ok(advanced.items[0]!.catalog.through > frozen.through,
       "a later original result in the same turn remains a new discovery position");
   } finally { await store.release(); }
@@ -629,4 +779,78 @@ test("mounted learning controls cannot create raw business notices while real bu
 
     assert.notDeepEqual(used.sourceRefs, before.sourceRefs);
   } finally { await store.release(); }
+});
+
+test("the driver rechecks the cited session once, keeps missing verification open and respects an explicit end", async () => {
+  const f = fixture(), scope = f.ctx.cwd, enabled = () => true, boardRoot = methodBoardRoot(f.ctx.homeDir, f.ctx.env);
+  const first = await session(f.ctx, "measure", f.workspaceId, "Establish sensorDelay provenance.");
+  const second = await session(f.ctx, "compare", f.workspaceId, "Compare sensorDelay with the field log.");
+  const denied = await session(f.ctx, "hidden", f.workspaceId, "sensorDelay PRIVATE_TURN", true);
+  const secret = "masked-credential-in-report";
+  const requests: CentralDeliberationRequest[] = [];
+  const receipts = (budgetId: string) => createCentralDeliberationReceiptsAtRoot({ boardRoot, scope, enabled, budgetId });
+  const configuration = { schemaVersion: 1 as const, configurationRef: "configuration:focus", authorizationRef: "authorization:focus",
+    allowance: { schemaVersion: 2 as const, unit: "total_model_tokens" as const, maxTokens: 100000, maxCalls: 8, maxSteps: 8, maxPromptChars: 32000 } };
+  const drive = async () => {
+    const peer = createCentralRuntimeMaterials({ ...f, enabled, secrets: [secret] });
+    const source = createCentralRuntimeSource({ boardRoot, scope, enabled, ports: [], peerSources: [peer], secrets: [secret] });
+    const driver = createCentralLearningDriver({ boardRoot, scope, enabled, now: () => at, source,
+      execution: { async consult() { assert.fail(); }, async prepare() { assert.fail(); }, async execute() { assert.fail(); }, async recover() { return null; } },
+      deliberation: {
+        async prepareDelivery(request) {
+          return packCentralDeliberationContext(request, candidate => JSON.stringify(candidate).length <= configuration.allowance.maxPromptChars);
+        },
+
+        async deliberate(request, cancellation) {
+          requests.push(request);
+          const sourceRefs = request.state.intents[0]?.sourceRefs ?? request.materials.filter(row => row.ref.startsWith("central-source-page:")).map(row => row.ref);
+          const stop = request.materials.some(row => row.text.includes("withdraw this investigation"));
+          const intent: CentralLearningIntentDraft = { intentId: "intent:delay", subject: { plane: "central", questionRef: "intent:delay" },
+            derivation: { relation: "The delay claim depends on the source", whenRelevant: "Before reporting delay",
+              parentRefs: sourceRefs, citations: sourceRefs.map(evidenceRef => ({ evidenceRef, quote: "sensorDelay" })) },
+            goal: "Establish sensorDelay provenance", rationale: "Different records may disagree", conditions: [], knowledge: [],
+            residual: ["Independent measurement remains unknown", "Which timingReference generated the trace?"], revisionReason: "Await authoritative evidence", sourceRefs,
+            commitment: { purpose: "Check the source", assumptions: [], reconsiderWhen: ["A correction arrives"] },
+            continuation: stop ? { kind: "ended", goalState: "withdrawn", reason: "Explicitly withdrawn" }
+              : { kind: "waiting", wait: { kind: "facts", reason: "Missing independent verification", sourceRefs } } };
+          const output = { schemaVersion: 1 as const, intents: [intent], sourceRefs, publicExplanation: "No measurement verified" };
+          await receipts(request.budgetId).save({ request, output }, cancellation);
+          return output;
+        },
+
+        async inspect(input, cancellation) {
+          const found = await receipts(input.budgetId).read(input.operationId, cancellation);
+          return found === undefined ? { status: "not_sent", sourceRefs: [] } : { status: "returned", ...found };
+        },
+      } });
+    try { return await driver.drive({ scope, configuration, wake: { reason: "original_source_available", sourceRefs: [] }, signal, publish() {} }); }
+    finally { await driver.close?.(); }
+  };
+
+  try {
+    for (const [sessionId, store, evidence] of [["measure", first, "synthetic clock"], ["compare", second, "missing field log"]] as const) {
+      assert.ok((await store.append({ type: "transcript_item", sessionId, turnId: "turn-" + sessionId, at,
+        payload: { kind: "tool_result", sequence: 1, name: "read_file", toolCallId: "actual", outcome: "succeeded", truncated: false,
+          output: "filler ".repeat(1800) + " timing_reference: " + evidence + " " + secret } })).ok);
+    }
+    const initial = await drive();
+    assert.equal(requests.length, 1, JSON.stringify(initial));
+    const review = await drive();
+    assert.equal(requests.length, 2, JSON.stringify(review));
+    assert.match(requests[1]!.operation.operationId, /^central-reconsider:/);
+    const delivered = JSON.stringify(requests[1]!.materials);
+    assert.match(delivered, /synthetic clock/);
+    assert.match(delivered, /missing field log/);
+    assert.doesNotMatch(delivered, /PRIVATE_TURN|masked-credential-in-report|CENTRAL_CONTROL_OUTPUT/);
+    assert.equal((await drive()).state, "waiting");
+    assert.equal(requests.length, 2);
+    const state = await createCentralRuntimeStore({ boardRoot, enabled }).read(scope);
+    assert.equal(state.state.intents[0]?.continuation.kind, "waiting");
+    assert.ok((await first.append({ type: "turn_input", sessionId: "measure", turnId: "stop", at,
+      payload: { text: "sensorDelay: withdraw this investigation" } })).ok);
+    await drive();
+    assert.equal((await createCentralRuntimeStore({ boardRoot, enabled }).read(scope)).state.intents[0]?.continuation.kind, "ended");
+    await drive();
+    assert.equal(requests.length, 3);
+  } finally { await first.release(); await second.release(); await denied.release(); }
 });

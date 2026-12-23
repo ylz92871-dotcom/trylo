@@ -46,16 +46,14 @@ export type TerminalFacts = {
   readonly finishReason: string;
 };
 
-/** Earlier replies cannot answer a newer user input, including a resumed turn
- * that failed before producing any assistant text or a mid-turn correction.
+/** The final answer follows the latest user input and tool exchange. Text
+ * from before either boundary remains available as streamed progress.
  */
 export function lastMessageOf(transcript: Transcript): string {
   for (let index = transcript.length - 1; index >= 0; index -= 1) {
     const item = transcript[index];
-    if (item?.kind === "user") return "";
-    if (item !== undefined && item.kind === "assistant_text") {
-      return item.text;
-    }
+    if (item?.kind === "user" || item?.kind === "tool_call" || item?.kind === "tool_result") return "";
+    if (item?.kind === "assistant_text") return item.text;
   }
   return "";
 }

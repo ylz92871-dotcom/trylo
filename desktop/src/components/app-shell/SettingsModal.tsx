@@ -1,5 +1,6 @@
 import { ModelConnectionFields } from './ModelConnectionFields'
 import { MediaGenerationSettings } from './MediaGenerationSettings'
+import { StorageSettings } from './StorageSettings'
 import { mediaGenerationProblem } from '../../settings/media-generation'
 import { ModelContextSettings } from './ModelContextSettings'
 import { workflowLearningSettings } from '../../settings/workflow-learning'
@@ -15,6 +16,7 @@ import {
   checkLearningSettings,
 } from '../../settings/check-learning'
 import { reasoningSelectionProblem } from '../../settings/reasoning-effort'
+import { modelReasoningEffort } from '../../settings/model-reasoning'
 import {
   ArrowLeft,
   X,
@@ -73,6 +75,7 @@ import type { CollaborationLearningRuntime } from '../../collaboration-learning/
 import type { DesktopCollaborationResources } from '../../collaboration-learning/desktop-resources'
 import { CollaborationIssuesPanel } from '../collaboration-learning/CollaborationIssuesPanel'
 import { DesktopLibrariesPanel, type LibraryRequestFocus } from './DesktopLibrariesPanel'
+import type { ToolLibraryView } from '../tool-library/ToolLibraryPanel'
 import type { ChatMessage } from '../chat/types'
 import type { DesktopAccountPort } from '../../account/desktop-account'
 import { SkillsModal } from './SkillsModal'
@@ -84,6 +87,11 @@ import { MacosComputerSettings } from './MacosComputerSettings'
 import type { ToolingFacade } from '../../tooling/tooling-facade'
 import { formatShortcut, isMacPlatform, isWindowsPlatform } from '../../utils/platform'
 import { isTauri } from '../../host-adapter/tauri-detect'
+import { showDesktopNotification } from '../../host-adapter/desktop-notification'
+import {
+  desktopNotifications,
+  type DesktopNotificationSettings,
+} from '../../settings/desktop-notifications'
 import { useLiquidIndicator } from '../../utils/use-liquid-indicator'
 
 export type SettingsTab =
@@ -128,8 +136,8 @@ const SETTINGS_TABS: readonly {
   {
     id: 'behavior',
     label: '行为与运行',
-    description: '设置任务权限与运行方式。',
-    keywords: 'permission level system prompt companion pet 权限 系统提示词 桌面伙伴 桌宠',
+    description: '设置任务权限、存储位置与运行方式。',
+    keywords: 'permission level system prompt companion pet storage disk path home dir c盘 d盘 权限 系统提示词 存储 磁盘 空间 会话 目录 桌面伙伴 桌宠 通知 系统通知 桌面弹窗',
     Icon: SlidersHorizontal,
   },
   {
@@ -172,6 +180,7 @@ export interface RelayAccountActions extends DesktopAccountPort {
 
 export interface SettingsModalProps {
   readonly initialTab?: SettingsTab
+  readonly initialToolView?: ToolLibraryView
   readonly open: boolean
   readonly initial: TryloSettings
   readonly onClose: () => void
@@ -199,6 +208,7 @@ export interface SettingsModalProps {
   readonly collaborationResources?: DesktopCollaborationResources
   readonly onDiscussCollaborationIssue?: (issueId: string) => void
   readonly onRequestTemporaryExpert?: () => void
+  readonly onUseExpert?: (expert: { readonly expertId: string; readonly displayName: string }) => void
   readonly libraryApprovals?: readonly ChatMessage[]
   readonly onRespondLibraryApproval?: (id: string, allow: boolean) => void
   /** Opens the Learning panel on the pending-approval tab (used by the
@@ -345,6 +355,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
     LibraryRequestFocus & { readonly scope: string }
   >()
   const [profileName, setProfileName] = useState('')
+  const [notificationTestState, setNotificationTestState] = useState<'idle' | 'sent' | 'failed'>('idle')
   const dialogRef = useRef<HTMLDivElement>(null)
   const toolSelectionRef = useRef<HTMLDetailsElement>(null)
   const onCloseRef = useRef(props.onClose)
@@ -376,7 +387,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
       setTestError(null)
       setSaveError(null)
       setProfileName('')
-    }
+    } else setLibraryFocus(undefined)
     return () => {
       testGeneration.current += 1
     }
@@ -430,6 +441,21 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
 
   if (!presence.mounted) return null
   const isExiting = presence.state === 'exiting'
+
+  const notificationSettings = desktopNotifications(form.desktopNotifications)
+  const setNotificationSetting = <K extends keyof DesktopNotificationSettings>(
+    key: K,
+    value: DesktopNotificationSettings[K],
+  ): void => {
+    setSaveError(null)
+    setForm((current) => ({
+      ...current,
+      desktopNotifications: {
+        ...desktopNotifications(current.desktopNotifications),
+        [key]: value,
+      },
+    }))
+  }
 
   const set = <K extends keyof TryloSettings>(k: K, v: TryloSettings[K]): void => {
     testGeneration.current += 1
@@ -496,7 +522,10 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
       invalid.reportValidity()
       return
     }
-    const reasoningProblem = reasoningSelectionProblem(form)
+    const reasoningProblem = reasoningSelectionProblem({
+      ...form,
+      reasoningEffort: modelReasoningEffort({ ...form, poolModel: '' }),
+    })
     if (reasoningProblem) {
       setSaveError(reasoningProblem)
       return
@@ -991,6 +1020,11 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
               </label>
             </fieldset>
 
+            <StorageSettings
+              value={form.tryloHome}
+              onChange={(value) => set('tryloHome', value)}
+            />
+
             <fieldset className="settings-modal__group">
               <legend className="settings-modal__legend">桌面伙伴</legend>
 
@@ -1033,6 +1067,92 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
                 </div>
               ) : null}
             </fieldset>
+
+            <fieldset className="settings-modal__group">
+              <legend className="settings-modal__legend">桌面通知</legend>
+
+              <label className="settings-modal__field settings-modal__field--inline">
+                <input
+                  type="checkbox"
+                  checked={notificationSettings.enabled}
+                  onChange={(e) => setNotificationSetting('enabled', e.target.checked)}
+                />
+                <span className="settings-modal__label">启用桌面通知</span>
+              </label>
+              <span className="settings-modal__hint">
+                任务在后台完成、需要你批准或等你回答时，通过系统通知提醒；点击通知会回到对应会话。
+              </span>
+
+              <div
+                className="settings-modal__notify-options"
+                data-disabled={notificationSettings.enabled ? 'false' : 'true'}
+              >
+                <label className="settings-modal__field settings-modal__field--inline">
+                  <input
+                    type="checkbox"
+                    checked={notificationSettings.approvals}
+                    disabled={!notificationSettings.enabled}
+                    onChange={(e) => setNotificationSetting('approvals', e.target.checked)}
+                  />
+                  <span className="settings-modal__label">需要我批准时</span>
+                </label>
+                <label className="settings-modal__field settings-modal__field--inline">
+                  <input
+                    type="checkbox"
+                    checked={notificationSettings.inputRequests}
+                    disabled={!notificationSettings.enabled}
+                    onChange={(e) => setNotificationSetting('inputRequests', e.target.checked)}
+                  />
+                  <span className="settings-modal__label">有问题需要我回答时</span>
+                </label>
+                <label className="settings-modal__field settings-modal__field--inline">
+                  <input
+                    type="checkbox"
+                    checked={notificationSettings.runFinished}
+                    disabled={!notificationSettings.enabled}
+                    onChange={(e) => setNotificationSetting('runFinished', e.target.checked)}
+                  />
+                  <span className="settings-modal__label">任务完成或失败时</span>
+                </label>
+                <label className="settings-modal__field settings-modal__field--inline">
+                  <input
+                    type="checkbox"
+                    checked={notificationSettings.onlyWhenBackground}
+                    disabled={!notificationSettings.enabled}
+                    onChange={(e) =>
+                      setNotificationSetting('onlyWhenBackground', e.target.checked)
+                    }
+                  />
+                  <span className="settings-modal__label">仅在应用不在前台时提醒</span>
+                </label>
+              </div>
+
+              {isTauri() ? (
+                <div className="settings-modal__row">
+                  <button
+                    type="button"
+                    className="settings-modal__button"
+                    onClick={() => {
+                      setNotificationTestState('idle')
+                      void showDesktopNotification({
+                        id: `test:${Date.now()}`,
+                        title: 'Trylo 桌面通知',
+                        body: '任务完成、需要批准或等你回答时，Trylo 会在这里提醒你。',
+                      }).then((sent) => setNotificationTestState(sent ? 'sent' : 'failed'))
+                    }}
+                  >
+                    发送测试通知
+                  </button>
+                  {notificationTestState === 'sent' ? (
+                    <span className="settings-modal__hint">已发送，请留意系统通知区域。</span>
+                  ) : notificationTestState === 'failed' ? (
+                    <span className="settings-modal__hint">当前环境无法显示系统通知。</span>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="settings-modal__hint">系统通知仅在 Trylo 桌面应用中可用。</span>
+              )}
+            </fieldset>
           </>
         )
 
@@ -1040,6 +1160,7 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
         return (
           <DesktopLibrariesPanel
             resources={props.collaborationResources}
+            initialToolView={props.initialToolView}
             approvals={props.libraryApprovals}
             onRespondApproval={props.onRespondLibraryApproval}
             {...(props.onRequestTemporaryExpert
@@ -1047,6 +1168,14 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
                   onRequestTemporaryExpert: () => {
                     props.onClose()
                     props.onRequestTemporaryExpert?.()
+                  },
+                }
+              : {})}
+            {...(props.onUseExpert
+              ? {
+                  onUseExpert: (expert: { readonly expertId: string; readonly displayName: string }) => {
+                    props.onClose()
+                    props.onUseExpert?.(expert)
                   },
                 }
               : {})}
@@ -1778,7 +1907,11 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
           <footer className="settings-modal__footer settings-screen__footer">
             <div className="settings-screen__footer-inner">
               <span className="settings-modal__footer-note">
-                {navigationTab === 'appearance' ? '外观即时生效；其他修改需保存。' : '保存后应用修改。'}
+                {navigationTab === 'appearance'
+                  ? '外观即时生效，其他修改需保存。'
+                  : navigationTab === 'libraries'
+                    ? '能力库内的申请和操作会单独提交。'
+                    : '保存后应用修改。'}
               </span>
               {saveError && (
                 <p

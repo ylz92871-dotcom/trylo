@@ -39,7 +39,8 @@ function researchVersionId(workspaceId: string, requestRef: string, checkpointRe
 
 function researchCard(input: Input): MethodCard {
   if (input.finding.kind !== "candidate" || input.finding.candidate === undefined) throw new Error("method_research_candidate_required");
-  return { schemaVersion: 1, hint: input.finding.candidate.hint, appliesWhen: {}, labels: [],
+  const { hint, readOnlyTools } = input.finding.candidate;
+  return { schemaVersion: 1, hint, appliesWhen: readOnlyTools === undefined ? {} : { tools: readOnlyTools }, labels: [],
     lineage: { createdFrom: { kind: "central_research", requestRef: input.request.requestRef,
       checkpointRef: input.checkpointRef, reservationId: input.reservationId } } };
 }
@@ -49,10 +50,8 @@ function withdrawn(state: BoardState, versionId: string): boolean {
   const proposal = state.proposals.find(item => item.proposalId === asset?.createdFromProposalId);
   const variant = variantsOf(state).find(item => item.versionId === versionId);
 
-  return asset === undefined || proposal === undefined || ["rejected", "retired", "suspended", "rolled_back"].includes(proposal.lifecycle)
-    || state.tombstones.some(item => item.entityId === versionId || item.entityId === proposal.proposalId)
-    || variant?.retention === "evicted" || variant?.ledger.state === "archived"
-    || state.methodExperienceFacts?.some(fact => fact.kind === "exit" && fact.versionId === versionId && fact.mode === "archive") === true;
+  return asset === undefined || proposal === undefined || variant === undefined ||
+    variant.retention === "evicted" || variant.ledger.state === "archived";
 }
 
 function originalCandidate(state: BoardState, scope: string, input: Input) {

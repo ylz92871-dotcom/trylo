@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -149,5 +150,53 @@ test('product output links cannot publish outside files or private session state
   for (const link of ['private-link', 'outside-link']) {
     await assert.rejects(preview.open(pathToFileURL(path.join(output, link, 'index.html')).href));
     assert.equal((await fetch(new URL(`${link}/data.js`, page))).status, 403, link);
+  }
+});
+
+test('an existing preview URL cannot switch to a replacement workspace directory', async t => {
+  const outer = await temporaryRoot(t), root = path.join(outer, 'workspace');
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root, 'index.html'), 'approved');
+  const preview = createWorkspacePagePreview(root); t.after(() => preview.dispose());
+  const url = await preview.open(pathToFileURL(path.join(root, 'index.html')).href);
+  assert.equal(await (await fetch(url)).text(), 'approved');
+  await fs.rename(root, path.join(outer, 'previous-workspace'));
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root, 'index.html'), 'replacement');
+  assert.equal((await fetch(url)).status, 403);
+});
+
+test('dispose during listener startup does not return a stale preview URL', async t => {
+  const root = await temporaryRoot(t);
+  await fs.writeFile(path.join(root, 'index.html'), '<html>preview</html>');
+
+  let listenerStarted;
+  const started = new Promise(resolve => { listenerStarted = resolve; });
+  let releaseListener;
+  const released = new Promise(resolve => { releaseListener = resolve; });
+  const originalCreateServer = http.createServer;
+  http.createServer = (...args) => {
+    const server = originalCreateServer(...args);
+    const originalListen = server.listen.bind(server);
+    server.listen = (...listenArgs) => {
+      listenerStarted();
+      void released.then(() => originalListen(...listenArgs));
+      return server;
+    };
+    return server;
+  };
+
+  let closing;
+  try {
+    const preview = createWorkspacePagePreview(root);
+    const opening = preview.open(pathToFileURL(path.join(root, 'index.html')).href);
+    await started;
+    closing = preview.dispose();
+    releaseListener();
+    await assert.rejects(opening, /closed/);
+  } finally {
+    http.createServer = originalCreateServer;
+    releaseListener();
+    await closing;
   }
 });

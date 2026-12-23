@@ -54,7 +54,7 @@ export async function fundRuntimeAgentStage(options: RuntimeAgentOptions, select
       action = { kind: "rebudget", grantId: previous.grantId, expectedSequence: loaded.state.sequence,
         authorizationRef: configuration.authorizationRef, planRef, limits: { tokens: previous.allowance.maxTokens,
           calls: previous.allowance.maxCalls, steps: previous.allowance.maxSteps } };
-    } else if (!free && contentHashOf(previous.allowance) !== contentHashOf(desired)) {
+    } else if (!free && (previous.planRef !== planRef || contentHashOf(previous.allowance) !== contentHashOf(desired))) {
       action = { kind: "rebudget", grantId: previous.grantId, expectedSequence: loaded.state.sequence,
         authorizationRef: configuration.authorizationRef, planRef, limits: { tokens: desired.maxTokens, calls: desired.maxCalls, steps: desired.maxSteps },
         ...(desired.maxPromptChars > previous.allowance.maxPromptChars ? { maxPromptChars: desired.maxPromptChars } : {}) };

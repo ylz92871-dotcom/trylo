@@ -13,7 +13,7 @@ import { TOOL_CONSTRUCTION_NOT_STARTED } from "../domain/evolution/construction-
 import { toolLearningFundingIdentity } from "../domain/evolution/funding-identity.js";
 import { resultVersionId, type ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { appendToolResearchSuccessor } from "./research-successor.js";
-import { enqueueToolLearningPlan } from "./pipeline-queue.js";
+import { enqueueToolLearningPlan, registerToolLearningRecipe } from "./pipeline-queue.js";
 import { createToolLearningFunding, nominateToolLearningSource } from "./learning-funding.js";
 import { workToolLearningPipeline } from "./pipeline-worker.js";
 import { selectToolFocusedSource, toolCentralPolicyRef, toolCentralSourceBinding } from "./central-source.js";
@@ -28,7 +28,7 @@ const allowance = { schemaVersion: 2 as const, unit: "total_model_tokens" as con
 const reasoning = { rationale: "TEST ONLY original unresolved capability", existingInsufficiency: "TEST ONLY missing contract",
   expectedBenefit: "Unverified", constructionCost: "One scripted call", alternatives: [] };
 
-async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
+async function fixture(t: TestContext, unknown = false, originalAttempts = 1, finish: "reuse" | "reject_candidate" = "reuse") {
   const parent = testScratchPath("tool-research-successor");
   await mkdir(parent, { recursive: true });
   const boardRoot = await mkdtemp(path.join(parent, "case-"));
@@ -41,6 +41,16 @@ async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
     createdAt: at, trigger: { runId: "TEST:original-task", proposalKey: "TEST:original", action: "user_requested", evidenceRefs: [] } };
   const queued = await enqueueToolLearningPlan(boardRoot, plan);
   assert.ok(queued.ok, JSON.stringify(queued));
+  if (finish === "reject_candidate") {
+    const recipe = await registerToolLearningRecipe(boardRoot, { type: "tool_learning_recipe", schemaVersion: 1, automation: "manual",
+      request: { schemaVersion: 1, requestId: "TEST:verification", scope, capability: plan.capability, operation: "create", evidence: [
+        { sampleId: "one", role: "source", input: 1, expected: { kind: "value", value: 1 } },
+        { sampleId: "two", role: "source", input: 2, expected: { kind: "value", value: 2 } },
+        { sampleId: "zero", role: "variation", input: 0, expected: { kind: "value", value: 0 } },
+        { sampleId: "invalid", role: "counterexample", input: null, expected: { kind: "error", code: "invalid_input" } },
+      ] } }, at);
+    assert.ok(recipe.ok, JSON.stringify(recipe));
+  }
   const identity = toolLearningFundingIdentity(plan);
   let serial = 0;
   const command = async (value: BoardCommand) => {
@@ -69,7 +79,10 @@ async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
   return workToolLearningPipeline({ boardRoot, scope, now, mode: "manual", signal: abort, jobIds: [jobId], managedBinding: binding,
     services: { executionAuthorized: true, allowance: value => funding.allowance(value), releaseAllowance: () => funding.release(),
       context: async () => ({ availableTools: [{ toolId: "runtime:search_text", description: "TEST ONLY search" }], requirements: [] }),
-      search: async () => { assert.fail("no research replay"); },
+      search: async () => {
+        assert.equal(finish, "reject_candidate", "no research replay");
+        return { status: "complete", candidates: [], failures: [] };
+      },
       plan: async context => {
         failureViews.push(context.planningFailure);
         const reservationId = `TEST:old-call:${++planningCalls}`;
@@ -81,9 +94,19 @@ async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
         if (planningCalls < originalAttempts) return {};
 
         return { ...reasoning, action: "reuse", toolId: "runtime:search_text", usage: "TEST ONLY future contract search, not the target capability" };
-      }, evolve: async () => { assert.fail("no source generation"); } } });
+      }, evolve: async request => {
+        assert.equal(finish, "reject_candidate", "no source generation");
+        assert.ok((await funding.reserve("TEST:rejected-candidate", 100)).ok);
+        assert.ok((await funding.settle("TEST:rejected-candidate", unknown ? { kind: "unknown", reason: "TEST:transport" }
+          : { kind: "reported", totalTokens: 10, model: "TEST:scripted" })).ok);
+        return { kind: "failed", code: "candidate_rejected", message: "TEST ONLY check failure", attempts: 1,
+          rejectionCode: "sample_checks_failed", verification: { verdict: "fail", candidateHash: contentHashOf("TEST:candidate"),
+            samplesHash: contentHashOf(request.evidence), checks: request.evidence.map(sample => ({ sampleId: sample.sampleId, role: sample.role,
+              detail: "TEST ONLY", outcome: sample.role === "variation" ? "wrong_result" : "passed" })) } };
+      } } });
     } });
 
+  let finalStage;
   for (let index = 0; index < originalAttempts; index++) {
     const stage = await owner.prepare({ issueId: identity.issueId, authorizedAllowance: allowance }, signal);
 
@@ -91,9 +114,10 @@ async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
     if (stage.status !== "ready") throw new Error("TEST ONLY original stage unavailable");
 
     const current = await load();
-    const worked = await owner.dispatch({ issueId: identity.issueId, grantId: identity.grantId,
+    finalStage = { issueId: identity.issueId, grantId: identity.grantId,
       expectedIssueRevision: current.learningIssues![0]!.revision, stageRef: stage.stageRef, policyRef: stage.policyRef,
-      sourceBindingRef: stage.source.sourceBindingRef, offer: stage.offer }, signal);
+      sourceBindingRef: stage.source.sourceBindingRef, offer: stage.offer };
+    const worked = await owner.dispatch(finalStage, signal);
 
     assert.ok(worked.ok, JSON.stringify(worked));
 
@@ -105,15 +129,31 @@ async function fixture(t: TestContext, unknown = false, originalAttempts = 1) {
     }
   }
 
-  assert.equal((await load()).jobs.find(row => row.jobId === queued.jobId)?.state, "succeeded");
+  assert.equal((await load()).jobs.find(row => row.jobId === queued.jobId)?.state, finish === "reject_candidate" ? "failed" : "succeeded");
+  assert.ok(finalStage);
   const options = { boardRoot, scope, centralScope, now, authorized: () => true };
   const text = "TEST ONLY controlled external contract: preserve value_unit, convert numeric_seconds. Not user wording or observed I/O.";
   const supplement = { type: "tool_research_supplement", schemaVersion: 1, scope, previousJobId: queued.jobId,
     previousResultRef: resultVersionId(queued.jobId, originalAttempts), createdAt: at, reason: "TEST ONLY target remains unmet",
     materials: [{ ref: "TEST:new-contract", contentHash: contentHashOf(text), text }] };
 
-  return { options, supplement, load, plan, identity, originalJobId: queued.jobId, originalAttempts };
+  return { options, supplement, load, plan, identity, originalJobId: queued.jobId, originalAttempts, observe: () => owner.observe(finalStage, signal) };
 }
+
+test("a rejected candidate closes the exact Tool stage when its original usage is settled", async t => {
+  const fx = await fixture(t, false, 1, "reject_candidate");
+  const observed = await fx.observe();
+
+  assert.equal(observed.outcome, "closed_no_result");
+  assert.equal(observed.reason, "tool_candidate_rejected_without_proposal");
+  assert.deepEqual(observed.resultRefs, [resultVersionId(fx.originalJobId, 1)]);
+});
+
+test("a rejected candidate leaves the exact Tool stage pending while usage is unknown", async t => {
+  const fx = await fixture(t, true, 1, "reject_candidate");
+
+  assert.equal((await fx.observe()).outcome, "pending");
+});
 
 test("new material appends one same-purse research episode without reopening the original success", async t => {
   const fx = await fixture(t, false, 4), before = await fx.load();

@@ -12,14 +12,14 @@ type Input = { readonly draft: UserSemanticDraft; readonly evidence: readonly Us
 /** Semantic interpretation cannot turn a quality repair, permission or task instruction into a durable preference. */
 export function buildSemanticUserVersion(input: Input): UserLearningVersion {
   const evidenceById = new Map(input.evidence.map(item => [item.id, item]));
-  const eligibility = input.evidence.map(evidence => classifySemanticUserEligibility(evidence,
+  const eligibility = [...evidenceById.values()].map(evidence => classifySemanticUserEligibility(evidence,
     input.draft.eligibility.find(item => item.evidenceId === evidence.id), input.now));
   const eligible = new Set(eligibility.filter(item => item.classification === "personalization_candidate").flatMap(item => item.sourceEvidenceIds));
   const conclusions: ConclusionRecord[] = input.draft.conclusions.filter(item => item.evidenceIds.length > 0
     && item.evidenceIds.every(id => eligible.has(id)) && item.counterEvidenceIds.every(id => evidenceById.has(id))).map(item => ({
     id: shortId("user-conclusion", [input.scopeFingerprint, JSON.stringify(item)]), userId: input.userId,
     statement: `${item.statement}（适用边界：${item.conditions}）`, dimension: item.dimension, scopeFingerprint: input.scopeFingerprint,
-    supporting: item.evidenceIds, counter: item.counterEvidenceIds, contextual: [], strength: 0.5,
+    supporting: [...new Set(item.evidenceIds)], counter: [...new Set(item.counterEvidenceIds)], contextual: [], strength: 0.5,
     temporalState: item.counterEvidenceIds.length > 0 ? "disputed" : "emerging", status: "active", version: 1,
     stableKey: shortId("user-conclusion-key", [input.scopeFingerprint, item.key]), createdAt: input.now, updatedAt: input.now,
   }));
@@ -52,7 +52,7 @@ export function buildSemanticUserVersion(input: Input): UserLearningVersion {
     return [{ rule: { id, bundleId: "pending", domain: model.dimension, kind: "prompt_directive" as const,
       strength: "advisory" as const, originMark: "inferred" as const,
       instruction: item.instruction, sourceUserModelIds: [model.id], sourceConclusionIds: model.derivedFromConclusionIds,
-      sourceEvidenceIds: item.evidenceIds, sourceCommitmentIds: [], status: "active" as const, version: 1, createdAt: input.now },
+      sourceEvidenceIds: [...new Set(item.evidenceIds)], sourceCommitmentIds: [], status: "active" as const, version: 1, createdAt: input.now },
       includeTerms: item.includeTerms, excludeTerms: item.excludeTerms, applicability: item.applicability }];
   });
   const revisions = (input.draft.policyRevisions ?? []).filter(revision => {

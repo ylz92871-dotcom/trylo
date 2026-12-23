@@ -228,6 +228,10 @@ test("feedback tool advertises the canonical contract and diagnoses the real mis
 
   assert.equal(accepted.length, 0);
   const valid = { ...realPayload, sourceRefs: ["file:consumer-summary.json"] };
+  const circular = await invoke({ ...valid, sourceRefs: [...valid.sourceRefs, String(realPayload.receiptId)] });
+  assert.equal(circular.outcome, "error");
+  if (circular.outcome === "error") assert.match(circular.message, /sourceRefs.*receiptId/);
+  assert.equal(accepted.length, 0);
 
   assert.equal((await invoke(valid)).outcome, "result");
   assert.deepEqual(accepted, [valid]);

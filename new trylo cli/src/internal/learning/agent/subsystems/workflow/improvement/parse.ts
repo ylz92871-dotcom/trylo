@@ -2,6 +2,7 @@ import type { WorkflowLearningResult } from "../domain/trace-contracts.js";
 import { parseWorkflowTask, record, workflowFailure } from "../domain/trace-parse.js";
 import { scanForbiddenBody } from "../../../../domains/shared/forbidden-scan.js";
 import { validateImprovementBindings } from "./validation.js";
+import { WORKFLOW_BUSINESS_TRIGGERS } from "./contracts.js";
 import type {
   WorkflowDiagnosis, WorkflowImprovement, WorkflowImprovementEvidence,
   WorkflowImprovementFeedback, WorkflowImprovementProposal, WorkflowOpportunity,
@@ -62,7 +63,7 @@ export function parseWorkflowOpportunity(value: unknown): WorkflowLearningResult
     || !texts(value.evidenceRefs) || value.evidenceRefs.length === 0
     || (value.affectedStepIds !== undefined && (!texts(value.affectedStepIds)
       || value.affectedStepIds.length === 0 || value.affectedStepIds.length > 8))
-    || !["repeated_inefficiency", "user_correction", "central_research"].includes(String(value.trigger))) {
+    || ![...WORKFLOW_BUSINESS_TRIGGERS, "central_research"].includes(String(value.trigger))) {
     return failure("an opportunity needs a stable issue, concrete problem, desired change and evidence references");
   }
 
@@ -106,10 +107,16 @@ function diagnosis(value: unknown): WorkflowLearningResult<WorkflowDiagnosis> {
     counterEvidenceRefs: [...value.counterEvidenceRefs], alternatives: [...value.alternatives], discriminateBy: [...value.discriminateBy] } };
 }
 
-function step(value: unknown): WorkflowLearningResult<WorkflowProcedureStep> {
+function step(value: unknown, position: number): WorkflowLearningResult<WorkflowProcedureStep> {
   if (!record(value) || !text(value.id) || !text(value.action) || !texts(value.inputs) || !texts(value.outputs)
-    || value.outputs.length === 0 || !texts(value.dependsOn) || !text(value.verify) || !record(value.onFailure)
-    || !text(value.onFailure.reason)) return failure("every procedure step needs action, IO, dependencies, a check and failure behavior");
+    || value.outputs.length === 0 || !texts(value.dependsOn)) {
+    return failure(`step ${position} needs id, action, inputs, nonempty outputs and dependsOn`);
+  }
+
+  if (!text(value.verify)) return failure(`step ${position} needs a nonempty verify check`);
+  if (!record(value.onFailure) || !text(value.onFailure.reason)) {
+    return failure(`step ${position} needs onFailure with an action and a nonempty reason on every step`);
+  }
 
   const raw = value.onFailure;
   let onFailure: WorkflowProcedureStep["onFailure"];
@@ -119,7 +126,7 @@ function step(value: unknown): WorkflowLearningResult<WorkflowProcedureStep> {
     onFailure = { action: "goto", target: raw.target, maxAttempts: Number(raw.maxAttempts), reason: raw.reason as string };
   }
   else if (raw.action === "replan" || raw.action === "stop") onFailure = { action: raw.action, reason: raw.reason as string };
-  else return failure("a failure branch must stop, replan or name a recovery step with a bounded attempt limit");
+  else return failure(`step ${position} onFailure must stop, replan or use goto with target and integer maxAttempts from 1 to 16`);
 
   if (value.when !== undefined && (!record(value.when) || !text(value.when.fact) || !text(value.when.equals))) {
     return failure("conditional steps require an observable fact and its literal value");
@@ -142,7 +149,7 @@ function procedure(value: unknown): WorkflowLearningResult<WorkflowProcedure> {
   const prior = new Set<string>();
 
   for (const item of value.steps) {
-    const parsed = step(item);
+    const parsed = step(item, steps.length + 1);
     if (!parsed.ok) return parsed;
     if (prior.has(parsed.value.id) || parsed.value.dependsOn.some(id => !prior.has(id))) {
       return failure("step identities must be unique and dependencies must name earlier steps");

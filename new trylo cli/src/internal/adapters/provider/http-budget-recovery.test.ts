@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createOpenAiCompatibleProvider } from "./openai-compatible.js";
-import { httpFailureMessage } from "./http-failure-message.js";
+import { classifyHttpFailure, httpFailureMessage } from "./http-failure-message.js";
 import { runTurn } from "../../loop/runner.js";
 import { createFakePermission, createFakeTools, emptyProfileLoader } from "../../loop/fakes.js";
 import { compactionWiring } from "../../surface/cli/compaction-wiring.js";
+import { terminalDiagnostic } from "../../surface/cli/terminal-diagnostic.js";
 
 const endpoint = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions", model = "glm-5.3-flash";
 const diagnostics = { error: { code: "context_length_exceeded", message: "maximum context length exceeded PRIVATE-MARKER" } };
@@ -49,6 +50,17 @@ test("HTTP diagnostics expose only fixed budget vocabulary, never provider prose
     [JSON.stringify(diagnostics), 401, "auth", "http_401"],
     [JSON.stringify({ ...diagnostics, padding: "x".repeat(8192) }), 400, "invalid_request", "http_400"],
   ] as const) assert.equal(await httpFailureMessage(new Response(body, { status }), category, signal), expected);
+});
+
+test("a subscribed endpoint refusal identifies the inactive plan without exposing provider prose", async () => {
+  const response = new Response(JSON.stringify({ error: { code: "InvalidSubscription", message: "PRIVATE-MARKER" } }), { status: 400 });
+  const failure = await classifyHttpFailure(response, new AbortController().signal);
+  const warning = terminalDiagnostic({ reason: "failed", errorClass: failure.class, message: failure.message });
+
+  assert.equal(failure.class, "invalid_request");
+  assert.ok(warning?.type === "warning");
+  assert.match(warning.message, /no active subscription/u);
+  assert.doesNotMatch(warning.message, /PRIVATE-MARKER|check --model/u);
 });
 
 test("a stalled diagnostic body is cancelled by an injected deadline without masking the HTTP status", async () => {

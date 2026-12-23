@@ -1,4 +1,4 @@
-import { ExecutionProgressError, type ExecutionProgress, type ExecutionProgressPort, type ProgressWriteOutcome } from "../../ports/execution-progress.js";
+import { type ExecutionProgress, type ExecutionProgressPort, type ProgressWriteOutcome } from "../../ports/execution-progress.js";
 import type { SessionPort } from "../../ports/session.js";
 import type { BootstrapContext } from "./bootstrap-context.js";
 import type { CliRunStatus, CliUsage, CliUsageAccounting } from "../../protocol/cli-stream.js";
@@ -38,8 +38,8 @@ type RecorderCursor = {
 export type TurnRecorder = {
   readonly session: SessionPort;
   readonly progress: ExecutionProgressPort;
-  start(input: { readonly startedAt: number; readonly toolCatalogHash: string; readonly sources?: ReadonlyArray<ProjectInstructionSource>; readonly continuation?: ProviderContinuationPort; readonly bootstrapContext?: BootstrapContext; readonly userSourceAvailable?: false }): Promise<void>;
-  finish(input: { readonly status: CliRunStatus; readonly finishReason: string; readonly usage: CliUsage; readonly accounting?: CliUsageAccounting }): Promise<void>;
+  start(input: { readonly startedAt: number; readonly toolCatalogHash: string; readonly sources?: ReadonlyArray<ProjectInstructionSource>; readonly continuation?: ProviderContinuationPort; readonly bootstrapContext?: BootstrapContext; readonly userSourceAvailable?: false }): Promise<ProgressWriteOutcome>;
+  finish(input: { readonly status: CliRunStatus; readonly finishReason: string; readonly usage: CliUsage; readonly accounting?: CliUsageAccounting }): Promise<ProgressWriteOutcome>;
 };
 
 export type TurnRecorderInput = {
@@ -79,13 +79,13 @@ export function createTurnRecorder(input: TurnRecorderInput): TurnRecorder | und
 
     async start(metadata) {
       cursor.continuation = metadata.continuation;
-      await requireWrite("turn_start", append("turn_start", {
+      return append("turn_start", {
         toolCatalogHash: metadata.toolCatalogHash,
         ...(capture === undefined ? {} : { providerWaitObservation: capture }),
         ...(metadata.bootstrapContext === undefined ? {} : { bootstrapContext: sessionPayload(metadata.bootstrapContext) }),
         ...(metadata.userSourceAvailable === undefined ? {} : { userSourceAvailable: metadata.userSourceAvailable }),
         ...(metadata.sources === undefined ? {} : { projectInstructions: sessionPayload(metadata.sources) }),
-      }, new Date(metadata.startedAt).toISOString()));
+      }, new Date(metadata.startedAt).toISOString());
     },
 
     finish: terminal => {
@@ -93,13 +93,13 @@ export function createTurnRecorder(input: TurnRecorderInput): TurnRecorder | und
         : providerObservationMetadata(input.readProviderReturnObservation, value =>
           isNormalProviderReturnObservation(value) && isProviderWaitObservation(capture)
           && providerReturnMatchesCapture(capture, value));
-      return requireWrite("terminal", append("terminal", {
+      return append("terminal", {
         reason: terminal.status,
         finishReason: terminal.finishReason,
         usage: sessionPayload(terminal.usage),
         ...(terminal.accounting === undefined ? {} : { accounting: sessionPayload(terminal.accounting) }),
         ...(returned === undefined ? {} : { providerReturnObservation: returned }),
-      }));
+      });
     },
   };
 }
@@ -110,11 +110,6 @@ function providerObservationMetadata(read: (() => unknown) | undefined, valid: (
     const value = read?.();
     return valid(value) ? sessionPayload(value) : undefined;
   } catch { return undefined; }
-}
-
-async function requireWrite(stage: string, operation: Promise<ProgressWriteOutcome>): Promise<void> {
-  const result = await operation;
-  if (!result.ok) throw new ExecutionProgressError(stage, result.code);
 }
 
 function progressPort(append: AppendFact, cursor: RecorderCursor, observers: Pick<TurnRecorderInput, "onCommittedEnvelope" | "onCommittedEffect">): ExecutionProgressPort {

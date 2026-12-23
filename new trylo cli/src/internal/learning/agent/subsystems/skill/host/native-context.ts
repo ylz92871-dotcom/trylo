@@ -1,8 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { VerifiedCentralSkillCreation } from "./central-provenance.js";
+import type { SkillRecommendations } from "../control/application-feedback.js";
 
-export type HermesNativeContextInput = {
+export type HermesNativeContextInput = Partial<SkillRecommendations> & {
   readonly availableTools?: readonly string[];
   readonly availableToolsets?: readonly string[];
   /** Ask the native renderer to retain all names before the host's final hard cap. */
@@ -24,6 +25,8 @@ type Spawn = (command: string, args: readonly string[], options: {
 
 const FAILURE = "hermes_native_context_unavailable";
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+// native-context.py reads this many Unicode code points from stdin.
+const MAX_REQUEST_CHARS = 1024 * 1024;
 const FAILURE_CODES = new Set(["cancelled", FAILURE, "hermes_version_unavailable", "hermes_context_invalid", "hermes_usage_invalid",
   "hermes_usage_not_recorded", "hermes_context_unknown_operation", "hermes_native_context_timeout", "hermes_native_context_output_limit"]);
 
@@ -103,7 +106,7 @@ export function createHermesNativeContext(options: {
       return;
     }
 
-    try { child.stdin.end(JSON.stringify(request)); }
+    try { child.stdin.end(nativePayload(request, options.warn)); }
     catch { finish({ success: false, code: FAILURE }, true); }
   });
   const failure = (value: unknown) => {
@@ -132,3 +135,20 @@ export function createHermesNativeContext(options: {
 }
 
 function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
+
+function nativePayload(request: Readonly<Record<string, unknown>>, warn: (code: string) => void): string {
+  const payload = JSON.stringify(request);
+  if (payload.length <= MAX_REQUEST_CHARS || request.op !== "context"
+    || !("passed" in request || "caution" in request)) return payload;
+
+  // Only optional hints may yield space. Keep the complete exclusion list and
+  // current tool visibility even if that request still has to fail explicitly.
+  let chars = 0;
+  for (const _point of payload) {
+    if (++chars <= MAX_REQUEST_CHARS) continue;
+    const { passed: _passed, caution: _caution, ...required } = request;
+    warn("hermes_native_context_history_omitted");
+    return JSON.stringify(required);
+  }
+  return payload;
+}

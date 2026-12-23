@@ -101,3 +101,14 @@ test("source questions and one revision prefix difference preserve reports, head
   assert.equal("quality" in aResult, false);
   assert.equal(JSON.stringify({ records, bindings }), before);
 });
+
+test("a pre-execution refusal asks what the refusal proves about use, not tool reliability", () => {
+  const refused = exposure("refused", "session");
+  const records: RewardRecords = { exposures: [refused],
+    feedbacks: [{ ...feedback("refused-result", refused, -1), attribution: { kind: "external" } }] };
+  const result = explainLegacyFeedback(records, [binding(refused, "failure", 2)])[0]!;
+
+  assert.equal(result.status, "matched");
+  if (result.status !== "matched") return;
+  assert.deepEqual(result.questions.map(item => item.kind), ["pre_execution_refusal_meaning"]);
+});

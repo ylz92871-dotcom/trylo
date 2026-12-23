@@ -16,7 +16,7 @@ import { slotLineFor } from "./compile.js";
  */
 export function methodMessage(input: SlotMessageInput): MethodSlotDelivery | undefined {
   const segments = [
-    slotSegment(input.fielded),
+    slotSegment(input.fielded, input.feedbackOnly === true),
     feedbackSegment(input.fielded),
     input.intent ? intentSegment(input.vocabulary) : undefined,
   ].filter((segment): segment is string => segment !== undefined);
@@ -32,13 +32,14 @@ export function methodMessage(input: SlotMessageInput): MethodSlotDelivery | und
   };
 }
 
-function slotSegment(fielded: ReadonlyArray<FieldedHint>): string | undefined {
+function slotSegment(fielded: ReadonlyArray<FieldedHint>, feedbackOnly: boolean): string | undefined {
   if (fielded.length === 0) {
     return undefined;
   }
 
   const lines = [
-    "[method slot] 本轮可用的方法经验（来自你自己的档案，尚未经独立验证）：",
+    feedbackOnly ? "[method feedback only] 本任务已采用并关联实际执行的方法。以下引用仅用于反馈，无需采取新动作。"
+      : "[method slot] 本轮可用的方法经验（来自你自己的档案，尚未经独立验证）：",
     // 渲染只有一处实现（`compile.ts::slotLineFor`），计费量的就是同一个函数。
     ...fielded.map((item) => slotLineFor(item.receipt.ref, item.hint)),
   ];
@@ -58,14 +59,15 @@ function slotSegment(fielded: ReadonlyArray<FieldedHint>): string | undefined {
  * （F05）。于是模型沉默不等于「这些卡都没用」，账上分得开「没说」与「说了没用」。
  */
 function feedbackSegment(fielded: ReadonlyArray<FieldedHint>): string | undefined {
-  if (fielded.length === 0) {
+  const first = fielded[0];
+  if (first === undefined) {
     return undefined;
   }
   return [
     "[method feedback] 回答完成后，就上面每条经验是否真的帮到了你，追加一个 ```" +
       METHOD_FEEDBACK_FENCE +
       " 块。",
-    '形状严格为 {"items":[{"ref":"m1","helped":true}]}：ref 用上面的短引用，helped 只能是 true 或 false。',
+    `形状严格为 ${JSON.stringify({ items: [{ ref: first.receipt.ref, helped: true }] })}：ref 用上面的短引用，helped 只能是 true 或 false。`,
     '可选application:{"practice":"实际做法","result":"已观察结果"}，两项各不超160字符；只报实际使用，不预测工具成功。',
     "没把握或没用到的条目不要写——缺失会被记为 unknown，绝不会被当成 false。该块不会展示给用户。",
   ].join("\n");

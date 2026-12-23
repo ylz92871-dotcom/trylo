@@ -91,11 +91,10 @@ test("tool_use opens an in-flight call and tool_result closes it", () => {
     truncated: false,
   });
   assert.equal(state.toolsInFlight.size, 0);
-  // No call id: two adjacent lines are paired by being adjacent, and the id is
-  // a machine handle that costs columns and says nothing to a person.
+  // Each header retains a label even when the prior one is in scrollback.
   assert.deepEqual(
     state.lines.map((line) => line.text),
-    ["-> read_file", "<- denied"],
+    ["› 读取", "× 已拒绝  读取"],
   );
 });
 
@@ -109,7 +108,7 @@ test("a truncated tool result says so, and still quotes what came back", () => {
   });
   assert.deepEqual(
     state.lines.map((line) => line.text),
-    ["<- result (truncated)", "   x"],
+    ["· result  工具调用  ·  输出已截断", "   x"],
   );
 });
 
@@ -125,7 +124,7 @@ test("a failed tool quotes the reason, not just the status", () => {
 
   assert.deepEqual(
     state.lines.map((line) => line.text),
-    ["<- error", "   ! shell_nonzero_exit: npm test exited 1"],
+    ["× 失败  工具调用", "   ! shell_nonzero_exit: npm test exited 1"],
   );
   assert.equal(state.lines[1]?.tone, "warning", "a failure is not rendered as ordinary output");
 });
@@ -140,7 +139,7 @@ test("a long output is folded and the hidden rest is counted", () => {
   });
   const texts = state.lines.map((line) => line.text);
 
-  assert.deepEqual(texts.at(-1), "   ... 2 more lines");
+  assert.match(texts.at(-1) ?? "", /另有 2 行.*\/details/);
   assert.equal(texts.length, MAX_TOOL_OUTPUT_LINES + 2);
 });
 
@@ -149,7 +148,7 @@ test("warnings render with or without a message", () => {
   state = reduceTuiEvent(state, { type: "warning", code: "c2", message: "detail" });
   assert.deepEqual(
     state.lines.map((line) => line.text),
-    ["warning c1", "warning c2: detail"],
+    ["警告 · c1", "警告 · c2 · detail"],
   );
 });
 

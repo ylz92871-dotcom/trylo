@@ -5,6 +5,7 @@ import type { BoardState } from "../../../../control/state.js";
 import type { MethodExperienceFact } from "../domain/experience-facts.js";
 import { experienceSourceOf } from "../domain/experience-source.js";
 import type { ExperienceStore, ExperienceView } from "../orchestration/experience-runtime.js";
+import { StaleMethodDecision } from "../orchestration/experience-runtime-contract.js";
 import { canonicalCardJson } from "../domain/contracts.js";
 
 /** Same Board lock, reducer and append log as method cards and feedback. */
@@ -21,7 +22,16 @@ export function createExperienceStore(root: string, now: () => string): Experien
         const loaded = await store.load();
         if (!loaded.ok) return loaded;
 
-        const fact: MethodExperienceFact = make(view(loaded.state));
+        const current = view(loaded.state);
+        let fact: MethodExperienceFact;
+        try {
+          fact = make(current);
+        } catch (error) {
+          if (!(error instanceof StaleMethodDecision)) throw error;
+          // A stale decision was refused before any write. Preserve the
+          // domain error instead of reporting an unknown commit outcome.
+          return { ok: false as const, constructionError: error };
+        }
         const existing = loaded.state.methodExperienceFacts?.find(item => item.factId === fact.factId);
         if (existing !== undefined) {
           const { sequence: _oldSequence, ...oldPayload } = existing;
@@ -38,6 +48,7 @@ export function createExperienceStore(root: string, now: () => string): Experien
 
         return after.ok ? { ok: true as const, view: view(after.state) } : after;
       });
+      if ("constructionError" in result) throw result.constructionError;
       if (!result.ok || !("view" in result)) throw new Error(`method_experience_write:${result.ok ? "unknown" : result.reason}`);
 
       return result.view;
@@ -47,5 +58,11 @@ export function createExperienceStore(root: string, now: () => string): Experien
 
 /** Preparation and execution project the same canonical source snapshot. */
 export function experienceViewOf(state: BoardState): ExperienceView {
-  return { ...experienceSourceOf(state), variants: variantsOf(state) };
+  const feedbackSequences = new Map<string, number>();
+  for (const { observation, feedbackSequence } of state.feedbacks) {
+    if (observation?.revision === 0 && feedbackSequence !== undefined) {
+      feedbackSequences.set(observation.observationId, feedbackSequence);
+    }
+  }
+  return { ...experienceSourceOf(state), variants: variantsOf(state), feedbackSequences };
 }

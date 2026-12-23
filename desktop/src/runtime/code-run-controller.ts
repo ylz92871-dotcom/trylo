@@ -8,6 +8,7 @@ import { providerArgsFor } from '../host-adapter/cli-auth-status'
 import { ensureV1Connection } from '../host-adapter/trylo-v1-connection'
 import { platformModelConnection } from '../account/platform-models'
 import { resolveContextPreference } from '../settings/context-window'
+import { tryloHomeEnv } from '../settings/settings-store'
 import { usesV1ApprovalTransport } from '../host-adapter/trylo-v1-control'
 import {
   beginSessionCreate,
@@ -77,8 +78,9 @@ export interface CodeRunRequest {
    *  it from a global ref; a mid-run picker change must not leak
    *  into the running CLI. */
   readonly permissionLevel: PermissionLevel
-  /** Recovery-only history passed when we must SPAWN (a live
-   *  idle process is reused without replaying it). */
+  /** Recovery-only history passed when we SPAWN. The prior child process is
+   *  stopped before this run's cold start; only the CLI session journal
+   *  resumes. */
   readonly priorMessages: readonly ChatMessage[]
   /** Applied to the ORIGINAL conversation even if the user has
    *  since navigated away (background write-back). */
@@ -434,9 +436,11 @@ export class CodeRunController {
       // Established identities go straight to the CLI's journal validation.
       // Listing is only useful when a prior creation may not have happened.
       if (this.cliSession.state === 'unknown') {
+        const probeEnv = tryloHomeEnv(request.settings.tryloHome)
         const probe = await probeCliSessions({
           cliPath: request.settings.cliPath,
           cwd: request.settings.cwd,
+          ...(Object.keys(probeEnv).length > 0 ? { env: probeEnv } : {}),
           sessionId: this.cliSession.sessionId,
           ...(request.settings.cliNodeProgram
             ? { nodeProgram: request.settings.cliNodeProgram }
@@ -700,6 +704,7 @@ export class CodeRunController {
         // Connection argv excludes credentials; an explicit builtin key
         // travels only through the ephemeral child environment.
         ...providerArgs,
+        platformModel: request.settings.platformModel,
         ...(request.settings.reasoningEffort === undefined
           ? {}
           : { reasoningEffort: request.settings.reasoningEffort }),
@@ -710,11 +715,14 @@ export class CodeRunController {
           ? {}
           : { modelContextWindow: connection.modelContextWindow }),
         spawnEnv: v1SpawnEnv,
-        systemPrompt: toolAvailabilitySystemPrompt(
-          request.settings.systemPrompt,
-          { runtime: spawnToolRuntime, computerUse: request.computerUse },
-        ),
+        systemPrompt: spawnToolRuntime
+          ? toolAvailabilitySystemPrompt(
+            request.settings.systemPrompt,
+            { runtime: spawnToolRuntime, computerUse: request.computerUse },
+          )
+          : request.settings.systemPrompt,
         teamMode: request.teamMode,
+        subagentMode: request.settings.subagentMode,
         goalCommand: request.goalCommand,
         recoveryIdentity:
           request.teamMode && request.teamRunId

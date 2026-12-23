@@ -84,6 +84,31 @@ test("MCP binding uses the same pure presentation as its actual stream", async (
   assert.deepEqual(raw.bindings[0]?.tools.map(tool => tool.name), [MCP_SEARCH, MCP_INVOKE]);
 });
 
+test("MCP recovery keeps canonical history through Personal Agent request preparation", async () => {
+  const name = "mcp__fixture__read";
+  const recovered: string[] = [];
+  const raw: ProviderPort = { async *stream(input) {
+    const historicalCall = input.messages[0]?.toolCalls?.[0];
+    assert.equal(historicalCall?.name, MCP_INVOKE);
+    assert.equal(historicalCall?.arguments.name, name);
+    yield { type: "tool_call", toolCallId: "resumed", name: MCP_INVOKE, arguments: { name, arguments: { value: "new" } } };
+  } };
+  const provider = personal(discoveryProvider(raw, () => false, async candidate => {
+    recovered.push(candidate);
+    return true;
+  }));
+  const base: ProviderRequest = { ...request(), tools: [{ name: MCP_SEARCH, description: "Search", parameters: {} }], messages: [
+    { role: "assistant", content: "", toolCalls: [{ toolCallId: "saved", name, arguments: { value: "prior" } }] },
+    { role: "tool", content: "Saved result", toolCallId: "saved" },
+  ] };
+  const preparation = await provider.prepareRequest!(base, signal);
+  const actual = [];
+  for await (const event of provider.stream(preparation.apply(base), signal)) actual.push(event);
+
+  assert.deepEqual(recovered, [name]);
+  assert.deepEqual(actual, [{ type: "tool_call", toolCallId: "resumed", name, arguments: { value: "new" } }]);
+});
+
 test("team-parent dispatch wrapper preserves the selected actual parent binding", async t => {
   const parent = transport(A), child = transport(B), tools = createFakeTools([], []);
   const built = buildSubagentPorts({ parentTools: tools, workspaceTools: tools, parentProvider: parent.provider, childProvider: child.provider,
@@ -96,9 +121,8 @@ test("team-parent dispatch wrapper preserves the selected actual parent binding"
   assert.equal(parent.sends.length, 0);
 });
 
-test("governed child binding does not spend or consult a remaining-token gate", () => {
+test("governed child binding does not consult a token gate or spend usage", () => {
   const raw = transport(), ctx: SubagentContext = { ...context(),
-    remainingTokens: () => { throw new Error("Binding cannot reserve or inspect governance"); },
     recordUsage: () => { throw new Error("Binding cannot charge usage"); } };
   const wrapped = createGovernedChildProvider(raw.provider, ctx), input = request();
   assert.equal(wrapped.inputBindingDigest?.(input), A);

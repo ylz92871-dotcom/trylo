@@ -48,7 +48,7 @@ import {
   interpretResourceRead,
   interpretResourceTemplates,
 } from "../../mcp/resources.js";
-import { RemoteRequestError, type RemoteTransport, type RemoteWireSpec } from "./wire.js";
+import { isConnectionFailure, RemoteRequestError, type RemoteTransport, type RemoteWireSpec } from "./wire.js";
 import { createStreamableHttpTransport } from "./streamable-http.js";
 
 /**
@@ -105,6 +105,7 @@ type ClientState = {
   transport: RemoteTransport | undefined;
   serverInfo: McpServerInfo | undefined;
   closed: boolean;
+  closing: Promise<void> | undefined;
   listCache: ReadonlyArray<McpToolSpec> | undefined;
 };
 
@@ -124,6 +125,7 @@ export function createMcpHttpClient(spec: McpHttpClientSpec): McpStdioClient {
     transport: undefined,
     serverInfo: undefined,
     closed: false,
+    closing: undefined,
     listCache: undefined,
   };
   return {
@@ -186,7 +188,15 @@ async function connectClient(
       return info;
     }
 
-    transport.notify(notificationMessage("initialized"));
+    await transport.notify(notificationMessage("notifications/initialized"), controller.signal);
+    const failure = transport.failure();
+    if (controller.signal.aborted) {
+      return await connectFailure(state, new Error("initialize notification timed out"), true);
+    }
+    if (failure !== undefined) {
+      await closeClient(state);
+      return wireFailureToConnect(failure);
+    }
     state.serverInfo = info.value;
 
     return { ok: true, value: info.value };
@@ -250,7 +260,7 @@ async function listClientTools(
   const transport = state.transport as RemoteTransport;
 
   try {
-    const response = await transport.request(requestMessage(state.nextId(), "tools/list", {}));
+    const response = await transport.request(requestMessage(state.nextId(), "tools/list", {}), AbortSignal.timeout(DEFAULT_MCP_LIST_TIMEOUT_MS));
     const parsed = interpretRemoteToolList(response, state.spec.serverId, state.droppedToolNames);
     if (!parsed.ok) {
       return parsed;
@@ -355,6 +365,7 @@ async function callClientTool(
 
     return { ok: true, outcome: interpretRemoteToolResult(response) };
   } catch (error) {
+    if (!timedOut && request.signal?.aborted) return { ok: true, outcome: { outcome: "cancelled" } };
     return await callFailure(state, error, timedOut);
   } finally {
     timer?.cancel();
@@ -374,7 +385,7 @@ async function callFailure(
   }
 
   if (error instanceof RemoteRequestError) {
-    if (error.failure.code === "server_gone" || error.failure.code === "unreachable") {
+    if (isConnectionFailure(error.failure)) {
       await closeClient(state);
       return { ok: true, outcome: remoteCrashedOutcome(error.failure.detail) };
     }
@@ -580,15 +591,12 @@ function resourceFailure(state: ClientState, error: unknown): McpResourceFailure
   return { ok: false, code: "framing", detail: `unexpected resources error: ${String(error)}` };
 }
 
-async function closeClient(state: ClientState): Promise<void> {
-  if (state.closed) {
-    return;
-  }
-
+function closeClient(state: ClientState): Promise<void> {
   state.closed = true;
   state.listCache = undefined;
   state.serverInfo = undefined;
-  state.transport?.terminate();
+  state.closing ??= state.transport?.terminate() ?? Promise.resolve();
+  return state.closing;
 }
 
 const clientIsConnected = (state: ClientState): boolean =>

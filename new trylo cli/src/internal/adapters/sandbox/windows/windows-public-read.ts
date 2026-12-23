@@ -25,22 +25,42 @@ export function hasPublicExecutableRead(program: string): boolean {
   for (const key of Object.keys(env)) if (key.toUpperCase() === "PSMODULEPATH") delete env[key];
 
   const paths = [program, dirname(program)].map(path => `'${path.replaceAll("'", "''")}'`).join(",");
-  const script = `$ErrorActionPreference='Stop'; @(${paths}) | ForEach-Object { $rules=(Get-Acl -LiteralPath $_).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]); @($rules | ForEach-Object { @{sid=$_.IdentityReference.Value; mask=[int]$_.FileSystemRights; deny=($_.AccessControlType -eq 'Deny'); inheritOnly=(($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)} }) | ConvertTo-Json -Compress; }`;
+  // This fixed ACL report needs no JSON serializer or System.Web assembly in each verifier process.
+  const script = `$ErrorActionPreference='Stop'; $index=0; @(${paths}) | ForEach-Object {
+    'path:{0}' -f $index; $index+=1;
+    foreach ($rule in (Get-Acl -LiteralPath $_).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
+      '{0},{1},{2},{3}' -f $rule.IdentityReference.Value,([int]$rule.FileSystemRights),
+        ([int]($rule.AccessControlType -eq 'Deny')),([int](($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0));
+    }
+  }`;
 
   try {
     const output = execFileSync(join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], { env, encoding: "utf8", windowsHide: true, timeout: 10000 });
-    const rows = output.trim().split(/\r?\n/).map(line => JSON.parse(line) as unknown);
-    return rows.length === 2 && rows.every(row => {
-      const rules = Array.isArray(row) ? row : [row];
-      return rules.every(isRule) && hasCommonReadExecute(rules);
-    });
+    return readPublicExecutableAclReport(output);
   } catch {
     // A failed observation supplies no proof to skip the ordinary read grant.
     return false;
   }
 }
 
-function isRule(value: unknown): value is AccessRule {
-  if (value === null || typeof value !== "object") return false;
-  return "sid" in value && typeof value.sid === "string" && "mask" in value && typeof value.mask === "number" && "deny" in value && typeof value.deny === "boolean" && "inheritOnly" in value && typeof value.inheritOnly === "boolean";
+export function readPublicExecutableAclReport(output: string): boolean {
+  const paths: AccessRule[][] = [];
+  let current: AccessRule[] | undefined;
+
+  for (const line of output.trim().split(/\r?\n/u)) {
+    if (paths.length < 2 && line === `path:${paths.length}`) {
+      current = [];
+      paths.push(current);
+      continue;
+    }
+
+    const rule = /^(S-\d+(?:-\d+)+),(-?\d+),([01]),([01])$/u.exec(line);
+    if (current === undefined || rule === null) return false;
+
+    const mask = Number(rule[2]);
+    if (!Number.isInteger(mask) || mask < -0x80000000 || mask > 0x7fffffff) return false;
+    current.push({ sid: rule[1]!, mask, deny: rule[3] === "1", inheritOnly: rule[4] === "1" });
+  }
+
+  return paths.length === 2 && paths.every(hasCommonReadExecute);
 }

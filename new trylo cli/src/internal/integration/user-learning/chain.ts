@@ -71,7 +71,11 @@ export function evidenceInScope(
   evidence: readonly UserEvidence[],
   workspaceId: string,
 ): readonly UserEvidence[] {
-  return evidence.filter((item) => item.source.workspaceId === workspaceId);
+  const unique = new Map<string, UserEvidence>();
+  for (const item of evidence) {
+    if (item.source.workspaceId === workspaceId && !unique.has(item.id)) unique.set(item.id, item);
+  }
+  return [...unique.values()];
 }
 
 export function deriveUserPolicy(input: DeriveInput): DerivedUserPolicy {

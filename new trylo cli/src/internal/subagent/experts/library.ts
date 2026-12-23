@@ -3,11 +3,12 @@ import { contentHashOf } from "../../learning/control/hash.js";
 import { ExpertLibraryError } from "./contracts.js";
 import type { ExpertActionContext, ExpertAuthorizationPort, ExpertBuildPort,
   ExpertConfiguration, ExpertLibrarySnapshot, ExpertOrigin, ExpertRequest, ExpertRequestAssociation, ExpertStorePort, ExpertVersion } from "./contracts.js";
-import { validateAssociation, validateConfiguration, validateEdits } from "./validation.js";
+import { validateAssociation, validateConfiguration, validateEdits, validateVersion } from "./validation.js";
 import { expertArchiveAuthorizationAction, expertRequestAuthorizationAction } from "./authorization.js";
 
 export type ExpertLibraryOptions = { readonly store: ExpertStorePort; readonly authorization: ExpertAuthorizationPort;
-  readonly builder: ExpertBuildPort; readonly now?: () => number; readonly createId?: () => string };
+  readonly builder: ExpertBuildPort; readonly builtins?: readonly ExpertVersion[];
+  readonly now?: () => number; readonly createId?: () => string };
 
 export type ExpertSubmitInput = { readonly origin: ExpertOrigin; readonly instruction: string;
   readonly expertId?: string; readonly requestId?: string; readonly association?: ExpertRequestAssociation;
@@ -19,24 +20,47 @@ export type ExpertRetention = { readonly kind: "save" | "temporary" } | { readon
 export class ExpertLibrary {
   private readonly now: () => number;
   private readonly createId: () => string;
+  private readonly builtins: readonly ExpertVersion[];
 
   constructor(private readonly options: ExpertLibraryOptions) {
     this.now = options.now ?? Date.now;
     this.createId = options.createId ?? randomUUID;
+    this.builtins = Object.freeze((options.builtins ?? []).map(version => validateVersion(structuredClone(version))));
+    if (new Set(this.builtins.map(v => v.expertId)).size !== this.builtins.length
+      || new Set(this.builtins.map(v => v.experienceKey)).size !== this.builtins.length) {
+      throw new ExpertLibraryError("invalid_input", "Built-in expert identities must be unique");
+    }
   }
 
   query(text = ""): readonly ExpertVersion[] {
     const words = text.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-    return this.options.store.read().experts.filter(e => e.status === "active").map(e => e.versions.at(-1)!)
-      .map(expert => ({ expert, score: words.reduce((score, word) => score + (JSON.stringify(expert.configuration).toLocaleLowerCase().includes(word) ? 1 : 0), 0) }))
-      .filter(match => words.length === 0 || match.score > 0).sort((a, b) => b.score - a.score)
+    const saved = this.options.store.read().experts;
+    const savedIds = new Set(saved.map(e => e.expertId));
+    const candidates = [
+      ...this.builtins.filter(v => !savedIds.has(v.expertId)),
+      ...saved.filter(e => e.status === "active").map(e => e.versions.at(-1)!),
+    ];
+    return candidates
+      .map((expert, index) => ({ expert, index, score: words.reduce((score, word) =>
+        score + (JSON.stringify([expert.configuration, expert.builtin ?? null]).toLocaleLowerCase().includes(word) ? 1 : 0), 0) }))
+      .filter(match => words.length === 0 || match.score > 0)
+      .sort((a, b) => b.score - a.score || a.index - b.index)
       .map(match => structuredClone(match.expert));
   }
 
   get(expertId: string, version?: number): ExpertVersion | undefined {
     const record = this.options.store.read().experts.find(e => e.expertId === expertId && e.status === "active");
-    const result = version === undefined ? record?.versions.at(-1) : record?.versions.find(v => v.version === version);
-    return result === undefined ? undefined : structuredClone(result);
+    const saved = version === undefined ? record?.versions.at(-1) : record?.versions.find(v => v.version === version);
+    if (saved !== undefined) return structuredClone(saved);
+    const builtin = this.builtins.find(v => v.expertId === expertId);
+    if (builtin === undefined || version !== undefined && builtin.version !== version) return undefined;
+    return structuredClone(builtin);
+  }
+
+  /** Built-ins are catalog entries: read-only until a saved user record takes over the identity. */
+  private readonlyBuiltin(expertId: string): boolean {
+    return this.builtins.some(v => v.expertId === expertId)
+      && !this.options.store.read().experts.some(e => e.expertId === expertId);
   }
 
   requests(): readonly ExpertRequest[] { return structuredClone(this.options.store.read().requests); }
@@ -80,6 +104,9 @@ export class ExpertLibrary {
 
     const previous = input.expertId === undefined ? undefined : this.get(input.expertId);
     if (input.expertId !== undefined && previous === undefined) throw new ExpertLibraryError("not_found", "Expert is absent or archived");
+    if (input.expertId !== undefined && this.readonlyBuiltin(input.expertId)) {
+      throw new ExpertLibraryError("invalid_input", "Built-in experts are read-only; describe a new specialist to customize instead");
+    }
 
     if (input.preparation === "reuse_configuration" && previous === undefined) throw new ExpertLibraryError("invalid_input", "Only an existing expert configuration can be reused for manual revision");
 
@@ -195,6 +222,7 @@ export class ExpertLibrary {
   async archive(expertId: string, context: ExpertActionContext = {}): Promise<void> {
     const expert = this.get(expertId);
     if (expert === undefined) throw new ExpertLibraryError("not_found", "Expert is absent or already archived");
+    if (this.readonlyBuiltin(expertId)) throw new ExpertLibraryError("invalid_input", "Built-in experts cannot be archived");
 
     const approval = await this.options.authorization.authorize(expertArchiveAuthorizationAction(expert), context);
 

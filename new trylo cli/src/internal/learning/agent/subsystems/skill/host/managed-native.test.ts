@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { contentHashOf } from "../../../../control/hash.js";
 import test from "node:test";
 import { createBoardReader, withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { createRewardV2BoardPort } from "../../../../../integration/reward/v2-board-port.js";
@@ -30,10 +32,10 @@ import { recoverSessionRecordView } from "../../../../../adapters/session-store/
 const signal = () => new AbortController().signal;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Platform/native integration, zero provider calls. Only the model transport is
- * scripted: real worker review, official prompt, actual MCP stage, native
- * hash-checked approval, normal discovery/read, native counters and Board facts. */
-test("managed Hermes native proposal approves and is later loaded with source-bound facts", { timeout: 90_000 }, async t => {
+/** Offline native integration. Scripted model decisions and host attribution,
+ * real worker review, official prompt, MCP stage, hash-checked approval,
+ * discovery/read, native counters, local file action and Board facts. */
+test("managed Hermes review, approved read, attributed action and late rejection reach the native index", { timeout: 90_000 }, async t => {
   const rootParent = process.env.TRYLO_HERMES_NATIVE_FIXTURE_PARENT;
   const f = await journalExperienceFixture(t, { ...(rootParent === undefined ? {} : { rootParent }),
     preserveRoot: process.env.TRYLO_HERMES_NATIVE_KEEP_FIXTURE === "1" });
@@ -132,7 +134,8 @@ test("managed Hermes native proposal approves and is later loaded with source-bo
   const warnings: string[] = [];
   const binding = bindHermesNormalContext(normal, createHermesNativeContext({ pythonBinary: normal.command,
     capabilitiesDir: fileURLToPath(new URL("../vendor/legacy/hermes-capabilities/", import.meta.url)),
-    hermesHome: normal.env.HERMES_HOME!, env: process.env, warn: code => warnings.push(code) }), code => warnings.push(code));
+    hermesHome: normal.env.HERMES_HOME!, env: process.env, warn: code => warnings.push(code) }), code => warnings.push(code),
+    () => observer.recommendations(scope));
 
   assert.match(await binding.promptForTools(normal.allowedTools), new RegExp(name));
   const output = await nativeTool(readProfile, "skill_view", { name }, scope, binding.observer);
@@ -141,6 +144,19 @@ test("managed Hermes native proposal approves and is later loaded with source-bo
   await readTurn.item({ kind: "tool_call", toolCallId: "actual-normal-load", name: `mcp__${normal.name}__skill_view`, arguments: { name } });
   await readTurn.item({ kind: "tool_result", toolCallId: "actual-normal-load", name: `mcp__${normal.name}__skill_view`,
     outcome: "succeeded", truncated: false, output });
+  // Script only the decision and host receipts. The original journal, local
+  // file action, Board and native index are real and isolated in this fixture.
+  assert.equal(JSON.parse(output).content, content);
+  await writeFile(path.join(scope, "package.json"), JSON.stringify({ version: "1.2.3" }));
+  const action = { kind: "tool_call", toolCallId: "apply-step", name: "read_file", arguments: { path: "package.json" } };
+  await readTurn.item(action);
+  const effect = { sessionId: f.sessionId, turnId: "later-read", at: "2026-11-03T20:00:02.000Z" };
+  assert.ok((await f.store.append({ ...effect, type: "effect_issued", payload: { key: "tool:apply-step" } })).ok);
+  const manifest = await readFile(path.join(scope, action.arguments.path), "utf8");
+  await readTurn.item({ kind: "tool_result", toolCallId: action.toolCallId, name: action.name,
+    outcome: "succeeded", truncated: false, output: manifest });
+  assert.ok((await f.store.append({ ...effect, type: "effect_committed",
+    payload: { key: "tool:apply-step", outcome: "succeeded" } })).ok);
   await readTurn.terminal();
   let captured: Parameters<typeof observer.recordTaskLoads>[0] | undefined;
 
@@ -178,6 +194,47 @@ test("managed Hermes native proposal approves and is later loaded with source-bo
   const retried = await board.load();
   assert.ok(retried.ok);
   assert.equal(retried.state.sequence, loaded.state.sequence);
+
+  const applied = captured.transcript.find(item => item.kind === "tool_call" && item.toolCallId === action.toolCallId);
+  assert.ok(applied);
+  await observer.recordApplication({ scope, records: captured.records, loadRef: String(projected.records[1]!.sourceRef),
+    actionSequence: applied.sequence, actionHash: contentHashOf(applied), evidenceRef: "fixture:read-manifest-from-release-step" });
+  const afterAction = await board.load();
+  assert.ok(afterAction.ok);
+  const application = skillLifecycleProjection(afterAction.state, scope, input.issueId)?.records.at(-1);
+  assert.equal(application?.kind, "action_applied");
+
+  // A later release check requires the tag from the new package format.
+  const verdict = JSON.parse(manifest).version === "v1.2.3" ? "independent_pass" : "independent_failure";
+  await observer.recordAssessment({ scope, applicationRef: String(application?.sourceRef), verdict,
+    evidenceRef: "fixture:release-tag-check", at: "2026-11-03T20:02:00.000Z" });
+  const checked = await board.load();
+  assert.ok(checked.ok);
+  const frame = skillLifecycleProjection(checked.state, scope, input.issueId)!;
+  const followUps = projectSkillCentralFeedbackChanges(checked.state, { scope }).slice(2);
+  assert.deepEqual(followUps.map(change => change.kind), ["adoption", "quality"]);
+  for (const change of followUps) assert.equal(readOrganizationNativeFeedbackUnit(frame, change).kind, "found");
+  assert.doesNotMatch(await binding.promptForTools(normal.allowedTools), new RegExp(name));
+
+  // The original task required the manifest's declared version, not a tag.
+  // Simulate a verifier correction after reopening the actual file Board.
+  const previous = followUps.at(-1)!;
+  const actual = JSON.parse(await readFile(path.join(scope, action.arguments.path), "utf8"));
+  assert.equal(actual.version, "1.2.3");
+  const resumed = createSkillLifecycleObserver({ board, enabled: () => true, append: (revision, draft) => reward.append(revision, draft) });
+  await resumed.recordAssessment({ scope, applicationRef: String(application?.sourceRef), supersedesRef: previous.factRef,
+    evidenceRef: "fixture:manifest-declared-version", verdict: "independent_pass", at: "2026-11-03T20:03:00.000Z" });
+  const restored = await binding.promptForTools(normal.allowedTools);
+  assert.match(restored, new RegExp(name));
+  assert.match(restored, /past check/);
+  const reopened = await board.load();
+  assert.ok(reopened.ok);
+  const current = skillLifecycleProjection(reopened.state, scope, input.issueId)!;
+  const revision = projectSkillCentralFeedbackChanges(reopened.state, { scope }).at(-1)!;
+  assert.ok(revision.sourceRefs.includes(previous.factRef));
+  assert.equal(readOrganizationNativeFeedbackUnit(current, previous).kind, "found");
+  assert.equal(readOrganizationNativeFeedbackUnit(current, revision).kind, "found");
+  assert.deepEqual(warnings, []);
 });
 
 async function nativeTool(profile: HermesToolProfile, leaf: string, args: JsonObject, cwd: string,

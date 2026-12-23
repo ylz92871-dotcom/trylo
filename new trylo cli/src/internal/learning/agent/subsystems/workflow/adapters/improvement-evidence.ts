@@ -6,6 +6,7 @@ import type { JsonObject } from "../../../../../protocol/envelope.js";
 import type { WorkflowImprovementEvidenceSnapshot, WorkflowImprovementReceipt } from "../runtime/improvement-contracts.js";
 import type { WorkflowImprovementEvidence } from "../improvement/contracts.js";
 import { record, workflowFailure } from "../domain/trace-parse.js";
+import { workflowOperationHistory } from "./operation-history.js";
 import { workflowCheckStatus } from "../runtime/check-receipt.js";
 import { isCentralLearningSourceContext } from "../../../../control/source-context.js";
 import { contentHashOf } from "../../../../control/hash.js";
@@ -77,8 +78,9 @@ export function projectWorkflowImprovementEvidence(records: readonly SessionReco
   const executionId = `${sessionId}/${turnId}`;
   const proposals = new Map<string, { readonly name: string; readonly arguments: JsonObject }>();
   const calls = new Map<string, { readonly name: string; readonly arguments: JsonObject;
-    readonly toolCallId: string; readonly executionId: string }>();
+    readonly toolCallId: string; readonly executionId: string; readonly issuedSequence: number }>();
   const evidence: WorkflowImprovementEvidence[] = [], receipts: WorkflowImprovementReceipt[] = [];
+  const history = workflowOperationHistory();
   const publicResults = createPublicToolResultReader();
 
   for (const item of scoped) {
@@ -121,7 +123,7 @@ export function projectWorkflowImprovementEvidence(records: readonly SessionReco
 
       proposals.delete(callKey);
 
-      if (typeof payload.name === "string" && args !== undefined) calls.set(callKey, { name: payload.name, arguments: args,
+      if (typeof payload.name === "string" && args !== undefined) calls.set(callKey, { name: payload.name, arguments: args, issuedSequence: item.sequence,
         toolCallId: payload.toolCallId, executionId: `${sessionId}/${envelope.turnId}` });
 
       continue;
@@ -159,25 +161,28 @@ export function projectWorkflowImprovementEvidence(records: readonly SessionReco
     const checkStatus = call.name === "run_shell" && (outcome === "succeeded" || outcome === "failed")
       && typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? workflowCheckStatus(payload as JsonObject) : undefined;
 
-    receipts.push({ ref, sequence: item.sequence, executionId: `${sessionId}/${item.turnId ?? turnId}`, toolCallId: payload.toolCallId,
-      tool: call.name, outcome, ...(checkStatus === undefined ? {} : { checkStatus }) });
+    const receipt = { ref, issuedSequence: call.issuedSequence, sequence: item.sequence, executionId: call.executionId,
+      toolCallId: payload.toolCallId, tool: call.name, outcome, ...(checkStatus === undefined ? {} : { checkStatus }) } as const;
+    receipts.push(receipt);
+    const observation = history.observe(receipt, call.arguments, payload as JsonObject);
     const command = typeof detail === "string" ? publicText(detail, secrets, 320) : "";
     const commandBound = typeof detail === "string" && detail.length > 320 ? " [command abbreviated]" : "";
     const message = typeof payload.message === "string" ? `; message=${resultExcerpt(payload.message, secrets)}` : "";
     const code = typeof payload.code === "string" ? `; code=${publicText(payload.code, secrets, 100)}` : "";
     const resultSummary = typeof payload.output === "string" ? `; resultExcerpt=${resultExcerpt(payload.output, secrets)}` : "";
 
-    evidence.push({ ref, executionId: `${sessionId}/${item.turnId ?? turnId}`,
+    const summary = publicText(`${call.name} ${command}${commandBound}; callOutcome=${outcome}; checkStatus=${checkStatus ?? "unknown"}${resultDiagnostics(payload as JsonObject)}${code}${message}${resultSummary}`, secrets, 2048);
+    const positioned = summary + "\n[workflow " + publicText(observation, secrets) + "]";
+    evidence.push({ ref, executionId: call.executionId,
       kind: checkStatus === "failed" || outcome === "failed" ? "tool_failure"
         : checkStatus === "passed" || outcome === "succeeded" ? "tool_success" : "context",
-      summary: publicText(`${call.name} ${command}${commandBound}; callOutcome=${outcome}; checkStatus=${checkStatus ?? "unknown"}${resultDiagnostics(payload as JsonObject)}${code}${message}${resultSummary}`, secrets, 2048) });
+      summary: positioned.length <= 2048 ? positioned : summary });
   }
 
   publicResults.close();
   // Preserve the latest input together with recent receipts rather than letting noisy tools evict intent.
   const user = evidence.filter(item => item.kind === "user_input").slice(-3);
-  const tools = evidence.filter(item => item.kind !== "user_input").slice(-24);
-  const selected = [...user, ...tools], selectedRefs = new Set(selected.map(item => item.ref));
+  const tools = history.select(evidence, executionId);
   const pendingHooks: NonNullable<WorkflowImprovementEvidenceSnapshot["pendingHooks"]>[number][] = [];
 
   for (const call of calls.values()) {
@@ -189,7 +194,7 @@ export function projectWorkflowImprovementEvidence(records: readonly SessionReco
   }
 
   const value: WorkflowImprovementEvidenceSnapshot = { executionId, watermark: scoped.at(-1)?.sequence ?? 0,
-    evidence: selected, receipts: receipts.filter(item => selectedRefs.has(item.ref)), pendingHooks };
+    evidence: [...user, ...tools], receipts, pendingHooks };
 
   return { ok: true as const, value };
 }

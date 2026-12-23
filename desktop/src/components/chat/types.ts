@@ -151,6 +151,8 @@ export interface ToolMessage extends MessageBase {
    *  Rich blocks live in `outputContent`; this stays for the collapsed
    *  text view and for old sessions (migrated on history load). */
   readonly outputText?: string;
+  /** Absent for legacy emitters. Never treat known partial JSON as a result. */
+  readonly truncated?: boolean;
   /** PR-4 (spec §7): the structured tool-result blocks — text /
    *  image / audio / resource / resource_link / structured. Binary
    *  payloads are BinaryRef metadata ONLY (base64 never reaches this
@@ -469,6 +471,32 @@ export interface DeliverableMessage extends MessageBase {
   readonly projection: import('../../domain/history-deliverables').PresentationWorkflowProjection;
 }
 
+/** Local transcript receipt for a slash command executed from the composer.
+ *  Persisted with the conversation so command history survives reloads. */
+export interface CommandReceiptDetail {
+  readonly label: string;
+  readonly value: string;
+}
+
+export interface CommandReceiptUsage {
+  readonly used: number;
+  readonly total: number;
+  readonly percent: number;
+}
+
+export interface CommandReceiptMessage extends MessageBase {
+  readonly kind: 'command';
+  readonly role: 'system';
+  readonly command: string;
+  readonly argument?: string;
+  readonly label: string;
+  readonly summary: string;
+  readonly hint?: string;
+  readonly details?: readonly CommandReceiptDetail[];
+  readonly usage?: CommandReceiptUsage;
+  readonly status: 'done' | 'info' | 'error';
+}
+
 export type ChatMessage =
   | TextMessage
   | NoticeMessage
@@ -487,7 +515,8 @@ export type ChatMessage =
   | DeliverableMessage
   | CognitionPromptMessage
   | LearningImpactMessage
-  | GoalMessage;
+  | GoalMessage
+  | CommandReceiptMessage;
 
 export interface CognitionPromptMessage extends MessageBase {
   readonly kind: 'cognition_prompt';

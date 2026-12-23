@@ -145,13 +145,15 @@ test("tool calls: fragments append to the call opened by the first mention", () 
   );
 });
 
-test("tool calls: a nameless index still gets a stable id, and a late name is adopted", () => {
+test("tool calls: an omitted wire id gets a stable id after the terminal frame", () => {
   const translator = createOpenAiTranslator();
-  assert.deepEqual(translator.push(chunk({ tool_calls: [{ function: { arguments: "{}" } }] })), [
-    { type: "tool_input_start", toolCallId: "call-0", name: "" },
-    { type: "tool_input_delta", toolCallId: "call-0", argumentsText: "{}" },
-  ]);
+  assert.deepEqual(translator.push(chunk({ tool_calls: [{ function: { arguments: "{}" } }] })), []);
   assert.deepEqual(translator.push(chunk({ tool_calls: [{ index: 0, function: { name: "late" } }] })), []);
+  assert.deepEqual(translator.push(chunk({}, "tool_calls")).slice(0, 3), [
+    { type: "tool_input_start", toolCallId: "call-0", name: "late" },
+    { type: "tool_input_delta", toolCallId: "call-0", argumentsText: "{}" },
+    { type: "tool_call", toolCallId: "call-0", name: "late", arguments: {} },
+  ]);
 });
 
 test("finish: a tool_calls finish closes the open text block, settles the call, then finishes", () => {

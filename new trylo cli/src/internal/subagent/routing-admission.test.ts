@@ -39,7 +39,7 @@ function harness(hold = false) {
 }
 
 for (const [name, args, code] of [
-  ["malformed governance", { token_budget: "5000" }, "invalid_arguments"],
+  ["malformed governance", { timeout_ms: "5000" }, "invalid_arguments"],
   ["malformed dependencies", { depends_on: [null] }, "invalid_arguments"],
   ["unknown dependency", { depends_on: ["missing-task"] }, "agent_dependency_unknown"],
 ] satisfies [string, JsonObject, string][]) {

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Ellipsis, Maximize, Minimize, Pause, Play, Repeat2, Volume2, VolumeX } from 'lucide-react';
+import { Scissors, Ellipsis, Maximize, Minimize, Pause, Play, Repeat2, Volume2, VolumeX } from 'lucide-react';
 export function mediaTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '—:—';
   const value = Math.floor(seconds), h = Math.floor(value / 3600), m = Math.floor(value / 60) % 60, s = value % 60;
   return `${h ? h + ':' + String(m).padStart(2, '0') : m}:${String(s).padStart(2, '0')}`;
 }
-export function MediaTransport({ ready, playing, time, duration, rate, loop, muted, volume, compatible, video, fullscreen,
+export function MediaTransport({ cutMode, onCutMode, ready, playing, time, duration, rate, loop, muted, volume, compatible, video, fullscreen,
   onPlay, onSeek, onRate, onLoop, onMute, onVolume, onCompatible, onFullscreen }: {
+  cutMode?: boolean; onCutMode?: (() => void) | undefined;
   ready: boolean; playing: boolean; time: number; duration: number; rate: number; loop: boolean; muted: boolean; volume: number;
   compatible: boolean; video: boolean; fullscreen: boolean;
   onPlay: () => void; onSeek: (seconds: number) => void; onRate: (rate: number) => void; onLoop: () => void;
@@ -30,6 +31,8 @@ export function MediaTransport({ ready, playing, time, duration, rate, loop, mut
       <button type="button" className="media-reader__play" aria-label={playing ? '暂停' : '播放'} title={playing ? '暂停 · 空格' : '播放 · 空格'} disabled={!ready} onClick={onPlay}>{playing ? <Pause size={18} /> : <Play size={18} />}</button>
       <span className="media-reader__time">{mediaTime(time)}<span> / {mediaTime(duration)}</span></span>
       <span className="media-reader__spacer" />
+      {video && onCutMode && <button type="button" className="media-reader__cut" disabled={!seekable}
+        aria-pressed={cutMode} onClick={onCutMode} aria-label="选段剪辑" title="选段剪辑"><Scissors size={15} /><span>选段</span></button>}
       <button type="button" aria-label={muted ? '取消静音' : '静音'} title={muted ? '取消静音' : '静音'} onClick={onMute}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>
       <select aria-label="播放速度" title="播放速度" value={rate} onChange={event => onRate(Number(event.target.value))}>{[.5,.75,1,1.25,1.5,2].map(value => <option key={value} value={value}>{value}×</option>)}</select>
       <div ref={menu} className="media-reader__options-anchor" onKeyDown={event => { if (event.key === 'Escape' && options) { event.stopPropagation(); setOptions(false); menu.current?.querySelector('button')?.focus(); } }}>

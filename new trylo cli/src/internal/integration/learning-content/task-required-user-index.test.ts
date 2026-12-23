@@ -59,12 +59,12 @@ test("queued requirements overflow to an honest source collection and every orig
 
     const catalogPage = await stages.readMaterial({ stageRef: begin.stageRef, evidenceRef: directory.catalog.ref, maximumChars: 8192 }, signal);
 
-    assert.ok(catalogPage.ok);
+    assert.ok(catalogPage.ok && catalogPage.record);
     assert.ok("next" in catalogPage && catalogPage.next);
     let stageRef = catalogPage.next.stageRef;
     const wholeTurn = await stages.readMaterial({ stageRef, evidenceRef: sessionTaskAddress(turnId), maximumChars: 8192 }, signal);
 
-    assert.ok(wholeTurn.ok);
+    assert.ok(wholeTurn.ok && wholeTurn.record);
     assert.equal(wholeTurn.record.text, catalogPage.record.text);
     assert.ok("next" in wholeTurn && wholeTurn.next);
     stageRef = wholeTurn.next.stageRef;
@@ -77,7 +77,7 @@ test("queued requirements overflow to an honest source collection and every orig
       assert.ok(view);
       const tail = `TAIL_${String.fromCharCode(65 + index)}`;
       const page = await stages.readMaterial({ stageRef, evidenceRef: view.original.ref, start: view.record.text.length - tail.length, maximumChars: 128 }, signal);
-      assert.ok(page.ok);
+      assert.ok(page.ok && page.record);
       assert.equal(page.record.text, tail);
       assert.ok("next" in page && page.next);
       stageRef = page.next.stageRef;

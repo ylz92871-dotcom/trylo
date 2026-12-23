@@ -2,9 +2,10 @@ import type { BoardState } from "../../../../control/state.js";
 import { contentHashOf } from "../../../../control/hash.js";
 import type { CollaborationExperienceContent, ExperienceConditions, PrepareExperienceInput } from "./contracts.js";
 import { isCollaborationExperienceContent } from "./parse.js";
-import { experienceConditionsMatch, experienceOwnerFingerprint, liveExperienceAssets } from "./policy.js";
+import { experienceConditionsMatch, experienceOwnerFingerprint, experienceSpecificity, liveExperienceAssets } from "./policy.js";
 import { collaborationExperienceSourcesValid } from "./provenance.js";
-import { renderExperience } from "./render.js";
+import { trialSignals } from "./reconsideration.js";
+import { renderExperience, renderTrial } from "./render.js";
 
 export const EXPERIENCE_QUERY_MAX_ITEMS = 12;
 
@@ -71,18 +72,22 @@ function applicability(content: CollaborationExperienceContent, input: PrepareEx
 export function queryExperience(state: BoardState, scope: string, input: PrepareExperienceInput,
   options: ExperienceQueryOptions = {}): ExperienceQueryResult {
   const words = [...new Set(options.text?.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean) ?? [])].slice(0, 32);
+  const signals = trialSignals(state, scope, input.owner);
   const candidates = liveExperienceAssets(state, scope).slice().reverse().flatMap(asset => {
     const content = asset.content;
     if (!isCollaborationExperienceContent(content) || !readable(content, input)
       || !collaborationExperienceSourcesValid(state, scope, content)) return [];
 
-    const card = renderExperience(content), searchable = `${content.familyId}\n${card}`.toLocaleLowerCase();
+    const signal = signals.get(asset.versionId);
+    const card = renderTrial(content, signal, input.maxChars);
+    const searchable = `${content.familyId}\n${renderExperience(content)}`.toLocaleLowerCase();
     const item: ExperienceQueryItem = { versionId: asset.versionId, familyId: content.familyId, card,
       conditions: structuredClone(content.conditions), ...(content.expertVersion === undefined ? {} : { expertVersion: content.expertVersion }),
       applicability: applicability(content, input) };
 
-    return [{ item, score: words.reduce((score, word) => score + (searchable.includes(word) ? 1 : 0), 0) }];
-  }).sort((left, right) => right.score - left.score);
+    const specificity = item.applicability.state === "eligible" ? experienceSpecificity(content) : -1;
+    return [{ item, specificity, score: words.reduce((score, word) => score + (searchable.includes(word) ? 1 : 0), 0) }];
+  }).sort((left, right) => right.score - left.score || right.specificity - left.specificity);
   const items = candidates.slice(0, options.limit ?? EXPERIENCE_QUERY_MAX_ITEMS).map(candidate => candidate.item);
 
   return { mode: "discovery_only", items, omittedCount: candidates.length - items.length };

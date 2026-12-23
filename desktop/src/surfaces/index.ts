@@ -33,13 +33,6 @@ export {
 // ./team/team-fixture.
 export { applyTeamEvents, cancelTeamSeat } from './team/team-projection';
 // Composer glue App needs (App imports surfaces only — spec §3):
-export {
-  openComposerWithProfile,
-  getComposerDraft,
-  clearComposerDraft,
-  seedComposerDraft,
-  setComposerLaunchError,
-  clearDismissedTeamRun,
-} from './team/composer/composer-draft';
-export { teamModelChoices } from './team/composer/composer-store';
+export { teamComposerFor, forgetTeamComposer } from './team/composer/composer-draft';
+export { buildProfileFromDraft, teamModelChoices } from './team/composer/composer-store';
 export type { TeamProfile } from './team/team-profile-types';

@@ -23,8 +23,11 @@ export type CollaborationObjectiveFact = Identity & ObjectiveEventDetails & Part
   readonly resolvedFromBoundary?: "round_completed" | "round_ended"; readonly relatedSourceRef?: string;
 };
 
-type RoundObservation = { readonly identity: Identity; readonly originalAssignment: string; readonly assignment: string;
-  readonly phase: "prepared" | "dispatched" | "completed" | "ended"; readonly handoff?: CollaborationRound["handoff"] };
+type RoundObservation = ReturnType<typeof roundEvidence> & {
+  readonly identity: Identity; readonly originalAssignment: string; readonly assignment: string;
+  readonly phase: "prepared" | "dispatched" | "completed" | "ended"; readonly handoff?: CollaborationRound["handoff"];
+  readonly status?: string; readonly errorCode?: string;
+};
 
 type PendingTool = CollaborationObjectiveFact & { readonly kind: "tool_pending" };
 
@@ -43,6 +46,35 @@ const ROUND_PHASE_ORDER = { prepared: 0, dispatched: 1, completed: 2, ended: 3 }
 const DECISION_BOUNDARIES: ReadonlySet<CollaborationObjectiveFact["kind"]> = new Set([
   "round_prepared", "round_dispatched", "round_completed", "round_ended", "member_report",
 ]);
+
+/** Keep observed coordinates, never raw expert configurations or assumed provider capabilities. */
+function roundEvidence(round: CollaborationRound) {
+  const { configuration, role, roleDescription, delivery } = round;
+  const receipt = delivery === undefined ? undefined : text(delivery.submissionId) && text(delivery.parentToolCallId)
+    ? { submissionId: delivery.submissionId, parentToolCallId: delivery.parentToolCallId } : "omitted";
+  const configurationFingerprint = configuration === undefined && roleDescription === undefined ? undefined
+    : contentHashOf({ role, roleDescription, identity: configuration?.identity, version: configuration?.configurationVersion });
+
+  return { ...(text(role) ? { role } : {}), ...(configurationFingerprint === undefined ? {} : { configurationFingerprint }),
+    ...(receipt === undefined ? {} : { delivery: receipt }),
+    dependencyCount: round.dependencies.length, dependencies: round.dependencies.filter(text) };
+}
+
+function inspectionRound(value: RoundObservation) {
+  const { handoff, dependencies: _references, ...evidence } = value;
+  const artifacts = handoff?.artifacts.slice(0, 2).filter(ref => ref.length <= 512) ?? [];
+  const dependencies: string[] = [];
+
+  return { ...evidence, dependencies, omittedDependencyRefs: value.dependencyCount,
+    assignment: excerpt(value.assignment, 200), originalAssignment: excerpt(value.originalAssignment, 200),
+    assignmentTruncated: value.assignment.length > 200 || value.originalAssignment.length > 200,
+    handoff: handoff === undefined ? "absent" : { scope: excerpt(handoff.scope, 120),
+      artifactCount: handoff.artifacts.length, artifacts, omittedArtifactRefs: handoff.artifacts.length - artifacts.length,
+      evidenceCount: handoff.evidence.length, pendingCount: handoff.pending.length, blockerCount: handoff.blockers.length,
+      pending: handoff.pending.slice(0, 2).map(item => excerpt(item, 120)), blockers: handoff.blockers.slice(0, 2).map(item => excerpt(item, 120)),
+      textTruncated: handoff.scope.length > 120 || handoff.pending.length > 2 || handoff.blockers.length > 2
+        || [...handoff.pending, ...handoff.blockers].some(item => item.length > 120) } };
+}
 
 /** Ephemeral, bounded projection of execution-owned facts. No verdict, learning write, scheduling or permission authority. */
 export function createCollaborationObjectiveObservations(options: CollaborationObjectiveOptions) {
@@ -99,7 +131,7 @@ export function createCollaborationObjectiveObservations(options: CollaborationO
         && (previous.identity.round ?? 0) > round.round) return false;
     }
 
-    rounds.set(key, { identity: ownIdentity(round), originalAssignment: previous?.identity.taskId === round.taskId
+    rounds.set(key, { identity, ...roundEvidence(round), originalAssignment: previous?.identity.taskId === round.taskId
       ? previous.originalAssignment : excerpt(round.assignment, 1000),
       assignment: excerpt(round.assignment, 1000), phase, ...(round.handoff === undefined ? {} : { handoff: structuredClone(round.handoff) }) });
 
@@ -264,7 +296,7 @@ export function createCollaborationObjectiveObservations(options: CollaborationO
       if (!previous || previous.identity.taskId !== identity.taskId || previous.identity.round !== identity.round
         || identity.executionId !== undefined && identity.executionId !== previous.identity.executionId) return;
 
-      rounds.set(key, { ...previous, phase: "ended" });
+      rounds.set(key, { ...previous, phase: "ended", ...(text(status) ? { status } : {}), ...(text(errorCode) ? { errorCode } : {}) });
       unreturnedAtBoundary(previous.identity, "round_ended", status);
       addFact({ ...previous.identity, kind: "round_ended", status, ...(errorCode === undefined ? {} : { errorCode }),
         sourceRef: `collaboration-boundary:${contentHashOf([previous.identity, "round_ended", status, errorCode])}` });
@@ -296,22 +328,20 @@ export function createCollaborationObjectiveObservations(options: CollaborationO
         note: "Observed data only. Missing results are not failures or proof of resource cleanup; configured tools and handoffs grant no authority or quality acceptance." };
       const add = <T>(target: T[], value: T) => {
         target.push(value);
-        if (new TextEncoder().encode(JSON.stringify(view)).length <= byteLimit - 128) return;
+        if (new TextEncoder().encode(JSON.stringify(view)).length <= byteLimit - 128) return true;
         target.pop();
+        return false;
       };
 
       for (const tool of [...pending.values()].slice(0, 16)) add(pendingRows, tool);
 
-      for (const value of latestRounds.slice(0, 8)) {
-        const handoff = value.handoff, artifacts = handoff?.artifacts.slice(0, 2).filter(ref => ref.length <= 512) ?? [];
-        add(roundRows, { identity: value.identity, phase: value.phase, assignment: excerpt(value.assignment, 200),
-          originalAssignment: excerpt(value.originalAssignment, 200), assignmentTruncated: value.assignment.length > 200 || value.originalAssignment.length > 200,
-          ...(handoff === undefined ? { handoff: "absent" } : { handoff: { scope: excerpt(handoff.scope, 120),
-            artifactCount: handoff.artifacts.length, artifacts, omittedArtifactRefs: handoff.artifacts.length - artifacts.length,
-            evidenceCount: handoff.evidence.length, pendingCount: handoff.pending.length, blockerCount: handoff.blockers.length,
-            pending: handoff.pending.slice(0, 2).map(item => excerpt(item, 120)), blockers: handoff.blockers.slice(0, 2).map(item => excerpt(item, 120)),
-            textTruncated: handoff.scope.length > 120 || handoff.pending.length > 2 || handoff.blockers.length > 2
-              || [...handoff.pending, ...handoff.blockers].some(item => item.length > 120) } }) });
+      // Admit round summaries first. A long dependency list must not hide another member's failure.
+      const visible = latestRounds.slice(0, 8).flatMap(value => {
+        const summary = inspectionRound(value);
+        return add(roundRows, summary) ? [{ summary, references: value.dependencies }] : [];
+      });
+      for (const { summary, references } of visible) {
+        for (const ref of references) if (add(summary.dependencies, ref)) summary.omittedDependencyRefs--;
       }
 
       for (const tool of [...unreturned.values()].reverse().slice(0, 16)) add(unreturnedRows, tool);

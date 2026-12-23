@@ -21,6 +21,7 @@ import {
   rewriteJournal,
   seedJournalPosition,
   stillHoldingLock,
+  truncateTornTail,
   type JournalIo,
   type NdjsonStoreConfig,
 } from "./journal-io.js";
@@ -93,8 +94,9 @@ async function startSession(io: JournalIo, input: SessionStartInput): Promise<Ok
     at: input.createdAt,
     payload: { fingerprint: input.fingerprint as unknown as JsonObject },
   };
-  if (!appendJournalLine(io, encodeLine(0, record))) {
-    return { ok: false, code: "append_failed" };
+  const appended = await appendJournalLine(io, encodeLine(0, record));
+  if (!appended.ok) {
+    return { ok: false, code: appended.code };
   }
 
   return { ok: true };
@@ -115,20 +117,28 @@ async function appendRecord(
     return { ok: false, code: "lock_conflict" };
   }
 
-  const { sequence, tornTail } = journalPosition(io);
+  let position = journalPosition(io);
 
-  if (tornTail) {
-    // Appending onto a partial line would bury it mid-file, where it can no
-    // longer be told apart from real corruption. Repair first, explicitly.
-    return { ok: false, code: "torn_tail_unrepaired" };
+  if (position.tornTail) {
+    // An external or crashed writer's partial line is only removed by the
+    // explicit repair path. The one exception is this writer's own failed
+    // append: those bytes were never acknowledged, and leaving them would
+    // refuse every later record for the rest of the process.
+    if (io.ownPartialTail === true && truncateTornTail(io)) {
+      position = journalPosition(io);
+    }
+    if (position.tornTail) {
+      return { ok: false, code: "torn_tail_unrepaired" };
+    }
   }
 
-  const full: SessionRecord = { ...record, formatVersion: SESSION_FORMAT_VERSION, sequence };
-  if (!appendJournalLine(io, encodeLine(sequence, full))) {
-    return { ok: false, code: "append_failed" };
+  const full: SessionRecord = { ...record, formatVersion: SESSION_FORMAT_VERSION, sequence: position.sequence };
+  const appended = await appendJournalLine(io, encodeLine(position.sequence, full));
+  if (!appended.ok) {
+    return { ok: false, code: appended.code };
   }
 
-  return { ok: true, sequence };
+  return { ok: true, sequence: position.sequence };
 }
 
 async function repairTornTail(io: JournalIo): Promise<RepairOutcome> {

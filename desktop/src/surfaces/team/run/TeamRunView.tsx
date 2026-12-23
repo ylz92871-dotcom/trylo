@@ -1,7 +1,9 @@
+import { SubagentDrafts } from '../../../components/chat/subagent-drafts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight, Network, MessagesSquare, Users } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { TEAM_COORDINATOR_NAME } from '../../../domain/team-role-names';
 import { ConversationPresentation, type ConversationTimelineEnvironment, type HostedApprovalIdentity } from '../../../components/chat/ConversationPresentation';
 import { TEAM_STATUS_LABEL } from '../../shared/status';
 import { SeatDetail } from '../SeatDetail';
@@ -18,7 +20,7 @@ export interface TeamRunViewProps {
   readonly personView?: ReactNode;
   readonly approvals?: ReactNode;
   readonly hostedApprovals?: readonly HostedApprovalIdentity[];
-  readonly memberDrafts?: Map<string, string>;
+  readonly memberDrafts?: SubagentDrafts;
   readonly onMemberInput?: SendSubagentInput;
   readonly run: TeamRun;
   readonly onStopRun?: () => void;
@@ -51,7 +53,7 @@ export function TeamRunView(props: TeamRunViewProps): ReactElement {
   const [ratioNow, setRatioNow] = useState(36);
   const workspace = useRef<HTMLDivElement>(null);
   const person = useRef<HTMLDivElement>(null);
-  const drafts = useRef(new Map<string, string>());
+  const [drafts] = useState(() => new SubagentDrafts());
   const environment = useRef<ConversationTimelineEnvironment>({});
   const observeEnvironment = useCallback((value: ConversationTimelineEnvironment): void => { environment.current = value; }, []);
   const drag = useRef<number | null>(null);
@@ -107,7 +109,7 @@ export function TeamRunView(props: TeamRunViewProps): ReactElement {
           <div className="team-menu__popup">{run.seats.map(seat => <button key={seat.id} className="team-roster-member" onClick={() => { closeMenus(); chooseMember(seat.id); }}>
             <TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} size={21} /><span><strong>{memberName(seat)}</strong><small>{currentTask(seat)}</small></span><em>{memberState(seat)}</em></button>)}
             {(props.onOpenPerson || (hasActive && props.onStopRun) || (!hasActive && props.onNewTeam)) && <div className="team-menu__actions">
-              {props.onOpenPerson && <button onClick={() => { closeMenus(); props.onOpenPerson?.(); }}>打开完整 Person 对话</button>}
+              {props.onOpenPerson && <button onClick={() => { closeMenus(); props.onOpenPerson?.(); }}>打开与 {TEAM_COORDINATOR_NAME} 的对话</button>}
               {hasActive && props.onStopRun && <button onClick={() => { closeMenus(); props.onStopRun?.(); }}>停止</button>}
               {!hasActive && props.onNewTeam && <button onClick={() => { closeMenus(); props.onNewTeam?.(); }}>新团队</button>}
             </div>}
@@ -116,15 +118,15 @@ export function TeamRunView(props: TeamRunViewProps): ReactElement {
     </header>
     {(run.recovery || run.error) && <p className="team-run__recovery" role={run.error ? 'alert' : 'status'}>{run.recovery?.message ?? run.error}</p>}
     {props.approvals && <div className="team-run__approvals">{props.approvals}</div>}
-    {split && <div className="team-mobile-tabs" aria-label="查看区域"><button aria-pressed={mobilePane === 'person'} onClick={() => setMobilePane('person')}>{view === 'map' ? 'Person' : '事件流'}</button><button aria-pressed={mobilePane === 'team'} onClick={() => setMobilePane('team')}>团队</button></div>}
+    {split && <div className="team-mobile-tabs" aria-label="查看区域"><button aria-pressed={mobilePane === 'person'} onClick={() => setMobilePane('person')}>{view === 'map' ? TEAM_COORDINATOR_NAME : '事件流'}</button><button aria-pressed={mobilePane === 'team'} onClick={() => setMobilePane('team')}>团队</button></div>}
     <div className="team-workspace" ref={workspace} data-split={split} data-view={view} data-mobile-pane={mobilePane}
       style={{ '--team-left': leftWidth === undefined ? `${view === 'map' ? 36 : 48}%` : `${leftWidth}px` } as CSSProperties}>
       <ConversationPresentation.Provider value={{ embedded: true, observeEnvironment,
         ...(props.approvals ? { hostedApprovals: props.hostedApprovals } : {}),
         ...(view === 'feed' ? { timeline: renderFeed } : {}) }}>
-        <section className="team-workspace__person" ref={person} aria-label={view === 'map' ? '与 Person 的对话' : '团队汇报与 Person 输入'}>
-          {view === 'map' && <div className="team-person-heading"><TeamMark role="personal" size={23} /><strong>Person</strong><span>与你协调这项任务</span></div>}
-          {props.personView ?? <>{renderFeed()}{props.onOpenPerson && <button className="team-fallback-person" onClick={props.onOpenPerson}>回到 Person 继续对话 <ChevronRight size={14} /></button>}</>}
+        <section className="team-workspace__person" ref={person} aria-label={view === 'map' ? `与 ${TEAM_COORDINATOR_NAME} 的对话` : `团队汇报与 ${TEAM_COORDINATOR_NAME} 对话`}>
+          {view === 'map' && <div className="team-person-heading"><TeamMark role="personal" size={23} /><strong>{TEAM_COORDINATOR_NAME}</strong><span>与你协调这项任务</span></div>}
+          {props.personView ?? <>{renderFeed()}{props.onOpenPerson && <button className="team-fallback-person" onClick={props.onOpenPerson}>回到主对话 <ChevronRight size={14} /></button>}</>}
         </section>
       </ConversationPresentation.Provider>
       {split && <div className="team-splitter" role="separator" tabIndex={0} aria-label="调整左右区域宽度，双击恢复" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratioNow}
@@ -144,7 +146,9 @@ export function TeamRunView(props: TeamRunViewProps): ReactElement {
           </div></> : selected ? <SeatDetail embedded seat={connected ? selected : { ...selected, canReceiveInput: false }}
             observing={connected}
             onOpenArtifact={environment.current.onOpenArtifact} artifactHost={environment.current.artifactHost} workspacePath={environment.current.workspacePath}
-            conversationKey={`${run.id}:${selected.memberId ?? selected.id}`} drafts={props.memberDrafts ?? drafts.current}
+            conversationKey={JSON.stringify([run.workspaceId, run.personConversationId, run.frozenProfile.surface,
+              run.id, selected.memberId ?? selected.id])}
+            drafts={props.memberDrafts ?? drafts}
             onMemberInput={run.lifecycle === 'closed' || !connected ? undefined : props.onMemberInput} onBack={back}
             onOpenPerson={focusPerson} {...(props.onCancelSeat && connected ? { onCancel: props.onCancelSeat } : {})} />
           : <><div className="team-graph-heading"><span>分工与当前进展</span><time>更新于 {timeLabel(lastProgressAt)}</time></div><TeamGraph run={run} onSelect={chooseMember} onPerson={focusPerson} />

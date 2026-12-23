@@ -101,48 +101,50 @@ export function workflowResearchPrompt(context: WorkflowImprovementResearchInput
   }
 
   const evidence = context.evidence.filter(item => materialRefs.includes(item.ref));
-  const projected = workflowImprovementPrompt({ ...context, evidence, history: [],
-    feedback: context.feedback.filter(item => materialRefs.includes(item.feedbackId)) }, allowance, promptLimit, hostMaxOutputTokens);
-  if (!projected.ok) return projected;
-
-  const nominated = new Set(context.opportunity.evidenceRefs);
-  const ordered = [...context.evidence.filter(item => nominated.has(item.ref)), ...context.evidence.filter(item => !nominated.has(item.ref))];
-  const materials = boundedIndex(ordered.map(item => ({ ref: item.ref, kind: item.kind,
-    summaryExcerpt: item.summary.slice(0, 96), abbreviated: item.summary.length > 96 })), 64, 6000);
-  const versionIndex = boundedIndex(versions.slice(-8).map(item => ({ versionId: item.versionId,
-    issueKey: item.artifact.opportunity.issueKey, nameExcerpt: item.artifact.proposal.procedure.name.slice(0, 96) })), 8, 2000);
   const comparedVersions = versions.filter(item => versionIds.includes(item.versionId)).map(item => ({
     versionId: item.versionId, ...versionMaterial(item.artifact, context) }));
   const visibleVersionIds = comparedVersions.filter(item => !("unavailableReason" in item)).map(item => item.versionId);
+  const projected = workflowImprovementPrompt({ ...context, evidence, history: [],
+    feedback: context.feedback.filter(item => materialRefs.includes(item.feedbackId)) }, allowance, promptLimit, hostMaxOutputTokens,
+    { materialRefs, visibleVersionIds });
+  if (!projected.ok) return projected;
+
+  const nominated = new Set(context.opportunity.evidenceRefs);
+  const priority = (item: WorkflowImprovementModelInput["evidence"][number]) =>
+    nominated.has(item.ref) ? 0 : item.kind === "user_correction" || item.kind === "quality_failure" ? 1 : 2;
+  const ordered = [...context.evidence].sort((a, b) => priority(a) - priority(b));
+  const detailed = boundedIndex(ordered.map(item => ({ ref: item.ref, kind: item.kind,
+    summaryExcerpt: item.summary.slice(0, 96), abbreviated: item.summary.length > 96 })), 64, 6000);
+  const compact = boundedIndex(ordered.map(({ ref, kind }) => ({ ref, kind, abbreviated: true })), 64, 6000);
+  const versionIndex = boundedIndex(versions.slice(-8).map(item => ({ versionId: item.versionId,
+    issueKey: item.artifact.opportunity.issueKey, nameExcerpt: item.artifact.proposal.procedure.name.slice(0, 96) })), 8, 2000);
   const findings = observations.flatMap(item => item.kind === "finding_recorded" ? [item.finding] : []);
   const recentFindings = findings.slice(-8).map(finding => ({ finding,
     standing: "working_understanding_recheck_current_conditions_not_new_external_evidence",
     sourceStatus: finding.sourceRefs.map(ref => ({ ref,
       resolvedInCurrentContext: context.evidence.some(item => item.ref === ref) || versions.some(item => item.versionId === ref),
       exposedInThisCall: projected.value.visibleEvidenceRefs.includes(ref) || visibleVersionIds.includes(ref) })) }));
-  const instruction = projected.value.instruction + "\n" + [
-    "You are in a resumable internal research session. Return exactly ONE action object instead of the bare proposal schema above.",
-    "Actions: {kind:'read_material',evidenceRefs:[1..8 directory refs]}, {kind:'compare_versions',versionIds:[1..4 directory version IDs]}, {kind:'record_finding',finding:{kind:'hypothesis'|'interpretation'|'counterexample'|'open_question',statement,conditions,sourceRefs:[1..8 refs],nextQuestion?}}, {kind:'propose',proposal:PROPOSAL_OR_LOCAL_PATCH}, {kind:'wait_for_evidence',reason,evidenceRefs:[0..8 directory refs]}, {kind:'stop',reason}. Reasons/statements have at most 1500 characters; finding conditions/nextQuestion at most 1000. No extra fields.",
-    "PROPOSAL_OR_LOCAL_PATCH follows the original full/local schema above. Preserve that edit scope and every parent quality invariant. Reading/comparing cannot expand the local rewrite scope.",
-    "Directories and confirmed prior research receipts are navigation only. Cite only evidence objects actually present in currentMaterial.evidence, never a directory excerpt or an earlier unexposed read. Requests do not attest execution, quality, permission or new facts.",
-    "Only the most recent confirmed material_read and versions_compared selection is expanded in this call. Request a different bounded set if needed. A version comparison is historical proposal context, not outcome evidence.",
-    "record_finding saves public working understanding or a remaining question when useful; you need not record one every step. Cite only currently exposed evidence refs or fully exposed compared version IDs. Read unexposed sources first. A counterexample finding is an interpretation of its cited facts, not an invented external observation.",
-    "recentFindings retains the latest eight findings with original conditions, source refs and optional next questions across material/context changes. Recheck their conditions against this context. Unresolved or unexposed historical sources are pointers only; findings do not resolve those sources, create new evidence, strengthen support, or qualify as proposal evidence refs. Re-read actual source facts before relying on them for a new proposal.",
-    "Use invalid_response receipts to correct a malformed action or proposal on a later funded call. Do not invent absent evidence or send an unsupported proposal just to complete the session.",
-  ].join("\n");
-  const prompt = JSON.stringify({ currentMaterial: JSON.parse(projected.value.prompt), materialIndex: materials,
-    versionIndex, comparedVersions, recentFindings, omittedFindings: findings.length - recentFindings.length,
-    observations: observations.filter(item => item.kind !== "finding_recorded") });
+  const instruction = projected.value.instruction;
+  const content = { currentMaterial: JSON.parse(projected.value.prompt), versionIndex, comparedVersions, recentFindings,
+    omittedFindings: findings.length - recentFindings.length, observations: observations.filter(item => item.kind !== "finding_recorded") };
   const maxPromptChars = promptLimit ?? WORKFLOW_IMPROVEMENT_LIMITS.maxPromptChars;
-  const reservedInput = new TextEncoder().encode(instruction + prompt).length + 512;
-  const availableOutput = allowance - reservedInput;
-  const maxOutputTokens = hostMaxOutputTokens === undefined ? availableOutput : Math.min(hostMaxOutputTokens, availableOutput);
-  if (!Number.isSafeInteger(maxPromptChars) || !Number.isSafeInteger(allowance) || instruction.length + prompt.length > maxPromptChars
-    || maxOutputTokens < WORKFLOW_IMPROVEMENT_LIMITS.minProposalOutputTokens) return workflowFailure("learning_budget_exhausted", "Selected research material, directory and a complete action do not fit this call allowance");
+  // Reserve navigation before optional excerpts. Compact from the original
+  // inventory, since a clipped directory cannot recover omitted references.
+  const choices = compact.omitted < detailed.omitted ? [compact, detailed] : [detailed, compact];
+  for (const materialIndex of choices) {
+    const prompt = JSON.stringify({ ...content, materialIndex });
+    const reservedInput = new TextEncoder().encode(instruction + prompt).length + 512;
+    const availableOutput = allowance - reservedInput;
+    const maxOutputTokens = hostMaxOutputTokens === undefined ? availableOutput : Math.min(hostMaxOutputTokens, availableOutput);
+    if (!Number.isSafeInteger(maxPromptChars) || !Number.isSafeInteger(allowance) || instruction.length + prompt.length > maxPromptChars
+      || maxOutputTokens < WORKFLOW_IMPROVEMENT_LIMITS.minProposalOutputTokens) continue;
 
-  return { ok: true as const, value: { instruction, prompt, reservedInput, maxOutputTokens,
-    visibleEvidenceRefs: projected.value.visibleEvidenceRefs, visibleVersionIds, materialRefs: materials.entries.map(item => item.ref),
-    versionIds: versionIndex.entries.map(item => item.versionId) } };
+    return { ok: true as const, value: { instruction, prompt, reservedInput, maxOutputTokens,
+      visibleEvidenceRefs: projected.value.visibleEvidenceRefs, visibleVersionIds, materialRefs: materialIndex.entries.map(item => item.ref),
+      versionIds: versionIndex.entries.map(item => item.versionId) } };
+  }
+
+  return workflowFailure("learning_budget_exhausted", "Selected research material, directory and a complete action do not fit this call allowance");
 }
 
 function parseAction(raw: unknown, context: WorkflowImprovementResearchInput,

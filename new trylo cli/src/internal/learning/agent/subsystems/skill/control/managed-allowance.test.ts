@@ -5,7 +5,7 @@ import { createCentralSkillExecution } from "../../../../../integration/central-
 import { emptyBoardState } from "../../../../control/state.js";
 import { withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { retainFrozenStage } from "../../../../../integration/central-learning/stage-evidence.js";
-import type { CentralPursuitCandidate } from "../../../../control/decision/pursuit-contract.js";
+import { centralCandidateForStage } from "../../../../../integration/central-learning/candidates.js";
 import { centralLearningSpent, type CoordinationAction } from "../../../../control/coordination-contract.js";
 import type { BoardStore } from "../../../../control/store-port.js";
 import type { ProviderPort, ProviderRequest } from "../../../../../ports/provider.js";
@@ -143,13 +143,9 @@ test("one explicitly authorized Skill grant survives 64 confirmed unsent handoff
     const fundedStage = { issueId: report.issue.issueId, grantId: grant().grantId,
       expectedIssueRevision: state.learningIssues![0]!.revision, stageRef: prepared.stageRef, policyRef: prepared.policyRef,
       sourceBindingRef: prepared.source.sourceBindingRef, offer: prepared.offer, sourceContext: prepared.sourceContext };
-    const candidate: CentralPursuitCandidate = { opportunity: { opportunityId: prepared.offer.offerId, scope,
-      targetRef: "definition:skill-native-proposal", instanceRef: prepared.stageRef, sourceRef: prepared.source.sourceBindingRef,
-      stage: "initial", conditionRef: "condition:skill-observed-source", baselineRef: "baseline:skill-idle", windowRef: "window:skill-review", offer: prepared.offer },
-      source: prepared.source, readiness: { kind: "ready", sourceRef: prepared.source.sourceBindingRef, now: Date.parse(at), nextHandoff: null },
-      target: { kind: "boundary-independent", sourceRef: "definition:skill-native-proposal" }, fee: { kind: "hard-budget-only", sourceRef: grant().budgetId! },
-      purpose: "focused_learning", objective: { instanceId: "objective:skill-review", criterion: "proposal_delivered", definitionRef: "definition:skill-native-proposal",
-        familyRef: "family:skill-native-review", familySourceRef: prepared.policyRef } };
+    const candidate = centralCandidateForStage({ scope, issueId: report.issue.issueId, domain: "skill",
+      stage: prepared, nowMs: Date.parse(at), budgetId: grant().budgetId! });
+    assert.equal(candidate.opportunity.stage, "continuation", "64 confirmed yields retain the original review as a continuation");
     const retained = await retainFrozenStage({ boardRoot, candidate, input: fundedStage });
     assert.equal(retained.status, "retained", JSON.stringify(retained));
     assert.deepEqual(await createCentralSkillExecution({ board, scope, runtime }).dispatch(fundedStage, signal),

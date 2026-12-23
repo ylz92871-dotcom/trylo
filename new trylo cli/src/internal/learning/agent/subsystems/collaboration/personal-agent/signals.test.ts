@@ -54,3 +54,22 @@ test("normal signals distinguish available proposals from actual pending uses wi
   assert.equal(long.availableProposalCount, 19);
   assert.deepEqual(long.proposals, []);
 });
+
+test("PA flags overlapping references and repeated claims without treating unrelated reports as independent", () => {
+  const report = (memberId: string, fact: string, evidenceRefs: string[]) => ({
+    reportId: `report:${memberId}`, source: { teamRunId: "team", taskId: "task", memberId }, facts: [fact], evidenceRefs,
+  });
+  const issue = (issueId: string, reports: ReturnType<typeof report>[]) => ({ issueId, reports, decision: { kind: "unreviewed" } });
+  const shared = issue("shared", [
+    report("a", "Rejected", ["artifact:1"]), report("b", "Accepted", ["artifact:1"]), report("c", "Rejected", ["report:a"]),
+  ]);
+  const separate = issue("separate", [report("d", "Unknown", []), report("e", "Pending", ["artifact:1"])]);
+  const text = compactPersonalAgentSignals({ ok: true, state: { issues: [separate, shared] }, resources: {} });
+  const { issues } = JSON.parse(text);
+  assert.ok(text.length <= 1400);
+  assert.equal(issues[0].latestReportId, "report:c");
+  assert.equal(issues[0].reportCount, 3);
+  assert.deepEqual(issues[0].reportLineage, { independence: "unverified", sharedEvidence: true, reportCitations: true, repeatedFacts: true });
+  assert.deepEqual(issues[1].reportLineage, { independence: "unverified" });
+  assert.ok(!text.includes("artifact:1"));
+});

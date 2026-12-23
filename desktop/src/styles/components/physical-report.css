@@ -1,0 +1,270 @@
+.physical-report {
+  container: physical-report / inline-size;
+  min-width: 0;
+  color: var(--ink-paper);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-snug);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.physical-report__heading,
+.physical-report__summary,
+.physical-report__track,
+.physical-report__outcome,
+.physical-report__more {
+  display: flex;
+  align-items: center;
+}
+
+.physical-report__heading,
+.physical-report__summary {
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 5px var(--space-2);
+  color: var(--ink-fog);
+  font-size: var(--text-xs);
+}
+
+.physical-report__heading {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: var(--space-3);
+}
+
+.physical-report__heading strong,
+.physical-report__row strong,
+.physical-report__summary strong {
+  color: var(--ink-paper);
+  font-size: var(--text-sm);
+  font-weight: 550;
+}
+
+.physical-report__heading strong,
+.physical-report__summary strong,
+.physical-report__summary svg {
+  flex: none;
+}
+
+.physical-report__item,
+.physical-report__episode {
+  border-top: 1px solid var(--ink-divider);
+}
+
+.physical-report__track,
+.physical-report__summary {
+  border-radius: var(--radius-sm);
+}
+
+.physical-report__summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.physical-report__summary::-webkit-details-marker {
+  display: none;
+}
+
+.physical-revision {
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  padding: 9px 0;
+  border-block: 1px solid var(--border-faint);
+}
+.physical-report .physical-revision { padding-inline: var(--space-2); border-bottom: 0; }
+.physical-revision__summary, .physical-revision summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg);
+}
+.physical-revision__summary { justify-content: space-between; margin-bottom: 2px; flex-wrap: wrap; }
+.physical-revision strong { color: var(--fg); font-weight: 550; }
+.physical-revision summary { list-style: none; margin-top: 4px; cursor: pointer; }
+.physical-revision summary::-webkit-details-marker { display: none; }
+.physical-revision details[open] svg { transform: rotate(90deg); }
+.physical-revision__step { display: grid; margin: 7px 0 0 5px; padding-left: 11px; border-left: 1px solid var(--border); }
+
+.physical-report__track:hover,
+.physical-report__summary:hover {
+  background: var(--ink-surface);
+}
+
+.physical-report__track[data-selected="true"] {
+  background: var(--rail-selected-bg);
+}
+
+.physical-report__track[data-selected="true"]:hover {
+  background: var(--rail-selected-hover);
+}
+
+.physical-report__row,
+.physical-report__more {
+  min-height: 35px;
+  border-radius: inherit;
+  font: inherit;
+}
+
+.physical-report__row {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) minmax(0, .65fr) 8em;
+  align-items: center;
+  gap: 2px var(--space-3);
+  color: inherit;
+  text-align: left;
+  padding: 5px var(--space-2);
+}
+
+.physical-report__row[aria-expanded] {
+  grid-template-columns: 2ch minmax(0, 1fr) minmax(0, .65fr) 8em 14px;
+}
+
+.physical-report__row:focus-visible,
+.physical-report__more:focus-visible,
+.physical-report__summary:focus-visible {
+  outline: 2px solid var(--mode-accent, var(--link));
+  outline-offset: -2px;
+}
+
+.physical-report__more {
+  align-self: stretch;
+  justify-content: center;
+  width: 32px;
+  color: var(--ink-fog);
+}
+
+.physical-report__more:hover {
+  background: var(--ink-hover);
+  color: var(--ink-paper);
+}
+
+.physical-report__summary .physical-report__outcome {
+  margin-left: auto;
+  flex: 0 0 auto;
+  max-width: 34%;
+}
+
+.physical-report__outcome {
+  gap: 5px;
+  color: var(--ink-fog);
+  font-size: var(--text-xs);
+}
+
+.physical-report__row .physical-report__outcome {
+  justify-self: end;
+}
+
+.physical-report__outcome[data-verdict="pass"] {
+  color: var(--success);
+}
+
+.physical-report__outcome[data-verdict="fail"] {
+  color: var(--danger);
+}
+
+.physical-report__outcome[data-verdict="unknown"] {
+  color: var(--ink-fog);
+}
+
+.physical-report__choice,
+.physical-report__index,
+.physical-report__facts,
+.physical-report__empty {
+  font-size: var(--text-xs);
+  color: var(--ink-fog);
+}
+
+.physical-report__row[aria-expanded="true"] svg,
+.physical-report__more[aria-expanded="true"] svg,
+.physical-report__episode[open] > .physical-report__summary svg,
+.physical-report__evidence[open] > .physical-report__summary svg {
+  transform: rotate(90deg);
+}
+
+.physical-report__facts {
+  display: grid;
+  gap: 6px;
+  padding: 6px var(--space-2) var(--space-3) 34px;
+}
+
+.physical-report__facts strong {
+  font-weight: 500;
+  color: var(--ink-paper);
+}
+
+.physical-report__empty {
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.physical-report__energy {
+  display: grid;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ink-divider);
+}
+
+.physical-report__design,
+.physical-report__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.physical-report__metrics > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.physical-report__metrics dd {
+  margin: 0;
+  color: var(--ink-paper);
+}
+
+@container physical-report (max-width: 470px) {
+  .physical-report__row,
+  .physical-report__row[aria-expanded] {
+    grid-template-columns: 2ch minmax(0, 1fr) minmax(0, auto);
+    column-gap: 6px;
+  }
+
+  .physical-report__row[aria-expanded] {
+    grid-template-columns: 2ch minmax(0, 1fr) minmax(0, auto) 14px;
+  }
+
+  .physical-report__choice {
+    grid-area: 2 / 2 / 3 / 4;
+  }
+
+  .physical-report__row .physical-report__outcome {
+    grid-area: 1 / 3;
+  }
+
+  .physical-report__row svg {
+    grid-area: 1 / 4 / 3 / 5;
+  }
+
+  .physical-report__facts {
+    padding-left: var(--space-2);
+  }
+}
+
+@container physical-report (max-width: 310px) {
+  .physical-report__heading,
+  .physical-report__row {
+    padding-block: 3px;
+  }
+
+  .physical-report__summary {
+    min-height: 30px;
+    padding-block: 4px;
+    text-wrap: balance;
+  }
+}

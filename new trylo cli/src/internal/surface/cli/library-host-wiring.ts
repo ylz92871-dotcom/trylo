@@ -1,4 +1,5 @@
 import { openMcpRuntime, type McpRuntime } from "../../adapters/mcp-runtime/index.js";
+import { openCliExpertCatalogHosts } from "./library-catalog-wiring.js";
 import { createRunExecution, type RunExecution } from "./run-execution-wiring.js";
 import { resolveConnectionSettings } from "./connection-settings.js";
 import { runCredentialFor } from "./provider-selection.js";
@@ -15,11 +16,14 @@ import { createBoardReader } from "../../adapters/learning-store/file-event-stor
 import { methodBoardRoot } from "./learning-sink.js";
 import { readFocusedCollaborationTeam } from "./collaboration-source-team.js";
 import { webBackendsFor } from "./web-wiring.js";
+import { mediaToolsFor } from "./media-wiring.js";
+import { notifyQueuedToolRequest } from "./central-runtime-notify.js";
 
 /** Opens the same runtime table as a run, without a business turn, session or learner invocation. */
 export async function openCliLibraryHosts(ctx: CliContext,
   input: Parameters<CliLibraryHostFactory>[0]): Promise<CliLibraryCommandHosts> {
   input.signal.throwIfAborted();
+  if (input.readOnlyExpert === true) return openCliExpertCatalogHosts(ctx, input);
   const scoped: CliContext = { ...ctx, cwd: input.workspaceRoot,
     ...(input.approval === undefined ? {} : { approval: input.approval }) };
   const connection = resolveConnectionSettings(scoped, { message: [], readStdin: false, workspace: input.workspaceRoot });
@@ -69,11 +73,17 @@ export async function openCliLibraryHosts(ctx: CliContext,
 
     for (const warning of mcp.warnings) ctx.stderr(`warning: ${warning}\n`);
 
+    // Same image/video generators a run mounts when the local settings configured
+    // them; without the config the catalog stays unchanged.
+    const mediaSetup = mediaToolsFor(ctx.env, input.workspaceRoot);
+    if (mediaSetup.warning !== undefined) ctx.stderr(`warning: ${mediaSetup.warning}\n`);
+
     input.signal.throwIfAborted();
     const built = wirePorts({ providerId: selected.providerId, providerKind: selected.kind, model: selected.model,
       endpoint: selected.endpoint, ...credential, apiKey: credential.apiKey, ...reasoningSummaryOptions(selected),
       workspaceRoot: input.workspaceRoot, checkpointRoot: `${tryloHome(ctx.homeDir, ctx.env)}/checkpoints`,
       execution, permission, nowMs: ctx.now(), turnId, mcp: { tools: mcp.tools, toolNames: mcp.toolNames },
+      ...(mediaSetup.tools === undefined ? {} : { additionalTools: mediaSetup.tools }),
       // This independent library host assembles specialist resources. Mounting
       // declares availability only; original Permission/Sandbox still admit every call.
       allowWeb: true, web: webBackendsFor({ providerKind: selected.kind, endpoint: selected.endpoint, model: selected.model,
@@ -81,6 +91,7 @@ export async function openCliLibraryHosts(ctx: CliContext,
       ...(skills.catalog === undefined ? {} : { skills: skills.catalog }),
       ...(shellMode === undefined ? {} : { shellMode }),
       collaborationLearning: { homeDir: ctx.homeDir, env: ctx.env, scope: input.workspaceRoot, turnId, now: ctx.now,
+        onToolRequestQueued: requestId => notifyQueuedToolRequest(scoped, input.workspaceRoot, requestId),
         ...(source?.ok === true && source.team !== undefined ? { team: source.team } : {}),
         ...(source?.ok === true && source.taskId !== undefined ? { taskId: source.taskId } : {}),
         ...(source?.ok === true && source.sourceIssueId !== undefined ? { sourceIssueId: source.sourceIssueId } : {}),

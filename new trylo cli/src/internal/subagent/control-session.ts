@@ -15,7 +15,7 @@ import type { LoopPorts } from "../loop/runner.js";
 import type { Message } from "../contract/execution.js";
 import type { IterationBudget } from "../domain/iteration.js";
 import { createChildProviderSession, type ChildProviderSession } from "./child-provider-session.js";
-import { selectTeamMember, type SubagentTeam, type TeamMemberIdentity } from "./team.js";
+import { selectTeamMember, teamMemberReceipt, type SubagentTeam, type TeamMemberIdentity } from "./team.js";
 import { TaskResourceStop, type SubagentTaskResources } from "./task-resources.js";
 import { TeamRepresentationControl } from "./team-representation-control.js";
 import { createSubagentApprovalScope, type ParentActionApproval } from "./parent-approval.js";
@@ -24,7 +24,7 @@ import type { SubagentCheckpointPort } from "./checkpoint.js";
 import type { AgentContinuation } from "./control-checkpoint.js";
 
 import { createControlChildWorker } from "./control-worker.js";
-import { listRecoveredTasks, restoreAgent } from "./control-recovery.js";
+import { assertMemberBinding, listRecoveredTasks, restoreAgent } from "./control-recovery.js";
 import { guardCollaborationPort, type CollaborationObserverPhase } from "./collaboration.js";
 import type { SubagentRoutingPort, SubagentRoutingReceipt } from "../ports/subagent-routing.js";
 import { createSubagentRoutingObserver, type SubagentRoutingObserver } from "./routing.js";
@@ -156,7 +156,9 @@ export class ControlAgentSessions {
 
   listLive(): import("../protocol/envelope.js").JsonObject[] {
     return [...this.latest.values()].map(entry => ({ task_id: entry.taskId, agent_id: entry.agentId,
+      ...teamMemberReceipt(entry.teamMember),
       nickname: entry.nickname.slice(0, 160), status: entry.handle.status(), role: entry.resolved.role.name.slice(0, 128),
+      phase: entry.observation.phase, input_state: entry.parked ? "parked" : entry.channel.open ? "open" : "closed",
       round: entry.roundOffset + entry.observation.lastRound }));
   }
 
@@ -223,6 +225,8 @@ export class ControlAgentSessions {
 
   start(request: StartRequest): AgentEntry {
     const previous = request.previous;
+    if (previous !== undefined) assertMemberBinding(this.latest, previous);
+
     // Reconfiguration starts a fresh context; the predecessor's choice cannot describe its dispatch.
     const routing = request.configuration === undefined ? previous?.routing ?? request.routing : request.routing;
     const routingObserver = routing === undefined || this.options.routing === undefined ? undefined : createSubagentRoutingObserver({
@@ -256,12 +260,8 @@ export class ControlAgentSessions {
       previous?.observation.reportHistory);
     const governance = priorBudget === undefined ? request.governance ?? { timeoutMode: "active" } : {
       timeoutMode: "active" as const,
-      tokenBudget: request.governance?.tokenBudget ?? priorBudget.tokensRemaining,
       timeoutMs: request.governance?.timeoutMs ?? priorBudget.timeRemainingMs,
     };
-    if (governance.tokenBudget !== undefined && governance.tokenBudget <= 0) {
-      throw new SubagentGovernanceError("token_budget_exhausted", "Task budget exhausted; resume_agent can explicitly allocate token_budget");
-    }
 
     if (priorBudget?.timeoutMs !== undefined && priorBudget.timeoutMs > 0 && governance.timeoutMs === 0) {
       throw new SubagentGovernanceError("subagent_timed_out", "Task execution time exhausted; resume_agent can explicitly allocate timeout_ms");

@@ -350,6 +350,20 @@ test("negating a current report format suppresses the stored preference for just
   assert.match(bag.runtime.policyFor(0)?.text ?? "", /先给结论/u);
 });
 
+test("a politeness tag preserves a bounded instruction but a question does not establish a preference", () => {
+  const accepted = harness({}, { mode: "learned" });
+  accepted.start("teach", "以后周报先给结论，好吗？");
+  accepted.runtime.finishTurn();
+  accepted.start("next-report", "请写一份周报");
+  assert.match(accepted.runtime.policyFor(0)?.text ?? "", /先给结论/u);
+
+  const unconfirmed = harness({}, { mode: "learned" });
+  unconfirmed.start("question", "以后周报应该先给结论还是先说背景，好吗？");
+  unconfirmed.runtime.finishTurn();
+  unconfirmed.start("next-report", "请写一份周报");
+  assert.equal(unconfirmed.runtime.policyFor(0), undefined);
+});
+
 test("a durable plain-language rejection resets the named report preference", () => {
   const bag = harness({}, { mode: "learned" });
   bag.start("teach", "以后所有项目的周报先说结论，再展开依据");

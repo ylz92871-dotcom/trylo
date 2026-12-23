@@ -8,10 +8,13 @@ import type { FileBoardStoreOptions } from "../../../../../adapters/learning-sto
 import { toolLearningParentFromBoard } from "./learning-parent.js";
 import { approvedToolContractRevisionRecords } from "./contract-revision-reader.js";
 import { preserveOrReviseToolSamples } from "../domain/evolution/contract-revision.js";
+import type { BoardState } from "../../../../control/state.js";
+import type { PipelineFailure } from "./pipeline-assets.js";
 
 export type ToolJobAdmission = { readonly jobId: string; readonly attempt: number };
 
-export type ToolEvolutionArchiveOptions = FileBoardStoreOptions & { readonly jobAdmission?: ToolJobAdmission };
+export type ToolEvolutionArchiveOptions = FileBoardStoreOptions & { readonly jobAdmission?: ToolJobAdmission;
+  readonly checkAdmission?: (state: BoardState, artifact: ToolEvolutionArtifact) => PipelineFailure | undefined };
 
 export function createToolEvolutionArchive(boardRoot: string, options: ToolEvolutionArchiveOptions = {}): ToolEvolutionArchive {
   return {
@@ -24,6 +27,9 @@ export function createToolEvolutionArchive(boardRoot: string, options: ToolEvolu
       const result = await withBoardWriter(boardRoot, async store => {
         const loaded = await store.load();
         if (!loaded.ok) return { ok: false as const, code: loaded.reason, message: loaded.detail };
+
+        const denied = options.checkAdmission?.(loaded.state, decoded);
+        if (denied !== undefined) return denied;
 
         const admission = options.jobAdmission;
         if (admission !== undefined) {

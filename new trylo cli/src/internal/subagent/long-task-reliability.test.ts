@@ -19,7 +19,7 @@ function* responseUsage(): Generator<ProviderEvent> {
 }
 
 for (const kind of ["delegate", "interactive"] as const) {
-  test(`${kind}: a multi-request child stops before another provider call after its token budget is exceeded`, async () => {
+  test(`${kind}: a multi-request child runs past former token caps to completion`, async () => {
     let requests = 0;
     const provider: ProviderPort = { async *stream(): AsyncIterable<ProviderEvent> {
       requests += 1;
@@ -29,15 +29,15 @@ for (const kind of ["delegate", "interactive"] as const) {
     const options = { provider, permission, model: "test", budget: { maxIterations: 10 } };
     const worker = kind === "delegate" ? createChildAttemptWorker({ ...options, prompt: "continue" })
       : createInteractiveChildWorker({ ...options, message: "continue" });
-    const runtime = new SubagentRuntime({ tools, governance: new SubagentGovernanceTracker({ tokenBudget: 250, timeoutMs: 0 }) });
+    const runtime = new SubagentRuntime({ tools, governance: new SubagentGovernanceTracker({ timeoutMs: 0 }) });
     const handle = runtime.spawn<unknown>({ name: kind, worker, permissions: { allowedTools: [] },
       lineage: { parentAgentId: "parent", rootAttemptId: "root" } });
     const result = await handle.wait();
 
-    assert.equal(result.status, "failed");
-    assert.equal(result.error?.code, "token_budget_exhausted");
-    assert.equal(requests, 3, "the third completed response crosses the budget; a fourth request must not start");
-    assert.deepEqual(result.usage, { inputTokens: 240, outputTokens: 60 }, "snapshots replace and deltas add within each response, once");
+    assert.equal(result.status, "completed");
+    assert.equal(requests, 8, "no cumulative token cap stops a long task");
+    assert.deepEqual(result.usage, { inputTokens: 640, outputTokens: 160 }, "snapshots replace and deltas add within each response, once");
+    assert.equal(result.budget?.tokenLimit, undefined);
     assert.equal(runtime.getActiveInstances().length, 0);
   });
 
@@ -60,7 +60,7 @@ for (const kind of ["delegate", "interactive"] as const) {
     const options = { provider, permission, model: "test" };
     const worker = kind === "delegate" ? createChildAttemptWorker({ ...options, prompt: "continue" })
       : createInteractiveChildWorker({ ...options, message: "continue" });
-    const runtime = new SubagentRuntime({ tools, governance: new SubagentGovernanceTracker({ tokenBudget: 1000, timeoutMs: 0 }) });
+    const runtime = new SubagentRuntime({ tools, governance: new SubagentGovernanceTracker({ timeoutMs: 0 }) });
     const handle = runtime.spawn<unknown>({ name: kind, worker, permissions: { allowedTools: [] },
       lineage: { parentAgentId: "parent", rootAttemptId: "root" } });
 
@@ -74,3 +74,30 @@ for (const kind of ["delegate", "interactive"] as const) {
     assert.equal(runtime.getActiveInstances().length, 0);
   });
 }
+
+test("a subagent survives a recovery-hinted rate limit by waiting and resending", async () => {
+  let requests = 0;
+  const provider: ProviderPort = { async *stream(): AsyncIterable<ProviderEvent> {
+    requests += 1;
+    if (requests === 1) {
+      yield { type: "error", class: "rate_limit", retryable: true, phase: "before_headers",
+        message: "rate_limit_exceeded; window=minute; metric=requests",
+        recovery: { kind: "after", delayMs: 0, source: "retry_after" } };
+      return;
+    }
+    yield { type: "text_start", blockId: "a" };
+    yield { type: "text_delta", blockId: "a", text: "survived rate limit" };
+    yield { type: "text_end", blockId: "a" };
+    yield { type: "finish", reason: "stop", rawReason: "stop", requiresFollowUp: false };
+  } };
+  const worker = createChildAttemptWorker({ provider, permission, model: "test", prompt: "continue" });
+  const runtime = new SubagentRuntime({ tools });
+  const handle = runtime.spawn<{ output: string }>({ name: "rate_limited_child", worker, permissions: { allowedTools: [] },
+    lineage: { parentAgentId: "parent", rootAttemptId: "root" } });
+  const result = await handle.wait();
+
+  assert.equal(result.status, "completed");
+  assert.match(result.output?.output ?? "", /survived rate limit/);
+  assert.equal(requests, 2, "the refused request is resent after the provider window");
+  assert.equal(runtime.getActiveInstances().length, 0);
+});

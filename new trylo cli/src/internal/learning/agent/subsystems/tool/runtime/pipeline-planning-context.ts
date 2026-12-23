@@ -3,7 +3,7 @@ import { contentHashOf } from "../../../../control/hash.js";
 import type { ToolLearningPlan, ToolDiscoverySummary } from "../domain/evolution/pipeline.js";
 import type { ToolLearningContext, ToolLearningAllowance } from "../domain/evolution/learning-plan.js";
 import { isJsonValue } from "../domain/evolution/parse.js";
-import { boundToolLearningContext } from "../domain/evolution/learning-context-budget.js";
+import { packToolLearningContext } from "../domain/evolution/learning-context-budget.js";
 import { toolLearningPriorVersions, toolLearningNpmParents, toolLearningFeedbackRequirements, toolLearningApprovedContracts } from "./learning-context.js";
 import { assetAvailable, pipelineFailure } from "./pipeline-assets.js";
 import type { ToolPipelineServices } from "./pipeline-services.js";
@@ -12,12 +12,11 @@ import { decodeToolLibraryInvestigation, type ToolResearchBoundary } from "../do
 import { toolLearningProductionFailures } from "./production-check-reader.js";
 import { toolLibraryReuseEvidence } from "./library-reuse-evidence.js";
 import { orderToolReuseByContract } from "../domain/evolution/reuse-evidence.js";
-import { toolTaskTextRequirements } from "../domain/awareness/task-text.js";
 import { toolLearningAcquisitionFailures, toolAcquisitionFailureFromBoard } from "./acquisition-failure-reader.js";
 import { acquisitionInquiryJobId, acquisitionInquirySpecId, decodeAcquisitionInquirySpec } from "../domain/evolution/acquisition-inquiry.js";
 import { toolParentUsageContext } from "./parent-usage-context.js";
 import { pureProductionPlanningParents } from "./pure-production-planning.js";
-import { toolResearchRequirements } from "../domain/evolution/research-lineage.js";
+import { toolRecordedRequirements } from "../domain/evolution/research-lineage.js";
 import { previousToolPlanningFailure } from "./planning-response.js";
 
 type Input = { readonly boardRoot: string; readonly plan: ToolLearningPlan; readonly jobId: string; readonly attempt: number;
@@ -37,8 +36,8 @@ export async function prepareToolPlanningContext(input: Input, allowance: ToolLe
   const rejected = previousToolPlanningFailure(loaded.state, input.jobId, input.attempt - 1);
   if (!rejected.ok) return rejected;
 
-  const researchRequirements = toolResearchRequirements(loaded.state, input.plan);
-  if (researchRequirements === undefined) return pipelineFailure("invalid_tool_funding_origin", "Research successor materials lost their original binding");
+  const recordedRequirements = toolRecordedRequirements(loaded.state, input.plan);
+  if (recordedRequirements === undefined) return pipelineFailure("invalid_tool_funding_origin", "Research successor materials lost their original binding");
 
   const prior = toolLearningPriorVersions(loaded.state, input.plan);
   if (!prior.ok) return prior;
@@ -85,7 +84,9 @@ export async function prepareToolPlanningContext(input: Input, allowance: ToolLe
     }
   }
 
-  const investigation = toolPlanningResearch(loaded.state, input.plan, input.jobId);
+  const investigation = toolPlanningResearch(loaded.state, input.plan, input.jobId, {
+    attempt: input.attempt, grantId: allowance.grantId,
+    ...(supplement?.projectEvidenceRequest === undefined ? {} : { projectEvidenceRequest: supplement.projectEvidenceRequest }) });
   if (!investigation.ok) return investigation;
 
   const contractParents = [...priorVersions, ...npm.parents.map(parent => ({ versionId: parent.versionId, evidence: parent.checks.evidence }))];
@@ -115,6 +116,7 @@ export async function prepareToolPlanningContext(input: Input, allowance: ToolLe
     ...(rejected.failure === undefined ? {} : { planningFailure: rejected.failure }),
     ...(input.services.centralSourceContext === undefined ? {} : { centralSourceContext: input.services.centralSourceContext }),
     priorVersions, npmParents: npm.parents, parentUsage: parentUsage.context, research: investigation.research, history: investigation.history,
+    ...(investigation.previousEvidenceRequest === undefined ? {} : { previousEvidenceRequest: investigation.previousEvidenceRequest }),
     ...(productionParents.parents.length === 0 ? {} : { pureProductionParents: productionParents.parents }),
     contractRevisions: contracts.revisions, productionFailures: productionFailures.failures,
     acquisitionFailures: acquisitionFailures.failures,
@@ -124,9 +126,10 @@ export async function prepareToolPlanningContext(input: Input, allowance: ToolLe
       ...productionParents.parents.map(parent => ({ parentVersionId: parent.versionId, parentContractHash: parent.parentContractHash,
         samples: parent.sourceSamples.map(sample => ({ sampleId: sample.sampleId, sampleHash: contentHashOf(sample), expectedHash: contentHashOf(sample.expected) })) }))],
     ...(input.plan.opportunity?.catalog === undefined ? {} : { observedTools: input.plan.opportunity.catalog }),
+    ...(supplement?.observedInputs === undefined ? {} : { observedInputs: supplement.observedInputs }),
     ...(researchBoundary === undefined ? {} : { researchBoundary }),
     availableTools, reuseEvidence: reuse.evidence,
-    requirements: [...researchRequirements, ...toolTaskTextRequirements(input.plan), ...(supplement?.requirements ?? (explicitRequirement
+    requirements: [...recordedRequirements, ...(supplement?.requirements ?? (explicitRequirement
       ? [{ ref: `requirement:${input.plan.trigger.proposalKey}`, kind: "user_requirement" as const, text: input.plan.opportunity?.assessment.need ?? input.plan.capability }] : [])), ...feedbackRequirements.requirements],
     groundedSamples: [...(supplement?.groundedSamples ?? []),
       ...(grounding?.samples.map(sample => ({ ref: grounding.reference, sample })) ?? []),
@@ -135,8 +138,9 @@ export async function prepareToolPlanningContext(input: Input, allowance: ToolLe
       ...contracts.samples ] };
   if (!isJsonValue(unbounded)) return pipelineFailure("invalid_learning_context", "host context must contain finite JSON data");
 
-  const context = boundToolLearningContext(unbounded);
-  if (context === undefined) return pipelineFailure("planning_context_exceeds_allowance", "mandatory task/parent constraints exceed central prompt allowance");
+  const packed = packToolLearningContext(unbounded);
+  if (!packed.ok) return { ...pipelineFailure("planning_context_exceeds_allowance", "mandatory task/parent constraints exceed central prompt allowance"),
+    capacity: packed.capacity };
 
-  return { ok: true as const, state: loaded.state, context, researchBoundary, productionFailures };
+  return { ok: true as const, state: loaded.state, context: packed.context, researchBoundary, productionFailures };
 }

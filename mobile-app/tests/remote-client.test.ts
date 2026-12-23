@@ -137,6 +137,26 @@ test("HTTP errors reject rather than presenting a successful operation", async (
     client().sendChat("hello", [], { surface: "code" }),
   ).rejects.toThrow("电脑拒绝此请求");
 });
+
+test("an explicitly unaccepted approval can be retried with a new receipt while lost replies keep their key", async () => {
+  vi.stubGlobal('WebSocket', class extends EventTarget { close() {} });
+  request.mockResolvedValueOnce(new Response(JSON.stringify({ ticket: 'fixture', streamVersion: 2 })));
+  const gateway = client();
+  const dispose = gateway.subscribe(vi.fn(), vi.fn());
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    request.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Not delivered', code: 'APPROVAL_UNAVAILABLE' }), { status: 409 }));
+    await expect(gateway.decidePermission('approval', 'allow')).rejects.toThrow('Not delivered');
+    await gateway.decidePermission('approval', 'allow');
+    const key = (index: number) => new Headers(request.mock.calls[index][1]?.headers).get('Idempotency-Key');
+    expect(key(1)).toMatch(/^\d{13}\.[a-f0-9-]{36}$/);
+    expect(key(2)).not.toBe(key(1));
+  } finally {
+    dispose();
+    vi.unstubAllGlobals();
+  }
+});
 test("pairing identity mismatch cannot replace the existing credentials", async () => {
   request.mockResolvedValueOnce(
     new Response(JSON.stringify(identity), { status: 200 }),
@@ -211,4 +231,57 @@ test('server identity mismatch or expired QR leaves the saved computer untouched
   request.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Pairing code expired' }), { status: 401 }));
   await expect(gateway.configureFromPairing(serverPairing)).rejects.toThrow('expired');
   expect(storage.set).not.toHaveBeenCalled();
+});
+
+test("a dropped write reply keeps the same key, while a later intentional send gets a new key", async () => {
+  let opened = false;
+  vi.stubGlobal("WebSocket", class extends EventTarget {
+    constructor() { super(); opened = true; }
+    close() { this.dispatchEvent(new Event("close")); }
+  });
+  request.mockResolvedValueOnce(new Response(JSON.stringify({ ticket: "fixture", streamVersion: 2 })));
+  const gateway = client();
+  const dispose = gateway.subscribe(vi.fn(), vi.fn());
+  try {
+    await vi.waitFor(() => expect(opened).toBe(true));
+    request.mockRejectedValueOnce(new TypeError("reply lost"));
+    const send = () => gateway.sendChat("same draft", [], { surface: "work", projectId: "p", sessionId: "s" });
+    await expect(Promise.all([send(), send()])).rejects.toThrow("reply lost");
+    await send();
+    await send();
+    const keys = request.mock.calls.slice(1).map(([, init]) => new Headers((init as RequestInit).headers).get("Idempotency-Key"));
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^\d{13}\.[a-f0-9-]{36}$/);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).not.toBe(keys[1]);
+  } finally {
+    dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+
+test('confirmed authentication loss remains projected when the host later reports offline', async () => {
+  request.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Session expired' }), { status: 401 }));
+  const gateway = client();
+  await expect(gateway.getSnapshot()).rejects.toMatchObject({ status: 401 });
+  expect(gateway.requiresPairing).toBe(true);
+});
+
+test('a stale unauthorized response cannot invalidate newly verified pairing credentials', async () => {
+  let rejectOld!: (value: Response) => void;
+  const gateway = client();
+  request.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Revoked' }), { status: 401 }));
+  await expect(gateway.getSnapshot()).rejects.toMatchObject({ status: 401 });
+  expect(gateway.requiresPairing).toBe(true);
+  request.mockImplementationOnce(() => new Promise(resolve => { rejectOld = resolve; }));
+  const old = gateway.getSnapshot().catch(error => error);
+  request.mockResolvedValueOnce(new Response(JSON.stringify(identity)));
+  await gateway.configureFromPairing({
+    baseUrl, deviceId: 'verified-pc', deviceName: 'new', token: 'new-pairing-token',
+    protocol: 1, service: 'trylo-remote', workspaceName: 'w',
+  });
+  rejectOld(new Response(JSON.stringify({ error: 'Old device revoked' }), { status: 401 }));
+  await old;
+  expect(gateway.requiresPairing).toBe(false);
 });

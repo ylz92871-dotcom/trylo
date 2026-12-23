@@ -52,6 +52,10 @@ export function applyInvalidToolArguments(
   };
 
   return ok(next, [
+    // The model did issue a call; only its arguments failed to parse. Recording the
+    // request as well keeps the journal pair intact, so the refusal can be measured
+    // as a real negative signal instead of looking like a close without a request.
+    emit("tool_use", { toolCallId: input.toolCallId, name: input.name }, `${input.eventId}:tool_use`),
     emit(
       "tool_result",
       {

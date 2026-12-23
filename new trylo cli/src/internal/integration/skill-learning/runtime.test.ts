@@ -517,3 +517,135 @@ test("a crash after durable independent evidence resumes without rewriting that 
   assert.equal(resumed.versionId, h.trials[0]?.versionId);
   assert.equal((await state(h)).evidence.length, 1);
 }));
+
+test("a tight window keeps independent revalidation ahead of redundant pre-correction successes", async () => withHarness(async h => {
+  const corrections = ["first-correction", "second-correction"] as const;
+  const earlier = experience("prior-retest", "success"), retest = experience("z-retest", "success");
+  h.facts.push(...Array.from({ length: 8 }, (_, i) => experience(`c-prior-${i}`, "success")),
+    explicitCorrection(corrections[0]), { ...earlier, episode: { ...earlier.episode, validatedAfterCorrectionIds: corrections.slice(0, 1) } },
+    explicitCorrection(corrections[1]), { ...retest, episode: { ...retest.episode, validatedAfterCorrectionIds: corrections } });
+  const result = await createSkillLearningSubsystem(h.deps).learn({ ...GRANT, allowance: { ...GRANT.allowance, maxEpisodes: 6 } });
+
+  assert.equal(result.status, "shadow", JSON.stringify(result));
+  const candidate = h.trials[0]?.content;
+  assert.deepEqual(candidate?.draft.variants[0]?.supportEpisodeIds, ["z-retest"]);
+  assert.deepEqual(candidate?.draft.variants[0]?.correctionRefs, corrections);
+  assert.deepEqual(candidate?.sourceWindow?.selectedEpisodeIds, ["a-failure", "a-success-1", "a-success-2", ...corrections, "z-retest"]);
+}));
+
+test("a revision reserves space for a distinct counterexample before duplicate positive support", async () => withHarness(async h => {
+  const learn = createSkillLearningSubsystem(h.deps);
+  const first = await learn.learn(GRANT);
+  const failed = experience("z-failure", "failure"), mode = "negative values lost during export";
+  h.facts.push(...Array.from({ length: 8 }, (_, i) => experience(`b-success-${i}`, "success")),
+    { ...failed, episode: { ...failed.episode, failureMode: mode } });
+  const second = await learn.learn({ ...GRANT, allowance: { ...GRANT.allowance, maxEpisodes: 4 } });
+
+  assert.equal(second.status, "shadow");
+  assert.equal(h.trials[1]?.baselineVersionId, first.versionId);
+  const candidate = h.trials[1]?.content;
+  assert.deepEqual(candidate?.draft.variants[0]?.failureLessons.find(item => item.failureMode === mode)?.episodeIds, ["z-failure"]);
+  assert.ok(candidate?.sourceWindow?.sourceRefs.includes(failed.sourceRef));
+}));
+
+for (const conflict of ["new-version", "explicit-correction"] as const) {
+  test(`an independent verdict arriving after ${conflict} cannot field a stale trial`, async () => withHarness(async h => {
+    const entered = deferred<void>(), proceed = deferred<void>();
+    const delayed = createSkillLearningSubsystem({ ...h.deps, authority: { verify: async (reference, expected) => {
+      entered.resolve();
+      await proceed.promise;
+      return h.registry.verify(reference, expected);
+    } } });
+    const first = delayed.learn(GRANT);
+    await entered.promise;
+
+    h.facts.push(conflict === "new-version" ? experience("further-success", "success") : explicitCorrection("user-correction"));
+    const latest = await createSkillLearningSubsystem(h.deps).learn(GRANT);
+    proceed.resolve();
+    const stale = await first;
+
+    assert.equal(latest.status, conflict === "new-version" ? "shadow" : "waiting");
+    assert.equal(stale.status, "waiting", JSON.stringify(stale));
+    const current = await state(h);
+    assert.deepEqual(current.activations.map(item => item.versionId), latest.versionId === undefined ? [] : [latest.versionId]);
+    assert.ok(!current.evidence.some(item => item.proposalId === stale.proposalId));
+    assert.equal(current.jobs[0]?.state, "waiting_evidence");
+  }));
+}
+
+test("a real candidate receipt does not validate comparison against an unrelated parent", async () => withHarness(async h => {
+  const learn = createSkillLearningSubsystem(h.deps);
+  const first = await learn.learn(GRANT);
+  h.facts.push(experience("another-success", "success"));
+  h.evaluate = async request => {
+    const trial = await validTrial(h, request);
+    return { ...trial, evidence: { ...trial.evidence, baselineRef: "other-version",
+      replay: { ...trial.evidence.replay, baselineRef: "other-version" } } };
+  };
+  const second = await learn.learn(GRANT);
+
+  assert.equal(second.reason, "trial_binding_mismatch");
+  assert.deepEqual((await state(h)).activations.map(item => item.versionId), [first.versionId]);
+}));
+
+test("a late negative trial cannot re-reject a corrected proposal and strand its job", async () => withHarness(async h => {
+  const delayed = createSkillLearningSubsystem({ ...h.deps, evaluate: async request => {
+    const trial = await validTrial(h, request);
+    h.facts.push(explicitCorrection("later-correction"));
+    await createSkillLearningSubsystem(h.deps).learn(GRANT);
+    return { ...trial, evidence: { ...trial.evidence, verdict: "reject", externalPass: false, shadowRecommended: false } };
+  } });
+  const result = await delayed.learn(GRANT);
+
+  assert.equal(result.status, "waiting", JSON.stringify(result));
+  assert.equal(result.reason, "trial_version_superseded");
+  assert.equal((await state(h)).jobs[0]?.state, "waiting_evidence");
+  assert.equal(h.writes.filter(write => write.type === "reject").length, 1);
+}));
+
+test("an isolated candidate trial cannot replace an explicitly approved active version", async () => withHarness(async h => {
+  const learning = createSkillLearningSubsystem(h.deps);
+  const { versionId, proposalId } = await learning.learn(GRANT);
+  assert.ok(versionId && proposalId);
+  const approvalId = "human-review";
+  for (const command of [
+    { type: "request_approval", proposalId, approvalId, action: "activate" },
+    { type: "record_approval_decision", approvalId, status: "granted" },
+    { type: "activate", proposalId, versionId },
+  ] as const) {
+    const result = await h.store.apply({ ...command, commandId: command.type, issuedAt: AT });
+    assert.ok(result.ok, JSON.stringify(result));
+  }
+
+  h.facts.push(experience("further-check", "success"));
+  const next = await learning.learn(GRANT);
+
+  assert.ok(next.versionId && next.versionId !== versionId);
+  const current = await state(h);
+  assert.equal(current.activations[0]?.versionId, versionId);
+  assert.equal(current.activations[0]?.pointer, "active");
+  assert.equal(next.status, "waiting");
+  assert.ok(current.assets.some(asset => asset.versionId === next.versionId && asset.parentVersionId === versionId));
+}));
+
+test("a failed task after a matching catalog read keeps its counterexample without blaming the last reader", async () => withHarness(async h => {
+  const learning = createSkillLearningSubsystem(h.deps);
+  const first = await learning.learn(GRANT);
+  assert.equal(first.status, "shadow");
+  const asset = (await state(h)).assets.find(item => item.versionId === first.versionId);
+  assert.ok(asset);
+  const variant = decodeLearnedSkillContent(asset.content)?.draft.variants[0];
+  assert.ok(variant);
+
+  const failed = experience("unattributed-check", "failure");
+  h.facts.push({ ...failed, usedSkill: { versionId: asset.versionId, variantId: variant.id, contentHash: asset.contentHash } });
+  const waiting = await learning.learn({ ...GRANT, allowance: { ...GRANT.allowance, maxEvaluations: 0 } });
+  assert.equal(waiting.reason, "evaluation_allowance_exhausted");
+
+  const current = await state(h);
+  assert.ok(current.activations.some(item => item.versionId === first.versionId && item.pointer === "shadow"));
+  assert.equal(h.writes.some(write => write.type === "reject" || write.type === "suspend"), false);
+  assert.ok(catalog(h, current).catalog);
+  const candidate = decodeLearnedSkillContent(current.assets.at(-1)?.content);
+  assert.ok(candidate?.draft.variants.some(item => item.failureLessons.some(lesson => lesson.episodeIds.includes(failed.episode.id))));
+}));

@@ -57,7 +57,7 @@ test("the public report tool can nominate a no-call capability hypothesis using 
   }
 });
 
-test("uncaptured or failed catalog reads, invented named tools and fabricated nonempty call IDs do not become no-call evidence", async () => {
+test("uncaptured or failed catalog reads and fabricated nonempty call IDs do not become no-call evidence", async () => {
   const absent = fixture();
   assert.deepEqual(await absent.call(), { kind: "invalid", code: "unbound_tool_calls" });
   const failed = fixture();
@@ -66,15 +66,35 @@ test("uncaptured or failed catalog reads, invented named tools and fabricated no
   assert.deepEqual(await failed.call(), { kind: "invalid", code: "unbound_tool_calls" });
   const named = fixture();
   named.runtime.captureCatalog!("turn", [binding]);
-  assert.deepEqual(await named.call({ ...report, tool: "invented_tool" }), { kind: "invalid", code: "unbound_tool_calls" });
+  assert.deepEqual(await named.call({ ...report, tool: "invented_tool", toolCallIds: ["invented-call"] }), { kind: "invalid", code: "unbound_tool_calls" });
   assert.deepEqual(await named.call({ ...report, tool: "read_file", toolCallIds: ["invented-call"] }), { kind: "invalid", code: "unbound_tool_calls" });
   assert.deepEqual(await named.call({ ...report, tool: "read_file" }), { kind: "accepted", reportId: "report-call" });
 
   for (const catalog of [undefined, {}, [{}]]) assert.equal(decodeToolOpportunityEvidence({ reportId: "r", source: "model", assessment: report, executions: [], catalog }), undefined);
+  assert.equal(decodeToolOpportunityEvidence({ reportId: "r", source: "model", assessment: { ...report, tool: "invented_tool" },
+    executions: [], catalog: [] }), undefined, "an unknown label is never persisted as a claim about a mounted tool");
 
   const injected = fixture();
   assert.deepEqual(await injected.call({ ...report, catalog: [] }), { kind: "invalid", code: "invalid_opportunity" });
   assert.deepEqual(await injected.call({ ...report, task: { text: "forged user text" } }), { kind: "invalid", code: "invalid_opportunity" });
+});
+
+test("a suggested future name after unrelated file reads remains a genuine catalog-backed hypothesis", async () => {
+  const f = fixture();
+  f.runtime.captureCatalog!("turn", [binding]);
+  await f.runtime.port.observe({ turnId: "turn", beat: 1, failures: [], toolNames: ["read_file"],
+    executions: [{ tool: "read_file", toolCallId: "actual-read", execution: "returned" }] });
+
+  assert.deepEqual(await f.call({ ...report, tool: "structured-record-normalizer", toolCallIds: ["actual-read"] }),
+    { kind: "invalid", code: "unbound_tool_calls" });
+  assert.deepEqual(await f.call({ ...report, tool: "structured-record-normalizer" }), { kind: "accepted", reportId: "report-call" });
+
+  const plan = f.plan();
+  assert.equal(plan.opportunity?.assessment.tool, undefined);
+  assert.deepEqual(plan.opportunity?.executions, []);
+  assert.deepEqual(plan.trigger.evidenceRefs, ["opportunity:report-call"]);
+  assert.ok(plan.opportunity?.catalog);
+  await f.runtime.close();
 });
 
 test("host task text is bounded, source-bound and mandatory in planning while model need never supplies the missing oracle", async t => {
@@ -82,7 +102,7 @@ test("host task text is bounded, source-bound and mandatory in planning while mo
 
   f.runtime.captureCatalog!("turn", []);
   f.runtime.captureTask!("turn", text);
-  assert.equal((await f.call()).kind, "accepted");
+  assert.equal((await f.call({ ...report, tool: "structured-record-normalizer" })).kind, "accepted");
   const plan = f.plan(), task = plan.opportunity?.task;
   assert.ok(task);
   assert.equal(task.partial, true);
@@ -113,6 +133,7 @@ test("host task text is bounded, source-bound and mandatory in planning while mo
       context: async () => ({ availableTools: [], requirements: [] }), search: async () => { assert.fail("this decision needs no public search"); },
       evolve: async () => { assert.fail("a nomination is not execution authority"); }, plan: async context => {
         assert.deepEqual(context.requirements, requirements);
+        assert.equal(context.plan.opportunity?.assessment.tool, undefined);
         assert.deepEqual(context.groundedSamples, []);
         return { action: "defer", reason: "more_evidence", neededEvidence: ["External task cases"], rationale: "TEST ONLY", existingInsufficiency: "TEST ONLY",
           expectedBenefit: "hypothesis", constructionCost: "TEST ONLY", alternatives: [] };

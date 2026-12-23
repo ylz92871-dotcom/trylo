@@ -18,6 +18,7 @@ export type ExperienceContext = {
 export type ExperienceSelection = {
   /** This parent-task/expression unit settled business work before adoption. */
   readonly adoptionWindowClosed?: boolean;
+  readonly proactiveReadTrial?: true;
   readonly procedureStepIds?: readonly string[];
   readonly sourceVersionIds?: readonly string[];
   readonly versionId: string;

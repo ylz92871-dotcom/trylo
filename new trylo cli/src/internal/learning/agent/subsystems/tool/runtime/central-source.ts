@@ -1,16 +1,14 @@
 import type { BoardState } from "../../../../control/state.js";
 import type { LearningIssue } from "../../../../control/coordination-contract.js";
 import { contentHashOf } from "../../../../control/hash.js";
-import { isToolPipelineCounter } from "../domain/evolution/pipeline-lifetime.js";
+import { toolCentralSourceBinding, toolCentralStageRef } from "./central-stage-key.js";
 import { toolLearningFundingIdentity } from "../domain/evolution/funding-identity.js";
 import { planForJob, resultForJob } from "./pipeline-records.js";
 import { toolFundingOriginFromBoard } from "./tool-funding-origin.js";
-import { toolLearningInputFingerprint } from "./pipeline-planning.js";
 import { frozenToolRecipeForResult } from "./frozen-recipe.js";
 import { recipeForPlan } from "./pipeline-queue.js";
 import { pipelineFailure } from "./pipeline-assets.js";
-import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
-import { toolLearningJobId } from "../domain/evolution/pipeline.js";
+import { planVersionId, toolLearningJobId } from "../domain/evolution/pipeline.js";
 import type { CentralLearningSourceContext } from "../../../../control/source-context.js";
 import { readToolResearchLineage } from "../domain/evolution/research-lineage.js";
 
@@ -48,40 +46,41 @@ export function selectToolFocusedSource(state: BoardState, issue: LearningIssue 
     : pipelineFailure("tool_learning_source_mismatch", "The issue does not own this plan's original grant");
 }
 
-/** Current input excludes this issue's financial commitment: committing the offer
- * is not new semantic evidence. Worker wake-up still uses its original full fingerprint.
- */
+/** A native report's model claim for central discovery, separate from its task text and execution evidence. */
+export function readToolModelOpportunity(state: BoardState, issue: LearningIssue, workspaceId: string, centralScope: string) {
+  const source = selectToolFocusedSource(state, issue, workspaceId, centralScope);
+  if (!source.ok) return undefined;
+
+  const { job, jobId, plan } = source, opportunity = plan.opportunity;
+  if (opportunity?.source !== "model" || plan.researchOrigin !== undefined || plan.fundingOrigin !== undefined
+    || plan.trigger.action === "central_research" || job.observationId !== `opportunity:${opportunity.reportId}`) return undefined;
+
+  const { identity } = toolLearningFundingIdentity(plan);
+  const report = issue.reports.find(row => row.reportId === `tool-report:${identity}`);
+  if (report === undefined || !("subsystem" in report.source) || report.source.subsystem !== "tool" || report.source.versionId !== jobId
+    || !report.facts.includes(planVersionId(jobId)) || !report.evidenceRefs.includes(job.observationId)
+    || !plan.trigger.evidenceRefs.includes(job.observationId)) return undefined;
+
+  const { need, reason } = opportunity.assessment;
+  return { source: opportunity.source, need, reason };
+}
+
+/** The funded assignment and subsequent evidence check use one semantic identity. */
 export function toolCentralStageIdentity(state: BoardState, source: Extract<ReturnType<typeof selectToolFocusedSource>, { ok: true }>,
   mode: "manual" | "after_turn", modelRef: string, centralSourceContext?: CentralLearningSourceContext) {
   const frozen = frozenToolRecipeForResult(state, source.job, source.plan, resultForJob(state, source.jobId, source.job.attempt));
   if (!frozen.ok) return frozen;
 
   const selected = frozen.selected ?? recipeForPlan(state, source.plan);
-  const fingerprint = toolCentralSemanticFingerprint(state, source.plan);
-  const stageRef = `tool-stage:${source.jobId}:${source.job.attempt + 1}:${contentHashOf({ plan: source.plan, attempt: source.job.attempt, fingerprint,
-    ...(centralSourceContext === undefined ? {} : { centralSourceContext }),
-    recipeVersionId: selected?.versionId ?? null })}`;
+  const stageRef = toolCentralStageRef(state, source.plan, source.jobId, source.job.attempt, centralSourceContext, selected?.versionId ?? null);
   const policyRef = toolCentralPolicyRef(mode, modelRef);
   const sourceBindingRef = toolCentralSourceBinding(source.jobId, stageRef, policyRef);
 
   return { ok: true as const, stageRef, policyRef, sourceBindingRef };
 }
 
-export function toolCentralSemanticFingerprint(state: BoardState, plan: ToolLearningPlan): string {
-  const identity = toolLearningFundingIdentity(plan);
-  const semanticState = { ...state, centralLearningGrants: (state.centralLearningGrants ?? []).filter(grant => grant.issueId !== identity.issueId) };
-  return toolLearningInputFingerprint(semanticState, plan);
-}
-
 export function toolCentralPolicyRef(mode: "manual" | "after_turn", modelRef: string): string {
   return `tool-policy:${contentHashOf({ policy: "bounded-research-construction-v1", mode, modelRef })}`;
 }
 
-export function toolCentralSourceBinding(jobId: string, stageRef: string, policyRef: string): string {
-  return `tool-source:${contentHashOf({ jobId, stageRef, policyRef })}`;
-}
-
-export function toolCentralStageAttempt(stageRef: string) {
-  const match = /^tool-stage:(tool-learning_v1_[a-f0-9]{64}):([1-9][0-9]{0,9}):[a-f0-9]{64}$/.exec(stageRef);
-  return match === null || !isToolPipelineCounter(Number(match[2])) ? undefined : { jobId: match[1]!, attempt: Number(match[2]) };
-}
+export { toolCentralSemanticFingerprint, toolCentralSourceBinding, toolCentralStageAttempt } from "./central-stage-key.js";

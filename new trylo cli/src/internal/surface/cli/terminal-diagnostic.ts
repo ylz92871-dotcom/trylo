@@ -40,12 +40,23 @@ export const CONTINUE_RECORDED_WORK = "If this run was saved, continue in the sa
 export const FAILURE_ACTIONS: Readonly<Record<string, string>> = {
   auth: "no credential, or the provider rejected it: `trylo login --provider <family> --account <id>` to store one; a key from another host fails here too (`trylo auth list` shows the accounts)",
   rate_limit: "wait and retry; the provider is rate limiting",
+  rate_limit_window: "the provider's per-minute limit (requests or tokens) was reached; wait about a minute before retrying, or reduce the request size or switch models",
   quota: "usage allowance exhausted; wait until the reported reset or check the provider allowance",
+  quota_daily: "the provider's daily usage allowance was exhausted; wait for the daily reset or switch models or accounts",
+  api_key_quota_exceeded: "this API key reached its configured usage limit; raise or reset the key's limit in the provider console, or use another key",
+  provider_balance_insufficient: "the provider account has no remaining balance or resource pack; top up in the provider console",
+  provider_account_restricted: "the provider restricted this account (risk control or ban); appeal or contact provider support, or use another account",
+  provider_access_denied: "the provider refused access for this key or account (HTTP 403, not a malformed credential): check the key's permissions, allowed models, quota/balance and account status in the provider console",
+  provider_enrollment_required: "the provider requires this account to complete its developer-program enrollment before requests are accepted",
+  provider_model_not_enabled: "the selected model is not enabled for this API key or plan; enable the model for this key or choose another model",
   server: "retry later; the provider returned a server error",
   network: "check connectivity and the endpoint, then retry",
   timeout: "retry later, or point at a faster endpoint",
   protocol: "the provider sent a malformed stream; check the endpoint",
   invalid_request: "check --model, the endpoint and the request options; `trylo doctor` verifies the active connection",
+  request_too_large: "the request payload exceeded the endpoint or gateway size limit (often caused by large inline images or long history); reduce attached images or compact the conversation",
+  gateway_http_403: "an intermediate gateway or WAF returned an HTML 403 page instead of a provider JSON response; check endpoint access rules, proxy/WAF policies, or payload size",
+  provider_subscription_required: "check the subscription attached to the selected provider account",
   transport_fail: `the provider request failed; ${CONTINUE_RECORDED_WORK}`,
   sent_unacked: `the stream ended without a terminal event; ${CONTINUE_RECORDED_WORK}`,
   provider_error: `the stream ended without a finish; ${CONTINUE_RECORDED_WORK}`,
@@ -72,12 +83,23 @@ export const FAILURE_ACTIONS: Readonly<Record<string, string>> = {
 export const FAILURE_SUMMARIES: Readonly<Record<string, string>> = {
   auth: "The provider could not provide a final response because authentication failed.",
   rate_limit: "The provider could not provide a final response because requests are rate limited.",
+  rate_limit_window: "The provider rejected the request because its per-minute rate limit was reached before any response was produced.",
   quota: "The provider could not provide a final response because its usage allowance is exhausted.",
+  quota_daily: "The provider could not provide a final response because its daily usage allowance is exhausted.",
+  api_key_quota_exceeded: "The provider rejected the request because this API key reached its configured usage limit.",
+  provider_balance_insufficient: "The provider rejected the request because the account has no remaining balance or resource pack.",
+  provider_account_restricted: "The provider refused the request because this account is restricted.",
+  provider_access_denied: "The provider refused access for this API key or account with HTTP 403.",
+  provider_enrollment_required: "The provider refused the request because this account is not enrolled in the required program.",
+  provider_model_not_enabled: "The provider refused the request because the selected model is not enabled for this API key or plan.",
   server: "The provider could not provide a final response because its service failed.",
   network: "The provider could not provide a final response because its connection failed.",
   timeout: "The provider could not provide a final response before its request timed out.",
   protocol: "The provider could not provide a final response because its response or request preparation was invalid.",
   invalid_request: "The provider could not provide a final response because it rejected the request.",
+  request_too_large: "The provider or gateway rejected the request because its payload size exceeded the allowed limit.",
+  gateway_http_403: "An intermediate gateway rejected the request with HTTP 403 before the provider answered.",
+  provider_subscription_required: "The provider reports that this account has no active subscription for the selected plan.",
   provider_throw: "The provider could not provide a final response because its adapter failed.",
   provider_error: "The provider stopped without completing a final response.",
   sent_unacked: "The provider connection ended before the response was confirmed complete.",
@@ -88,6 +110,22 @@ export const FAILURE_SUMMARIES: Readonly<Record<string, string>> = {
   output_continuation_no_progress: "The continuation repeated its output without progress. The task remains unfinished.",
   effect_reconciliation_required: "An operation's final result remains unconfirmed. Further actions stopped to avoid repeating it.",
 };
+
+/** Refusal diagnostics whose fixed message head names the cause better than
+ * the error class alone. Their detail carries `; window=...` metadata after it. */
+const REFUSAL_DIAGNOSTIC_KEYS = new Set([
+  "api_key_quota_exceeded", "provider_balance_insufficient", "provider_account_restricted",
+  "provider_access_denied", "provider_enrollment_required", "provider_model_not_enabled",
+]);
+
+function specificDiagnosticKey(message: string): string | undefined {
+  if (message === "provider_subscription_required" || message === "gateway_http_403") return message;
+  if (/^request too large\b/i.test(message)) return "request_too_large";
+  const head = message.split(";", 1)[0]?.trim() ?? "";
+  if (head === "rate_limit_exceeded") return "rate_limit_window";
+  if (head === "quota_exceeded" && /(?:^|;\s*)window=daily(?=;|$)/.test(message)) return "quota_daily";
+  return REFUSAL_DIAGNOSTIC_KEYS.has(head) ? head : undefined;
+}
 
 /**
  * A turn that did not complete must say why. The terminal envelope carries the
@@ -104,8 +142,9 @@ export function terminalDiagnostic(payload: Record<string, unknown>): CliStreamE
   const cause = text(payload, "cause");
   const message = text(payload, "message");
   const code = errorClass || cause || reason;
-  const action =
-    FAILURE_ACTIONS[errorClass] ?? FAILURE_ACTIONS[cause] ?? FAILURE_ACTIONS[code] ?? FAILURE_ACTIONS[message] ?? "";
+  const specific = specificDiagnosticKey(message);
+  const action = specific !== undefined ? FAILURE_ACTIONS[specific] ?? ""
+    : FAILURE_ACTIONS[errorClass] ?? FAILURE_ACTIONS[cause] ?? FAILURE_ACTIONS[code] ?? FAILURE_ACTIONS[message] ?? "";
   // The adapter normalises known classes so `message` often equals the code;
   // repeating it would read as noise rather than as a diagnosis.
   const detail = message === code || message === "" ? cause : message;
@@ -113,7 +152,8 @@ export function terminalDiagnostic(payload: Record<string, unknown>): CliStreamE
   // as an action with no cause ("check --model…" and nothing else never says
   // WHAT failed, with which status). The code always leads, the provider
   // detail (`http_400`) follows when it adds something, the next step closes.
-  const summary = FAILURE_SUMMARIES[errorClass] ?? FAILURE_SUMMARIES[cause] ?? FAILURE_SUMMARIES[code];
+  const summary = specific !== undefined ? FAILURE_SUMMARIES[specific]
+    : FAILURE_SUMMARIES[errorClass] ?? FAILURE_SUMMARIES[cause] ?? FAILURE_SUMMARIES[code];
   const segments = [code];
 
   if (detail !== "" && detail !== code && !detail.startsWith(`${code}:`)) segments.push(detail);

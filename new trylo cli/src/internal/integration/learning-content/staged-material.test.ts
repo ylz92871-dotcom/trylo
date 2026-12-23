@@ -63,7 +63,7 @@ test("normal omitted source tail becomes a saved successor input, grounds new qu
     const sourceRef = sessionContentRecordRef(sessionId, source.sequence);
     const page = await stages.readMaterial({ stageRef: originalApply.stageRef, evidenceRef: sourceRef, start: 40000, maximumChars: 512 }, signal);
 
-    assert.ok(page.ok);
+    assert.ok(page.ok && page.record);
     assert.ok("next" in page && page.next, "reading deferred material must persist and return its successor preparation");
 
     if (!("next" in page) || !page.next) assert.fail("successor request missing");

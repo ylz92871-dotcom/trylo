@@ -35,7 +35,7 @@ test("native main instruction reads share one canonical-name interpretation", ()
 
   assert.equal(hermesSkillReadName({ name, arguments: { name: "alias", file_path: "references/check.md" } }, output), undefined);
 
-  for (const body of [{ success: false, name: "alias", content: "error" }, { success: true, name: "alias" }, { success: true, content: "missing identity" }]) {
+  for (const body of [{ success: true, name: "alias", content: "  " }, { success: false, name: "alias", content: "error" }, { success: true, name: "alias" }, { success: true, content: "missing identity" }]) {
     assert.equal(hermesSkillReadName({ name, arguments: { name: "alias" } }, JSON.stringify(body)), undefined);
   }
 });

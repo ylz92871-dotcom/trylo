@@ -112,4 +112,25 @@ describe('InputRequestCard (M4-E)', () => {
       outcome: { otherText: 'A short email' },
     });
   });
+
+  it('shows a single question header once and labels each question when several are asked', () => {
+    const view = render(<InputRequestCard message={requestMessage()} onRespond={vi.fn()} />);
+    expect(screen.getAllByText('Outcome')).toHaveLength(1);
+    view.unmount();
+
+    render(
+      <InputRequestCard
+        message={requestMessage({
+          questions: [
+            { id: 'scope', header: '范围', question: '先做哪几页？', options: [{ label: '封面', description: '' }] },
+            { id: 'style', header: '风格', question: '用什么风格？', options: [{ label: '克制', description: '' }] },
+          ],
+        })}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('2 个问题')).toBeTruthy();
+    expect(screen.getByText('范围')).toBeTruthy();
+    expect(screen.getByText('风格')).toBeTruthy();
+  });
 });

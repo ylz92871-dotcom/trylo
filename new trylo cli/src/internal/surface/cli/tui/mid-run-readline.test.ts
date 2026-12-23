@@ -251,7 +251,7 @@ test("what a turn never took comes back, and the prompt keeps reading after it",
       "the words the turn was handed and never took are handed back to the shell",
     );
     assert.ok(
-      said(step, "not delivered (the turn ended first): never asked for"),
+      said(step, "本轮已结束，未送达  never asked for"),
       "and the shell said on screen that they were not dropped",
     );
 
@@ -313,7 +313,7 @@ test("words typed during a cancelled turn come back, and the next turn can take 
     assert.deepEqual(asked, ["stop, do not do that"]);
     assert.deepEqual(cancelled.leftover, ["stop, do not do that"]);
     assert.ok(
-      said(cancelled, "not delivered (the turn ended first): stop, do not do that"),
+      said(cancelled, "本轮已结束，未送达  stop, do not do that"),
       "and the shell said the words were not dropped",
     );
 

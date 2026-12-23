@@ -3,13 +3,15 @@ import { workflowConditionKey } from "../domain/family.js";
 import { record, text, workflowFailure } from "../domain/trace-parse.js";
 import type { WorkflowLearningResult } from "../domain/trace-contracts.js";
 import type { WorkflowImprovementFeedback } from "../improvement/contracts.js";
-import { compileWorkflowImprovement, parseWorkflowImprovementFeedback, parseWorkflowOpportunity, parseWorkflowProcessTask, workflowImprovementReputation, workflowProcessMatches, workflowImprovementEditScope } from "../improvement/index.js";
+import { compileWorkflowImprovement, parseWorkflowImprovementFeedback, parseWorkflowOpportunity, parseWorkflowProcessTask,
+  workflowImprovementReputation, workflowProcessMatches, workflowImprovementEditScope, workflowOpportunityEvidenceError } from "../improvement/index.js";
 import { latestWorkflowImprovement, selectWorkflowImprovement, workflowImprovementHeads } from "./improvement-selection.js";
 import { workWorkflowImprovement } from "./improvement-worker.js";
 import type { WorkflowImprovementRuntimeOptions, WorkflowImprovementFunding, WorkflowImprovementOpportunityRecord, WorkflowImprovementDispatchPolicy } from "./improvement-contracts.js";
 import { workflowSettlementWithin } from "./improvement-cancellation.js";
 import { projectWorkflowImprovementFeedback } from "./improvement-feedback-evidence.js";
-import { workflowCorrectionAllows } from "./improvement-lineage.js";
+import { workflowCorrectionPolicy } from "./improvement-lineage.js";
+import { bindWorkflowFeedbackExecution } from "./feedback-integrity.js";
 import { bindWorkflowProcessEvidence } from "./improvement-process-evidence.js";
 import { boundWorkflowImprovementInventory } from "./improvement-inventory.js";
 
@@ -109,7 +111,7 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         const parent = latestWorkflowImprovement(current.value.view.versions, previous.record.opportunity);
         if (parent?.versionId !== previous.record.parentVersionId) return workflowFailure("workflow_resume_stale_parent", "New facts must nominate the current revision rather than replay an old parent");
 
-        if (!workflowCorrectionAllows(current.value.view.versions, current.value.view.opportunities, previous.record.opportunity, previous.record.parentVersionId)) {
+        if (!workflowCorrectionPolicy(current.value.view).allows(previous.record.opportunity, previous.record.parentVersionId)) {
           return workflowFailure("workflow_correction_pending", "A later correction owns this process revision");
         }
 
@@ -145,8 +147,16 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
 
       const previous = current.value.view.opportunities.filter(item => workflowProcessMatches(item.record.opportunity.task, opportunity.task)
         && workflowConditionKey(item.record.opportunity.task.conditions) === workflowConditionKey(opportunity.task.conditions));
-      if (previous.some(item => item.record.opportunity.opportunityId !== opportunity.opportunityId
-        && opportunity.evidenceRefs.every(ref => item.record.opportunity.evidenceRefs.includes(ref)))) {
+      const corrections = workflowCorrectionPolicy(current.value.view);
+      if (previous.some(({ record }) => {
+        const prior = record.opportunity;
+        if (prior.opportunityId === opportunity.opportunityId) return false;
+        // Removing a retracted assessment from a mixed correction changes the
+        // research question. Keep the remaining instruction on its own issue.
+        if (opportunity.trigger === "user_correction" && prior.trigger === "user_correction"
+          && prior.issueKey === opportunity.issueKey && prior.evidenceRefs.some(ref => corrections.retired.has(ref))) return false;
+        return opportunity.evidenceRefs.every(ref => prior.evidenceRefs.includes(ref));
+      })) {
         return workflowFailure("workflow_new_evidence_required", "The same evidence cannot fund another renamed learning attempt");
       }
 
@@ -156,10 +166,13 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         return workflowFailure("workflow_evidence_context_mismatch", "A feedback observation belongs to a different process contract");
       }
 
-      if (opportunity.trigger === "user_correction" && !source.some(item => item.kind === "user_input" || item.kind === "user_correction")
-        || opportunity.trigger === "repeated_inefficiency" && source.filter(item => !["context", "user_input"].includes(item.kind)).length < 2) {
-        return workflowFailure("improvement_trigger_unsupported", "The nomination trigger needs actual user input or repeated execution evidence");
-      }
+      const triggerEvidence = opportunity.trigger === "observed_execution" ? source.filter(item =>
+        current.value.observed.receipts.some(receipt => receipt.ref === item.ref && receipt.executionId === item.executionId
+          && receipt.tool !== "workflow_learning"
+          && (receipt.checkStatus === "failed" || receipt.outcome === "failed" ? item.kind === "tool_failure"
+            : receipt.outcome === "succeeded" && item.kind === "tool_success"))) : source;
+      const triggerError = workflowOpportunityEvidenceError(opportunity.trigger, triggerEvidence);
+      if (triggerError !== undefined) return workflowFailure("improvement_trigger_unsupported", triggerError);
 
       const parent = latestWorkflowImprovement(current.value.view.versions, opportunity);
 
@@ -172,12 +185,13 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         ...parent.artifact.proposal.diagnosis.supportingRefs, ...parent.artifact.proposal.diagnosis.counterEvidenceRefs,
         ...parent.artifact.proposal.changes.flatMap(item => item.evidenceRefs),
       ]);
-      const evidence = [...new Map([...(parent?.artifact.evidence.filter(item => parentRefs.has(item.ref) || item.kind === "user_correction")
+      const evidence = [...new Map([...(parent?.artifact.evidence.filter(item => !corrections.retired.has(item.ref)
+        && (parentRefs.has(item.ref) || item.kind === "user_correction"))
         .map(item => ({ ...item, sourceVersionId: item.sourceVersionId ?? parent.versionId })) ?? []),
         ...source].map(item => [item.ref, item])).values()];
       const input: WorkflowImprovementOpportunityRecord = { type: "workflow_improvement_opportunity", schemaVersion: 1, opportunity,
         evidence, ...(parent === undefined ? {} : { parentVersionId: parent.versionId }) };
-      if (opportunity.trigger !== "user_correction" && !workflowCorrectionAllows(current.value.view.versions, current.value.view.opportunities, opportunity, input.parentVersionId)) {
+      if (opportunity.trigger !== "user_correction" && !corrections.allows(opportunity, input.parentVersionId)) {
         return workflowFailure("workflow_correction_pending", "Resume or incorporate the outstanding correction before learning an older plan");
       }
 
@@ -230,8 +244,11 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
       if (policy?.ok && policy.value.kind === "deferred") return { ok: true, value: { status: "handoff_deferred", ...policy.value,
         note: "Continue the current business task; proposed improvements remain available for a later compatible handoff." } };
 
-      const selected = selectWorkflowImprovement(current.value.view, task.value, {
-        ...(typeof raw.versionId === "string" ? { versionId: raw.versionId } : {}), ...(typeof raw.issueKey === "string" ? { issueKey: raw.issueKey } : {}) });
+      const selection = {
+        ...(typeof raw.versionId === "string" ? { versionId: raw.versionId } : {}),
+        ...(typeof raw.issueKey === "string" ? { issueKey: raw.issueKey } : {}),
+      };
+      const selected = selectWorkflowImprovement(current.value.view, task.value, selection);
       if (selected === undefined) return { ok: true, value: { status: "not_applicable", ...inventory,
         applicability: workflowImprovementHeads(current.value.view).filter(item =>
           (raw.versionId === undefined || item.versionId === raw.versionId)
@@ -244,8 +261,8 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
           }),
         note: "No latest applicable workflow is ready. The listed process/required-condition mismatches explain applicability only, not permission or quality. Additional observed facts do not invalidate an otherwise matching procedure. Continue ordinary work; probe unknown premises and use real new mismatch evidence for a revision." } };
 
-      const reputation = workflowImprovementReputation(selected.artifact, current.value.view.feedback, selected.versionId, task.value);
-      const compiled = compileWorkflowImprovement(selected.artifact, task.value, undefined, reputation);
+      const { reputation } = selected;
+      const compiled = compileWorkflowImprovement(selected.artifact, task.value, undefined, reputation, selected.fragment);
       if (!compiled.ok) return compiled;
 
       // The store rechecks current governance atomically. A subsystem-local
@@ -255,7 +272,7 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         current.value.observed.watermark, callId, selected.versionId, task.value, raw.boundary])}`,
         versionId: selected.versionId, task: task.value, boundary: raw.boundary };
       const saved = await options.store.adopt({ type: "workflow_improvement_use", schemaVersion: 1,
-        use, sessionId: options.sessionId, afterSequence: current.value.observed.watermark }, at(), signal, revalidate);
+        use, sessionId: options.sessionId, afterSequence: current.value.observed.watermark }, at(), signal, revalidate, selection);
 
       if (callSignal?.aborted) return workflowFailure("cancelled", "The handoff was cancelled; inspect any already committed use");
 
@@ -297,29 +314,14 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
 
       if (current.value.view.feedback.some(item => item.useId === use.use.useId && item.userAssessment === undefined)) return workflowFailure("workflow_feedback_already_recorded", "A use has one immutable final model feedback; obtain a new use for later work");
 
-      const receipts = current.value.observed.receipts.filter(item => item.sequence > use.afterSequence);
-      let autoExecution: string | undefined;
+      const binding = bindWorkflowFeedbackExecution(current.value.observed, use, callId, String(raw.exposure), raw.evidenceRefs);
+      if (!binding.ok) return binding;
 
-      if (raw.evidenceRefs === undefined) {
-        const executions = [...new Set((current.value.observed.pendingHooks ?? []).filter(item => item.toolCallId === callId
-          && item.operation === "feedback" && item.useId === use.use.useId).map(item => item.executionId))];
-        if (executions.length !== 1) return workflowFailure("workflow_feedback_issuance_unavailable", "Automatic receipt binding requires this feedback call's unique durable workflow issuance");
-        autoExecution = executions[0]!;
+      const { receipts, refs, executionId, omittedEvidenceCount } = binding.value;
+      const followed = raw.followedStepIds;
+      if (followed.some(id => !artifact.artifact.proposal.procedure.steps.some(step => step.id === id))) {
+        return workflowFailure("workflow_feedback_unbound", "Feedback steps must belong to the frozen workflow version");
       }
-
-      const refs = raw.evidenceRefs === undefined ? [...new Set(receipts.filter(item => item.executionId === autoExecution
-        && item.tool !== "workflow_learning").map(item => item.ref))] : raw.evidenceRefs as string[];
-      if (raw.evidenceRefs === undefined && raw.exposure === "reported_used" && refs.length === 0) {
-        return workflowFailure("workflow_feedback_receipts_unavailable", "No post-adoption business receipt belongs to this actual feedback execution");
-      }
-
-      const followed = raw.followedStepIds as string[];
-      if (refs.some(ref => !receipts.some(item => item.ref === ref)) || followed.some(id => !artifact.artifact.proposal.procedure.steps.some(step => step.id === id))) {
-        return workflowFailure("workflow_feedback_unbound", "Feedback references must bind actual post-adoption receipts and frozen step IDs");
-      }
-
-      const executionIds = [...new Set(receipts.filter(item => refs.includes(item.ref)).map(item => item.executionId))];
-      if (executionIds.length > 1) return workflowFailure("workflow_feedback_execution_mismatch", "One attributed feedback must concern one real execution");
 
       let quality: WorkflowImprovementFeedback["quality"] = "unknown", comparison: WorkflowImprovementFeedback["comparison"];
       let processEvidence: NonNullable<WorkflowImprovementFeedback["processEvidence"]> = { kind: "unverified" };
@@ -332,7 +334,6 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         processEvidence = assessed.value.processEvidence ?? { kind: "unverified" };
       }
 
-      const executionId = autoExecution ?? executionIds[0] ?? current.value.observed.executionId;
       const parsed = parseWorkflowImprovementFeedback({ feedbackId: `workflow-feedback:${contentHashOf([options.sessionId,
         executionId, use.use.useId, callId])}`, ...use.use, executionId,
         exposure: raw.exposure, quality, processEvidence, evidenceRefs: refs, followedStepIds: followed, explanation: raw.explanation,
@@ -353,6 +354,7 @@ export function createWorkflowImprovementRuntime(options: WorkflowImprovementRun
         executionId: parsed.value.executionId, exposure: parsed.value.exposure, quality: parsed.value.quality,
         processEvidence: { kind: parsed.value.processEvidence?.kind ?? "unverified" },
         evidenceBinding: raw.evidenceRefs === undefined ? "host_execution_window" : "explicit_refs",
+        ...(omittedEvidenceCount === 0 ? {} : { omittedEvidenceCount }),
         evidenceCount: parsed.value.evidenceRefs.length, selfReportedStepCount: parsed.value.followedStepIds.length },
         reputation: workflowImprovementReputation(artifact.artifact, [...current.value.view.feedback, parsed.value], artifact.versionId, use.use.task) } } : saved;
     },

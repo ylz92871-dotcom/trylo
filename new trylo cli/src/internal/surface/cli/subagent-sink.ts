@@ -2,21 +2,21 @@ import type { SessionPort } from "../../ports/session.js";
 import { PROTOCOL_VERSION, type Envelope, type JsonObject } from "../../protocol/envelope.js";
 import { isSubagentObservation } from "../../protocol/subagent-observation.js";
 import type { SubagentEventSink } from "../../subagent/index.js";
-import { ExecutionProgressError } from "../../ports/execution-progress.js";
+import type { ProgressWriteOutcome } from "../../ports/execution-progress.js";
 
 export type SubagentJournalSink = {
   readonly onEvent: SubagentEventSink;
   readonly setRenderer: (renderer: { onEnvelope: (envelope: Envelope) => void }) => void;
-  readonly flush: () => Promise<void>;
+  readonly flush: () => Promise<ProgressWriteOutcome>;
 };
 
 /** End child lifecycles and persist their events before the parent stream closes. */
 export async function finishSubagentEvents(
   runtime: { cancelAll: () => Promise<void> } | undefined,
   sink: SubagentJournalSink,
-): Promise<void> {
+): Promise<ProgressWriteOutcome> {
   await runtime?.cancelAll();
-  await sink.flush();
+  return sink.flush();
 }
 
 export type SubagentJournalSinkOptions = {
@@ -113,9 +113,9 @@ class SubagentJournalAppender {
     }
   }
 
-  async flush(): Promise<void> {
+  async flush(): Promise<ProgressWriteOutcome> {
     while (this.writer !== undefined) await this.writer;
-    if (this.failureCode !== undefined) throw new ExecutionProgressError("subagent", this.failureCode);
+    return this.failureCode === undefined ? { ok: true } : { ok: false, code: this.failureCode };
   }
 }
 
@@ -158,8 +158,6 @@ export function createSubagentJournalSink(
     setRenderer: (renderer) => {
       currentRenderer = renderer;
     },
-    flush: async () => {
-      await appender?.flush();
-    },
+    flush: async () => appender === undefined ? { ok: true } : appender.flush(),
   };
 }

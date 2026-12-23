@@ -1,7 +1,7 @@
 import type { ProviderRecoveryHint } from "../../ports/provider.js";
 
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const QUOTA_CODES = new Set(["accountquotaexceeded", "quotaexceeded", "insufficient_quota"]);
+const QUOTA_CODES = new Set(["accountquotaexceeded", "quotaexceeded", "insufficient_quota", "quota_exhausted"]);
 
 export type QuotaFailureDiagnostic = { readonly message: string;
   readonly recovery?: Extract<ProviderRecoveryHint, { readonly kind: "at" }> };

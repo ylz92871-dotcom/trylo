@@ -1,7 +1,7 @@
 import type { CentralLearningOperation, CentralRuntimeMaterial, CentralRuntimeWorkResult } from "../../learning/central/runtime/contracts.js";
 import type { CentralRuntimeHistory } from "../../learning/central/runtime/records.js";
 import type { ReadFailureReceipt } from "../../learning/central/runtime/read-failure.js";
-import { canonicalReadAddress as address, readFailureReceipt } from "../../learning/central/runtime/read-failure.js";
+import { canonicalReadAddress as address, CENTRAL_READ_FAILURE_REASONS, readFailureReceipt } from "../../learning/central/runtime/read-failure.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
 import { CentralRuntimeSourceError } from "./runtime-source.js";
 import { CentralDeliberationError } from "./deliberation-contract.js";
@@ -10,7 +10,6 @@ import { readSessionContentAddress } from "../learning-content/sources/session-a
 
 type ReadOperation = Extract<CentralLearningOperation, { kind: "read" }>;
 
-const reasons = ["content_material_missing", "content_feedback_material_missing", "content_material_ambiguous"] as const;
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
 type Catalog = { readonly sessionId: string; readonly turnId: string; readonly lastSourceHash: string;
@@ -63,8 +62,10 @@ export function readOperationRefusal(input: { readonly scope: string; readonly o
   if (error instanceof CentralDeliberationError && (error.delivery !== "not_sent" || error.reservationId !== undefined
     || error.providerFailure !== undefined || error.receiptFailure !== undefined)) return undefined;
 
-  const reason = reasons.find(value => value === error.reason);
-  if (reason === undefined) return undefined;
+  const reason = CENTRAL_READ_FAILURE_REASONS.find(value => value === error.reason);
+  // A complete source lookup can definitively report a missing address. A
+  // deliberation error with the same prose does not prove that lookup ran.
+  if (reason === undefined || reason === "central_runtime_source_missing" && !(error instanceof CentralRuntimeSourceError)) return undefined;
 
   const requested = new Set(targets.map(row => row.address));
   const alternatives = [...new Set(input.operation.refs.flatMap(ref => {

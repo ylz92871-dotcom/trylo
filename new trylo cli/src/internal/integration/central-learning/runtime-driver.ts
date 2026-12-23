@@ -22,7 +22,7 @@ import { centralDeliveredSourceRefs, hasUnlistedCentralMaterial } from "./delibe
 import { CentralDeliberationError, isCentralDeliberationInputCapacity } from "./deliberation-contract.js";
 import { isCompleteCentralOutputCapacityRejection } from "./deliberation-output-diagnostics.js";
 import { recoverCentralOutputCapacityFailures } from "./runtime-output-capacity-recovery.js";
-import { readCentralActionRejection } from "./runtime-action-rejection.js";
+import { CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON, readCentralActionRejection } from "./runtime-action-rejection.js";
 import { centralActionCorrection } from "./runtime-action-correction.js";
 import { isCentralActionCorrectionOperation } from "./runtime-action-correction-identity.js";
 import { admissionRetirementFor, confirmsOriginalAdmission, semanticAdmissionMaterial, semanticAdmissionRef, unadmittedSemanticAttempt } from "./runtime-admission.js";
@@ -800,7 +800,8 @@ export function createCentralLearningDriver(options: CentralLearningDriverOption
           waiting = { ...waiting, completed: waiting.completed.map(row => row.operation.operationId === selected.operation.operationId
             ? { ...row, outcome: "failed" as const, publicResult: condition.reason === "provider_recovery_exhausted"
               ? "provider_recovery_exhausted：一次通信恢复仍遭拒绝或结果未知；当前等待真实provider或连接/账户条件改变，原root未知费用继续占用。"
-              : error instanceof CentralDeliberationError && error.delivery === "returned" && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics)
+              : error instanceof CentralDeliberationError && error.delivery === "returned" && error.reason === "central_deliberation_incomplete"
+                && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics, error.reason)
                 ? "中央操作已完整终止但输出容量用尽，没有可用语义决定；原reported费用保留，等待真实生成配置或研究输入改变。"
               : `中央操作明确失败：${condition.reason ?? failure.reason}；费用状态仍以原root收据为准。` } : row) };
         }
@@ -810,7 +811,7 @@ export function createCentralLearningDriver(options: CentralLearningDriverOption
         // A complete, charged length refusal may justify one larger actual cap
         // already authorized by this policy. It never retries the old call.
         if (error instanceof CentralDeliberationError && error.delivery === "returned"
-          && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics)
+          && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics, error.reason)
           && !isCentralOutputCapacityIncreaseOperation(input.scope, selected.operation) && options.enabled() && !input.signal.aborted) {
           const current = await ensureCentralLearningBudget({ ...options, allowance: input.configuration.allowance,
             authorizationRef: input.configuration.authorizationRef,
@@ -826,7 +827,7 @@ export function createCentralLearningDriver(options: CentralLearningDriverOption
         // active capability and one-operation fence before any reservation.
         if (error instanceof CentralDeliberationError && error.delivery === "returned"
           && (error.semanticRejection !== undefined || isActionableCentralChangeStructureRejection(error.structureRejection)
-            || error.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON)
+            || error.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON || error.reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON)
           && !isCentralActionCorrectionOperation(input.scope, selected.operation)
           && !isCentralOutputCapacityIncreaseOperation(input.scope, selected.operation) && options.enabled() && !input.signal.aborted) {
           const current = await ensureCentralLearningBudget({ ...options, allowance: input.configuration.allowance,
@@ -916,7 +917,7 @@ export function createCentralLearningDriver(options: CentralLearningDriverOption
         if (!(error instanceof CentralRuntimeBlocked)) throw error;
 
         let state = completeOperation(cursor.state, { intentId: intent.intentId, operation,
-          result: { outcome: "returned", publicResult: `原域明确交还，尚未执行：${error.reason}`, resultRefs: error.sourceRefs } });
+          result: { outcome: "returned", publicResult: `原域明确交还，尚未执行：${error.message}`, resultRefs: error.sourceRefs } });
 
         if (error.boundary !== "preparation") state = replaceIntent(state, { ...intent, continuation: { kind: "waiting", wait: {
           kind: error.boundary === "resources" ? "resources" : "facts", reason: error.reason, sourceRefs: error.sourceRefs } } });
@@ -980,7 +981,19 @@ export function createCentralLearningDriver(options: CentralLearningDriverOption
 
         return stateProgress(saved.state, Date.parse(options.now()));
       }
-    } else materials = [await options.execution.consult({ scope: input.scope, subject: intent.subject, allowance: operation.allowance, signal: input.signal })];
+    } else {
+      try { materials = [await options.execution.consult({ scope: input.scope, subject: intent.subject, allowance: operation.allowance, signal: input.signal })]; }
+      catch (error) {
+        if (input.signal.aborted || !options.enabled() || !(error instanceof CentralRuntimeBlocked)) throw error;
+
+        const result = { outcome: "returned" as const, publicResult: `数值咨询未能取得报价：${error.message}`,
+          resultRefs: error.sourceRefs };
+        const state = completeOperation(cursor.state, { intentId: intent.intentId, operation, result });
+        const saved = await save(cursor, state, "central_numerical_consultation_not_obtained", result.resultRefs);
+
+        return progress("ready", "central_numerical_consultation_not_obtained", [saved.stateRef, ...result.resultRefs]);
+      }
+    }
 
     const result = { outcome: "returned" as const,
       publicResult: `已完成${operation.kind}，公开材料保留原引用：${materials.map(row => row.ref).join(", ")}。`, resultRefs: materials.map(row => row.ref) };

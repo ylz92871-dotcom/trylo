@@ -10,6 +10,8 @@ import {
   toolResult,
 } from "./fakes.js";
 import { runTurn, type LoopPorts } from "./runner.js";
+import type { TranscriptItem } from "../protocol/transcript.js";
+import { compactionWiring } from "../surface/cli/compaction-wiring.js";
 
 /**
  * WP09.3 / L06 — classified recovery from provider budget rejections.
@@ -151,6 +153,68 @@ test("later prompt rejections can recover again after new work without a per-tur
   assert.equal(result.state.terminalReason, "completed");
   assert.equal(provider.requests.length, 8);
   assert.equal(result.compactions.length, 3);
+});
+
+test("a rejection on a view already inside the retention target shrinks progressively instead of nibbling boundaries", async () => {
+  const items: TranscriptItem[] = [{ kind: "user", sequence: 0, text: "Audit the layout." }];
+  for (let index = 0; index < 12; index++) {
+    items.push({ kind: "assistant_text", sequence: items.length, blockId: `text-${index}`, text: `Inspect slide ${index}.` });
+    items.push({ kind: "tool_call", sequence: items.length, toolCallId: `call-${index}`, name: "read_file", arguments: { path: `slide-${index}.png` } });
+    items.push({ kind: "tool_result", sequence: items.length, toolCallId: `call-${index}`, name: "read_file", output: `RESULT-${index}:` + "x".repeat(5_000), truncated: false, outcome: "succeeded" });
+  }
+  let requests = 0;
+  const provider: import("../ports/provider.js").ProviderPort = {
+    async *stream() {
+      requests += 1;
+      yield PROMPT_TOO_LONG;
+    },
+  };
+  const result = await runTurn({
+    profile: emptyProfileLoader(),
+    permission: createFakePermission("approved"),
+    tools: createFakeTools([]),
+    provider,
+    compaction: compactionWiring({ nowMs: 0, summarize: () => "SUMMARY-MARKER" }),
+  }, {
+    sessionId: "s-progressive", turnId: "t-progressive", correlationId: "c-progressive",
+    text: "Continue.", model: "fixture",
+    budget: { contextTokenLimit: 40_000, maxIterations: 8 },
+    resumedTranscript: items,
+  });
+
+  assert.equal(result.state.terminalReason, "failed");
+  assert.ok(requests <= 4, `progressive recovery must stop quickly, saw ${requests} requests`);
+  assert.ok(result.compactions.length <= 3);
+  assert.equal(
+    observationEnvelopes(result).some(envelope => envelope.payload["recovery"] === "compaction"),
+    true,
+    "the first recovery ran and shrank real history before the loop gave up",
+  );
+});
+
+test("an HTML gateway 413/403 payload rejection is reported as media_too_large and never starts compaction", async () => {
+  const provider = recordingProvider([
+    [{
+      type: "error",
+      class: "invalid_request",
+      retryable: false,
+      phase: "before_headers",
+      message: "request too large (gateway_http_403)",
+    }],
+  ]);
+  const compaction = createFakeCompaction({ summary: "SUMMARY-MARKER" });
+  const result = await runTurn(portsOf(provider.port, compaction), {
+    ...REQUEST,
+    budget: { maxIterations: 6, contextTokenLimit: 8_000 },
+  });
+
+  assert.equal(result.state.terminalReason, "failed");
+  assert.equal(provider.requests.length, 1, "a transport payload ceiling must not be replayed as prompt_too_long");
+  assert.equal(result.compactions.length, 0);
+  assert.equal(
+    observationEnvelopes(result).some(envelope => envelope.payload["reason"] === "media_too_large"),
+    true,
+  );
 });
 
 test("a media-too-large rejection is reported by name and never retried", async () => {

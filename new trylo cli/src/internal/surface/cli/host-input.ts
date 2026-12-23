@@ -71,6 +71,7 @@ export type TurnHostInput = {
   readonly subagentRouting?: import("../../ports/subagent-routing.js").SubagentRoutingPort;
   readonly checkLearning?: CheckLearningHost;
   readonly collaborationLearning?: { readonly choice?: import("./collaboration-options.js").CollaborationLearningOption | undefined;
+    readonly onToolRequestQueued?: (requestId: string) => Promise<void>;
     readonly legacyMethodScope?: string;
     readonly skillLearning?: NonNullable<import("./collaboration-personal-agent-wiring.js").PersonalAgentWiringInput["skillLearning"]>;
     readonly focusedLearning?: NonNullable<import("./collaboration-personal-agent-wiring.js").PersonalAgentWiringInput["focusedLearning"]>;
@@ -127,6 +128,16 @@ export type TurnHostInput = {
   readonly format: OutputFormat;
   readonly sink: CliSink;
   /**
+   * `--session-title` for a session just opened by this turn: summarize the
+   * first prompt into a short title with one tool-free auxiliary provider
+   * call. The event is emitted before `run_result`, and `onTitle` persists it.
+   * Absent means the title layer is never constructed.
+   */
+  readonly sessionTitle?: {
+    readonly prompt: string;
+    readonly onTitle: (title: string) => void;
+  };
+  /**
    * A cancellation the surface can raise while this turn is in flight (WP
    * `2026-09-16-WP-传统CLI-交付面收尾波` D3). Undefined means the turn cannot be
    * stopped from outside — every caller that has no interrupt source to listen
@@ -151,6 +162,8 @@ export type TurnHostInput = {
   readonly maxTokens?: number;
   /** Runtime-owned metering around the resolved provider; never a permission grant. */
   readonly providerGuard?: (provider: ProviderPort) => ProviderPort;
+  /** Governs task inference and its compaction; native learning owns its own grant. */
+  readonly taskProviderGuard?: (provider: ProviderPort) => ProviderPort;
   /** An explicitly funded/experimental stream may forbid internal HTTP retries. */
   readonly requestAttemptPolicy?: "single_request";
   /** The dollar ceiling and the pricing pair that makes it enforceable (WP09.3/L07). */

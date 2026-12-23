@@ -1,7 +1,7 @@
 import type { ReduceInput } from "../domain/input.js";
 import type { JsonObject } from "../protocol/envelope.js";
 import type { TranscriptItem } from "../protocol/transcript.js";
-import type { CompleteInputTokenObservation, ProviderEvent, ProviderUsage } from "../ports/provider.js";
+import type { CompleteInputTokenObservation, ProviderEvent, ProviderRecoveryHint, ProviderUsage } from "../ports/provider.js";
 import type { StreamPartial, StreamPartials } from "../protocol/stream-partial.js";
 import { emptyUsage } from "../ports/provider.js";
 import type { BudgetRejection } from "./budget-recovery.js";
@@ -88,6 +88,11 @@ export type StreamAccumulator = {
    * Undefined for every other failure shape.
    */
   budgetRejection?: BudgetRejection;
+  /**
+   * Provider rate-limit recovery window from a refusal before any response
+   * bytes arrived. Present only when resending the same request is safe.
+   */
+  rateLimitRecovery?: ProviderRecoveryHint;
 };
 
 export function createStreamAccumulator(startSequence: number): StreamAccumulator {
@@ -302,10 +307,15 @@ export function applyToolCallInvalid(
     name: event.name,
     message: event.message,
   });
-  // The reducer emits the failed journal event; this assembler owns the
+  // The reducer emits the request/result journal pair; this assembler owns the
   // closed conversation feedback. Both parsed and fragment paths use it once.
   const output = event.message.startsWith("invalid_arguments") ? event.message : `invalid_arguments:${event.message}`;
 
+  // The model did call a tool; only the arguments were unusable. Without this
+  // item the conversation contains a result whose call is missing, and both the
+  // provider transcript and failure projection lose the fact that a call was made.
+  acc.transcriptItems.push({ kind: "tool_call", sequence: acc.sequence++, toolCallId: event.toolCallId,
+    name: event.name, arguments: {} });
   acc.transcriptItems.push({ kind: "tool_result", sequence: acc.sequence++, toolCallId: event.toolCallId, name: event.name, output, truncated: false, outcome: "failed" });
 }
 

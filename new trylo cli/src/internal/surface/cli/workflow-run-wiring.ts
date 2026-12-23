@@ -1,4 +1,4 @@
-import path from "node:path";
+import { readWorkflowTaskFile } from "./workflow-task-file.js";
 import { createHash } from "node:crypto";
 import type { CliContext } from "./context.js";
 import type { RunScaffold } from "./run-command.js";
@@ -10,11 +10,11 @@ import { readWorkflowVersion } from "../../integration/workflow-learning/archive
 import { createWorkflowExecution } from "../../integration/workflow-learning/execution.js";
 import { commitWorkflowAdoption, commitWorkflowBudgetGrant, commitWorkflowCheckpointInvalidation, completeWorkflowAdoption, persistWorkflowInstanceFeedback, resolveLatestWorkflowInstance, workflowBudgetTrace, type WorkflowCheckpointInvalidation, type WorkflowBudgetGrant, type WorkflowRunAdoption, type WorkflowRunNomination } from "../../integration/workflow-learning/run-adoption.js";
 import { compileWorkflow, selectWorkflowPath } from "../../learning/domains/workflow/trace-learn.js";
-import { parseWorkflowTask } from "../../learning/domains/workflow/trace-parse.js";
 import { contentHashOf } from "../../learning/control/hash.js";
 import type { WorkflowTrace } from "../../learning/domains/workflow/trace-contracts.js";
 import { resolveInsideWorkspace } from "../../adapters/tools/shared/workspace.js";
 import { notifyCommittedCentralRuntimeForSource } from "./central-runtime-notify.js";
+import { emitWorkflowFeedback } from "./workflow-stream.js";
 
 function refusal(message: string): RunFailure { return fail(EXIT_CODES.CONFIG, message, "resume the frozen workflow context, or start a new session for a different workflow or allowance"); }
 
@@ -30,17 +30,9 @@ export async function openWorkflowRun(ctx: CliContext, options: RunCommandOption
   if (options.workflowVersion !== undefined || options.workflowTask !== undefined) {
     if (options.workflowVersion === undefined || options.workflowTask === undefined) return refusal("workflow version and task context are required together");
 
-    const raw = ctx.readFile(path.resolve(ctx.cwd, options.workflowTask));
-    if (raw === undefined) return refusal("workflow task context is unreadable");
-
-    let value: unknown;
-
-    try { value = JSON.parse(raw); } catch { return refusal("invalid_task_json: workflow task context must be valid JSON"); }
-
-    const task = parseWorkflowTask(value);
-    if (!task.ok) return refusal(`${task.code}: ${task.message}`);
-
-    nominated = { versionId: options.workflowVersion, task: task.value };
+    const task = readWorkflowTaskFile(ctx, options.workflowTask);
+    if ("exitCode" in task) return task;
+    nominated = { versionId: options.workflowVersion, task };
   }
 
   const latest = restored.value;
@@ -188,7 +180,7 @@ export async function openWorkflowRun(ctx: CliContext, options: RunCommandOption
     ...(budget.inputPricePerMTok === undefined ? {} : { inputPricePerMTok: budget.inputPricePerMTok }),
     ...(budget.outputPricePerMTok === undefined ? {} : { outputPricePerMTok: budget.outputPricePerMTok }),
     systemPromptAppend: [scaffold.systemPromptAppend, `Frozen workflow version ${adoption.versionId}. ${compiled.value}`,
-      `Durable workflow progress: ${JSON.stringify(execution.progress())}. Consume actual inputBindings from workflow_progress, not historical example filenames. After a check, call workflow_record_step immediately.`,
+      `Durable workflow progress: ${JSON.stringify(execution.progress())}. Consume actual inputBindings from workflow_progress. After a check, call workflow_record_step immediately with current input and output file paths. For a read-only validation, output is the validated file path.`,
     ].filter(value => value !== undefined).join("\n") };
 
   return { scaffold: prepared, tools: execution.tools, observe(event: import("../../protocol/envelope.js").Envelope) {
@@ -229,9 +221,9 @@ export async function openWorkflowRun(ctx: CliContext, options: RunCommandOption
         }
 
         onSnapshot?.(trace);
-        ctx.stderr(`workflow_feedback ${JSON.stringify({ workflowVersionId: adoption.versionId, sessionId: scaffold.sessionId,
+        emitWorkflowFeedback(ctx, { ...options, format: scaffold.format }, { workflowVersionId: adoption.versionId, sessionId: scaffold.sessionId,
           traceId: trace.traceId, collected: saved !== undefined, ...(saved === undefined ? {} : { feedbackVersionId: saved.value.versionId }),
-          outcome: trace.outcome, runState: trace.runState, checkpoints: trace.steps.length })}\n`);
+          outcome: trace.outcome, runState: trace.runState, checkpoints: trace.steps.length });
       } finally {
         if (saved?.ok) await notifyCommittedCentralRuntimeForSource(ctx, { workspaceRoot: scaffold.workspaceRoot,
           reason: "workflow_instance_feedback_committed", sourceRefs: [trace.traceId, saved.value.versionId] });

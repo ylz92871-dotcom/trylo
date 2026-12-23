@@ -132,7 +132,7 @@ async function runTask(session: SessionPort, runtime: Runtime, turnId: string, p
   const host: Parameters<typeof centralLearningTools>[0] = {
     focus: async () => ({ ok: false, reason: "not_selected_in_this_task" }), resume: async () => ({ ok: false, reason: "not_selected_in_this_task" }),
     beforeInspect: async () => {}, beforeTask: async original => runtime.withAutomaticReferences(original, maximumChars),
-    afterTask: async cancellation => { await runtime.refreshAdvisoryFeedback(cancellation); }, close: async () => {},
+    afterTask: async (_source, cancellation) => { await runtime.refreshAdvisoryFeedback(cancellation); }, close: async () => {},
 
     async command(args, cancellation, toolCallId) {
       if (args.operation === "read_advisory" && typeof args.ref === "string" && typeof args.version === "string") {

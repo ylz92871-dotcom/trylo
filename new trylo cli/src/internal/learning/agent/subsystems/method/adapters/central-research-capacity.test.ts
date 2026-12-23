@@ -154,7 +154,9 @@ async function fixture(wire: ReturnType<typeof controlledWire>, clock: ReturnTyp
   // Keep scheduler on a variable so the frozen implementation compiles too;
   // the red control must fail on observable capacity/lifecycle behavior.
   const port = createCentralMethodResearchExecution(options, original);
-  const prepare = () => port.prepare({ issueId: accepted.issueId, authorizedAllowance: allowance, operationAllowance }, signal);
+  const prepare = (operation = operationAllowance) => port.prepare({
+    issueId: accepted.issueId, authorizedAllowance: allowance, operationAllowance: operation,
+  }, signal);
   const quoted = await prepare();
   assert.ok(quoted.status === "ready");
   const beforeFund = await load(), focused = beforeFund.learningIssues!.find(row => row.issueId === accepted.issueId)!;
@@ -178,6 +180,22 @@ async function fixture(wire: ReturnType<typeof controlledWire>, clock: ReturnTyp
     await rm(root, { recursive: true, force: true });
   } };
 }
+
+test("local operation limits return actionable sizes without waiting for new facts or making a model request", async t => {
+  const wire = controlledWire(), f = await fixture(wire, manualClock());
+  t.after(() => f.close());
+  const before = await f.load();
+
+  const refused = await f.prepare({ ...operationAllowance, maxPromptChars: 64 });
+  assert.ok(refused.status === "unavailable", "the current envelope can be revised with the existing evidence");
+  assert.equal(refused.reason, "method_research_prompt_or_budget_boundary");
+  assert.ok("publicDetail" in refused && typeof refused.publicDetail === "string");
+  assert.match(refused.publicDetail, /prompt requires [1-9][0-9]{2,} characters; operation allows 64/u);
+  assert.match(refused.publicDetail, /estimated minimum total \d+, operation allows 32000/u);
+  assert.deepEqual(await f.load(), before);
+  assert.equal(wire.bodies.length, 0);
+  assert.equal((await f.prepare()).status, "ready");
+});
 
 test("funded method research sends its full grant capacity through normal OpenAI wire and continues on the same grant", async t => {
   const wire = controlledWire(), clock = manualClock(), f = await fixture(wire, clock), controller = new AbortController();
@@ -212,6 +230,8 @@ test("funded method research sends its full grant capacity through normal OpenAI
     "the complete system and user prompt consumes the original reservation before generation capacity is offered");
   assert.equal(sent.max_tokens + promptBytes + 256, 24000, "the configured context window bounds the actual wire capacity");
   assert.equal(insufficient.status, "waiting", "the full prompt must leave at least 256 tokens of output capacity");
+  assert.ok("publicDetail" in insufficient && typeof insufficient.publicDetail === "string");
+  assert.match(insufficient.publicDetail, /provider context allows 256/u);
   clock.advance(31000);
   assert.equal(wire.signals[0]!.aborted, false);
   clock.advance(100001);

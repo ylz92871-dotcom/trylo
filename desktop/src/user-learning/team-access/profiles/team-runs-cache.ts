@@ -13,7 +13,7 @@ import {
   type PersistableTeamRun,
 } from '../persist';
 import { isTeamRunOpen } from '../../../domain/team-run-lifecycle';
-import { commitTeamRuns, sameTeamRun, type TeamRunsStorage, type TeamRunMutation } from './team-runs-persistence';
+import { acceptsTeamRunMutation, commitTeamRuns, sameTeamRun, type TeamRunsStorage, type TeamRunMutation } from './team-runs-persistence';
 
 export type TeamHistoryMark = 'active' | 'past';
 
@@ -115,10 +115,13 @@ export async function loadTeamRunsForWorkspace(
         target.corrupted = true;
         return;
       }
-      // Events may arrive while disk is being read. Local mutations win.
-      const local = target.runs;
-      const localIds = new Set(local.map(run => run.id));
-      target.runs = [...parsed.runs.filter(run => !localIds.has(run.id)), ...local];
+      // Events may arrive while disk is being read. Rebase on the persisted history.
+      const merged = new Map(parsed.runs.map(run => [run.id, run]));
+      for (const run of target.runs) {
+        const mutation = target.pending.get(run.id) ?? { run };
+        if (acceptsTeamRunMutation(merged.get(run.id), mutation)) merged.set(run.id, run);
+      }
+      target.runs = [...merged.values()];
     } catch {
       // Fresh workspaces have no history file; keep any local event updates.
     } finally {
@@ -172,18 +175,21 @@ export async function upsertTeamRun(run: PersistableTeamRun, workspace?: string,
   if (!state) return;
   const currentGeneration = generation;
   const clean = toPersistableTeamRun(run);
+  const mutation = { run: clean,
+    ...(options?.onlyIfUnchanged ? { onlyIfUnchanged: toPersistableTeamRun(options.onlyIfUnchanged) } : {}) };
   const previous = state.runs.find(value => value.id === clean.id);
-  if (previous && (clean.updatedAt < previous.updatedAt || (previous.endedAt !== undefined && clean.endedAt === undefined))) return;
+  const identical = sameTeamRun(previous, clean);
+  if (!identical && (!acceptsTeamRunMutation(previous, mutation)
+    || (previous && !isTeamRunOpen(previous) && clean.updatedAt < previous.updatedAt))) return;
   // Rehydrating the same facts must not reorder tied terminal histories or
   // invalidate an in-flight inspection. Still retry persistence below: the
   // previous identical snapshot may have failed to reach disk.
-  if (!previous || JSON.stringify(toPersistableTeamRun(previous)) !== JSON.stringify(clean)) {
+  if (!identical) {
     state.runs = [...state.runs.filter((r) => r.id !== clean.id), clean];
     version += 1;
     emit();
   }
-  if (io?.storage) state.pending.set(clean.id, { version: ++state.mutationVersion, run: clean,
-    ...(options?.onlyIfUnchanged ? { onlyIfUnchanged: toPersistableTeamRun(options.onlyIfUnchanged) } : {}) });
+  if (io?.storage) state.pending.set(clean.id, { ...mutation, version: ++state.mutationVersion });
   // Initial reads may contain other conversations. Merge them before a full
   // file rewrite, including when this update arrived during that read.
   await state.loading;
@@ -214,7 +220,9 @@ export async function upsertTeamRun(run: PersistableTeamRun, workspace?: string,
         const previousById = new Map(state.runs.map(value => [value.id, value]));
         const merged = new Map(saved.runs.map(value => [value.id,
           sameTeamRun(previousById.get(value.id), value) ? previousById.get(value.id)! : value]));
-        for (const mutation of state.pending.values()) merged.set(mutation.run.id, mutation.run);
+        for (const pending of state.pending.values()) {
+          if (acceptsTeamRunMutation(merged.get(pending.run.id), pending)) merged.set(pending.run.id, pending.run);
+        }
         const runs = [...merged.values()];
         if (JSON.stringify(runs) !== JSON.stringify(state.runs)) { state.runs = runs; version += 1; emit(); }
         return;

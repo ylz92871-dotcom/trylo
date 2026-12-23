@@ -41,10 +41,10 @@ describe('composer-store drafts', () => {
     expect(addableRoles(twoWorkers)).toEqual(['reviewer', 'verifier']);
   });
 
-  it('second worker defaults to 动手 · 2 and cannot write', () => {
+  it('second worker defaults to 实施工程师 · 2 and cannot write', () => {
     const draft = addMember(blankCustomDraft('code'), 'worker');
     const extra = draft.members.filter((m) => m.baseRole === 'worker')[1]!;
-    expect(extra.displayName).toBe('动手 · 2');
+    expect(extra.displayName).toBe('实施工程师 · 2');
     expect(extra.overlay.disallowedTools).toEqual(expect.arrayContaining(['Edit', 'Write']));
   });
 
@@ -74,7 +74,7 @@ describe('composer-store drafts', () => {
     // remove worker → needs-a-worker reason
     const noWorker = removeMember(withGoal, withGoal.members[1]!.memberId);
     expect(startGate(noWorker, { composerLive: true, allowNoWorker: false }).reason)
-      .toBe('需要一个 Worker，或改用只审模板');
+      .toBe('需要一位实施工程师，或改用只审模板');
     // review-only drafts allow no worker
     expect(startGate(noWorker, { composerLive: true, allowNoWorker: true }).enabled).toBe(true);
   });

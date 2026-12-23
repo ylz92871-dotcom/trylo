@@ -6,10 +6,10 @@ import type { CliContext } from "./context.js";
 import type { RunScaffold } from "./run-command.js";
 import { tryloHome } from "./session-paths.js";
 import { centralRuntimeLaunchFor } from "./central-runtime-control.js";
+import { notifyCommittedCentralRuntimeForSource, notifyQueuedToolRequest, queueOfflineWake } from "./central-runtime-notify.js";
 import { isProviderWaitDescriptor, type ProviderWaitDescriptor } from "../../learning/central/runtime/provider-positive.js";
 
-/** A normal turn borrows the same owner, including when activation happened in an earlier process. */
-export async function openCentralRuntimeForTurn(ctx: CliContext, scaffold: RunScaffold, signal?: AbortSignal) {
+function centralRuntimeScopeForTurn(ctx: CliContext, scaffold: RunScaffold) {
   if (scaffold.centralLearningOnlyIssueId !== undefined || scaffold.centralRuntimePolicy === "pause" || scaffold.centralRuntimePolicy === "stop") return undefined;
 
   const homeRoot = path.resolve(ctx.cwd, tryloHome(ctx.homeDir, ctx.env));
@@ -18,8 +18,33 @@ export async function openCentralRuntimeForTurn(ctx: CliContext, scaffold: RunSc
   const requested = runtimeScopePaths(homeRoot, requestedRoot);
   // Only spellings with this mechanical key may accompany its read notifications.
   const sameKey = requested.scopeKey === primary.scopeKey;
-  const paths = sameKey ? requested : primary, stored = readRuntimeIntent(paths);
-  const sourceWorkspaceRoots = sameKey ? { sourceWorkspaceRoots: [requestedRoot] } : {};
+  return { paths: sameKey ? requested : primary, sourceWorkspaceRoots: sameKey ? { sourceWorkspaceRoots: [requestedRoot] } : {} };
+}
+
+const taskSourceWake = (sessionId: string, turnId: string) => ({ reason: "normal_task_source_committed",
+  sourceRefs: [sessionContentAddress({ sessionId, turnId })] });
+
+export async function notifyCentralRuntimeForCommittedTurn(ctx: CliContext, scaffold: RunScaffold, sessionId: string, turnId: string) {
+  const scope = centralRuntimeScopeForTurn(ctx, scaffold);
+  if (scope !== undefined) await notifyCommittedCentralRuntimeForSource(ctx, { workspaceRoot: scope.paths.workspaceRoot,
+    ...taskSourceWake(sessionId, turnId), ...scope.sourceWorkspaceRoots });
+}
+
+/** The tool outbox already committed each native job. Wake the same workspace owner even while the foreground continues. */
+export async function notifyCentralRuntimeForQueuedToolJobs(ctx: CliContext, scaffold: RunScaffold, jobIds: readonly string[]) {
+  if (jobIds.length === 0) return;
+  const scope = centralRuntimeScopeForTurn(ctx, scaffold);
+  if (scope === undefined) return;
+
+  for (const jobId of jobIds) await notifyQueuedToolRequest(ctx, scope.paths.workspaceRoot, jobId);
+}
+
+/** A normal turn borrows the same owner, including when activation happened in an earlier process. */
+export async function openCentralRuntimeForTurn(ctx: CliContext, scaffold: RunScaffold, signal?: AbortSignal) {
+  const scope = centralRuntimeScopeForTurn(ctx, scaffold);
+  if (scope === undefined) return undefined;
+
+  const { paths, sourceWorkspaceRoots } = scope, stored = readRuntimeIntent(paths);
   const warn = (reason: string) => ctx.stderr(`warning: ${reason}; original task remains available\n`);
 
   if (!stored.ok) {
@@ -62,8 +87,12 @@ export async function openCentralRuntimeForTurn(ctx: CliContext, scaffold: RunSc
     ...(configuration.thoughtMaxTokens === undefined ? {} : { thoughtMaxTokens: configuration.thoughtMaxTokens }),
 
     async afterTask(sessionId: string, turnId: string) {
-      const result = await attached.client.wake({ reason: "normal_task_source_committed",
-        sourceRefs: [sessionContentAddress({ sessionId, turnId })], ...sourceWorkspaceRoots });
+      const wake = { ...taskSourceWake(sessionId, turnId), ...sourceWorkspaceRoots };
+      const result = await attached.client.wake(wake);
+      if (!result.ok && (result.reason === "runtime_transport_unavailable" || result.reason === "runtime_stopping")) {
+        const deferred = queueOfflineWake(paths, wake);
+        if (deferred.ok && deferred.queued) return;
+      }
       if (!result.ok) warn(result.reason);
     },
 

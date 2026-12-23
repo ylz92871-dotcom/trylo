@@ -3,7 +3,9 @@ import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { AgentConversationSurface } from './AgentConversationSurface';
 import { ConversationPresentation } from './ConversationPresentation';
 import { Message } from './Message';
-import { mergeCodeApprovals } from './code-approval-messages';
+import { codeApprovalMessages, mergeCodeApprovals } from './code-approval-messages';
+import { parseControlFrame } from '../../host-adapter/control-protocol';
+import { CodePermissionRegistry } from '../../runtime/code-permission-registry';
 import { SurfaceHost } from '../../surfaces/SurfaceHost';
 import { FIXTURE_TEAM_RUN } from '../../surfaces/team/team-fixture';
 import { createTeamApprovalPresentation, TeamApprovalRequests } from '../../surfaces/team/run/TeamApprovalRequests';
@@ -42,6 +44,34 @@ function renderHost(messages: readonly ChatMessage[], options: {
 }
 
 describe('one approval presentation per live identity', () => {
+  it.each([
+    ['code', true], ['code', false], ['work', true], ['work', false],
+  ] as const)('%s shows a shell preview when an approval is restored (personal: %s)', async (surface, person) => {
+    const command = 'node --version';
+    const cwd = 'D:/Workspace/Console Lab';
+    const input = { command, cwd, steps: ['node check.mjs'] };
+    const frame = parseControlFrame({ type: 'control_request', request_id: 'shell', request: {
+      subtype: 'can_use_tool', tool_name: 'run_shell', input,
+      ...(!person ? { requester: { kind: 'subagent', taskId: 'task', executionId: 'execution',
+        teamRunId: FIXTURE_TEAM_RUN.id, memberId: 'member', displayName: '动手', role: 'worker' } } : {}),
+    } });
+    if (frame?.kind !== 'permission') throw new Error('Expected a CLI permission request');
+    const send = vi.fn(async () => true);
+    const registry = new CodePermissionRegistry({ onChange: () => undefined, send });
+    registry.handleControlFrame(frame, { processId: 'owner', projectKey: 'project', conversationId: 'conversation' });
+    expect(send).not.toHaveBeenCalled();
+
+    const live = codeApprovalMessages(registry.list(), 'project', 'conversation');
+    const view = renderHost(live, { surface, person });
+    expect(view.container.querySelector('.approval-card__command code')?.textContent)
+      .toBe(`${command}\n\n后续命令 1：\nnode check.mjs`);
+    expect(view.getByRole('group', { name: '工作目录' }).textContent).toContain(cwd);
+    expect(view.queryByText('run_shell 请求审批')).toBeNull();
+    if (!person) expect(view.getByText('申请成员：动手')).toBeTruthy();
+    await act(async () => fireEvent.click(view.getByRole('button', { name: '批准并继续' })));
+    expect(view.respond).toHaveBeenCalledWith('shell', true);
+  });
+
   it('keeps a current raw live request actionable when the same ID has settled history', async () => {
     const live = request();
     const historical = request({ status: 'approved', pendingRequest: undefined });

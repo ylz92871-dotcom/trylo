@@ -364,3 +364,45 @@ test("cancelled native review confirmation reaches the same funded issue and rem
   assert.equal(h.state().assets.length, 0);
   assert.equal(h.state().activations.length, 0);
 });
+
+test("temporarily unavailable native review releases its unsent claim and can resume the same grant", async () => {
+  for (const reasonCode of ["SINGLE_FLIGHT", "SOURCE_NOT_SETTLED"]) {
+    const h = memory(), service = serviceFor(h), reported = await service.report({
+      sourceRef: "native:" + reasonCode, taskId: "text", facts: ["Exact source"], evidenceRefs: ["journal:text"],
+    });
+    assert.ok(reported.ok);
+    const act = async (action: import("../../../../control/coordination-contract.js").CoordinationAction) => {
+      const updated = await h.board.apply({ type: "coordinate_learning", commandId: "fixture:" + action.kind, issuedAt: NOW, action });
+      assert.ok(updated.ok);
+      return updated.state;
+    };
+
+    const issueId = reported.issue.issueId;
+    const focused = await act({ kind: "decide", issueId, expectedRevision: reported.issue.revision,
+      decision: "focused_learning", reason: "Review a known source.", sourceRefs: ["journal:text"] });
+    const budget = await act({ kind: "open_budget", expectedSequence: focused.sequence, budget: { schemaVersion: 1,
+      budgetId: "root", scope, unit: "total_model_tokens", limits: { tokens: 30_000, calls: 8, steps: 8 }, authorizationRef: "authorized" } });
+    const funded = await act({ kind: "fund", domain: "skill", issueId, expectedRevision: focused.learningIssues![0]!.revision,
+      grantId: "native-grant", budgetId: "root", expectedSequence: budget.sequence, authorizationRef: "authorized", planRef: "plan", allowance });
+    const expectedIssueRevision = funded.learningIssues![0]!.revision;
+    const signal = new AbortController().signal;
+
+    const blocked = await service.run({ issueId, expectedGrantId: "native-grant", expectedIssueRevision, signal,
+      worker: async () => skillReviewWorkResult({ status: "skipped", reasonCode }) });
+
+    assert.ok(blocked.ok);
+    assert.equal(blocked.status, "idle");
+    assert.equal(h.state().jobs[0]?.state, "queued");
+    assert.equal(h.state().centralLearningGrants?.[0]?.status, "open");
+    assert.equal(h.state().centralLearningGrants?.[0]?.claim, undefined);
+    assert.deepEqual(h.state().centralLearningGrants?.[0]?.reservations, []);
+
+    const resumed = await service.run({ issueId, expectedGrantId: "native-grant", expectedIssueRevision, signal,
+      worker: async () => skillReviewWorkResult({ status: "no_learning", candidateId: "settled-review" }) });
+
+    assert.ok(resumed.ok);
+    assert.equal(resumed.status, "completed");
+    assert.equal(h.state().centralLearningGrants?.length, 1);
+    assert.equal(h.state().jobs[0]?.attempt, 2);
+  }
+});

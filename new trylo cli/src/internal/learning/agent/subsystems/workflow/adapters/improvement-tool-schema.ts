@@ -1,4 +1,5 @@
 import type { JsonObject } from "../../../../../protocol/envelope.js";
+import { WORKFLOW_BUSINESS_TRIGGERS } from "../improvement/contracts.js";
 
 const text = { type: "string", minLength: 1, maxLength: 4096 };
 const texts = { type: "array", maxItems: 32, uniqueItems: true, items: text };
@@ -37,7 +38,7 @@ export const WORKFLOW_IMPROVEMENT_PARAMETERS: JsonObject = {
       description: "Actual JSON object, never a JSON-encoded string. context: {} for inventory, or task+boundary for adoption (optional versionId/issueKey). opportunity: issueKey+task+trigger+problem+desiredOutcome+nonempty evidenceRefs; alternatively only resumeOpportunityId. feedback: useId+exposure+followedStepIds+explanation, optional evidenceRefs. Do not mix operation fields.",
       properties: {
         task, boundary: text, versionId: text, issueKey: text,
-        trigger: { type: "string", enum: ["repeated_inefficiency", "user_correction"] },
+        trigger: { type: "string", enum: [...WORKFLOW_BUSINESS_TRIGGERS] },
         problem: text, desiredOutcome: text, evidenceRefs: texts,
         affectedStepIds: {
           type: "array", minItems: 1, maxItems: 8, uniqueItems: true, items: text,

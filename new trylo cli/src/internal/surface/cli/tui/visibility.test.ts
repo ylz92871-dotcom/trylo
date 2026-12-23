@@ -67,7 +67,7 @@ test("a truncated result is marked as truncated", () => {
     { type: "tool_use", toolCallId: "c1", name: "run_shell" },
     { type: "tool_result", toolCallId: "c1", status: "ok", output: "many lines", truncated: true },
   ]);
-  assert.match(plain(frame), /truncat/i);
+  assert.match(plain(frame), /输出已截断/);
 });
 
 test("a long tool output is folded to a few lines instead of flooding the screen", () => {
@@ -79,7 +79,7 @@ test("a long tool output is folded to a few lines instead of flooding the screen
   const shown = plain(frame).split("\n").filter((line) => line.includes("line "));
 
   assert.equal(shown.length <= 6, true, `${shown.length} output lines were rendered`);
-  assert.match(plain(frame), /more/i, "a folded output says how much is hidden");
+  assert.match(plain(frame), /另有 55 行.*\/details/, "a folded output says how much is hidden");
 });
 
 test("different tones render as different bytes", () => {
@@ -275,7 +275,7 @@ test("a running turn shows it is alive", () => {
     return plain(frame).split("\n").filter((line) => line.length > 0).at(-1) ?? "";
   };
 
-  assert.match(bar(0), /running/);
+  assert.match(bar(0), /运行中/);
   // The glyph must change: a screen that never changes reads as a hung
   // process, which is why people press ctrl-c on turns that are still working.
   assert.notEqual(bar(0), bar(1), "the spinner does not move");
@@ -288,7 +288,7 @@ test("a long reasoning block is folded once it is finished", () => {
   let state = reduceTuiEvent(emptyTuiState(FACTS), { type: "reasoning_start", redacted: false });
 
   for (const at of [0, 1, 2, 3, 4, 5, 6]) {
-    state = reduceTuiEvent(state, { type: "reasoning_delta", text: `思考第 ${at} 步` });
+    state = reduceTuiEvent(state, { type: "reasoning_delta", text: `${at ? "\n" : ""}思考第 ${at} 步` });
   }
 
   assert.equal(state.lines.length, 7, "thinking still streams while it happens");
@@ -296,14 +296,14 @@ test("a long reasoning block is folded once it is finished", () => {
   const texts = state.lines.map((line) => line.text);
 
   assert.equal(texts.length, 3, `folded to ${texts.length} lines`);
-  assert.match(texts.at(-1) ?? "", /5 more lines/, "the hidden reasoning is counted, not dropped");
+  assert.match(texts.at(-1) ?? "", /已折叠 5 行/, "the hidden reasoning is counted, not dropped");
   assert.match(texts[0] ?? "", /思考第 0 步/);
 });
 
 test("a short reasoning block is left alone", () => {
   let state = reduceTuiEvent(emptyTuiState(FACTS), { type: "reasoning_start", redacted: false });
   state = reduceTuiEvent(state, { type: "reasoning_delta", text: "只两步" });
-  state = reduceTuiEvent(state, { type: "reasoning_delta", text: "够了" });
+  state = reduceTuiEvent(state, { type: "reasoning_delta", text: "\n够了" });
   state = reduceTuiEvent(state, { type: "reasoning_end" });
   assert.equal(state.lines.length, 2, "short thinking must not be folded");
 });
@@ -372,5 +372,5 @@ test("a user line and a system line are told apart without colour too", () => {
   const warning = body.find((line) => line.includes("usage_unreported")) ?? "";
 
   assert.match(user, /^>/, "the user's own line has no marker");
-  assert.match(warning, /warning/i);
+  assert.match(warning, /警告.*usage_unreported.*provider returned no usage/);
 });

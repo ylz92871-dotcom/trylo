@@ -90,8 +90,10 @@ export function isRuntimeReply(value: unknown): value is CentralRuntimeReply {
     : value.ok === false && text(value.reason, 256));
 }
 
+export const MAX_RUNTIME_WAKE_REFS = 32;
+
 export function runtimeRefs(value: unknown): value is readonly string[] {
-  return list(value, 0, 32) && Object.keys(value).length === value.length && value.every(ref => text(ref, 512));
+  return list(value, 0, MAX_RUNTIME_WAKE_REFS) && Object.keys(value).length === value.length && value.every(ref => text(ref, 512));
 }
 
 export const MAX_RUNTIME_SOURCE_WORKSPACE_ROOTS = 32;

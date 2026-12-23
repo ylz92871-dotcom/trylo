@@ -9,10 +9,27 @@ import type { ProviderMessage, ProviderPort, ProviderForkOptions } from "../../p
 import { resolveInsideWorkspace } from "../tools/shared/workspace.js";
 import { checkImageBytes } from "./image-guard.js";
 import type { ImageReferenceAccess } from "../../ports/image-reference-access.js";
+import {
+  estimatedImageWireBytes,
+  isPayloadTooLargeEvent,
+  keepsNewestImages,
+  knownEndpointPayloadLimitBytes,
+  nextReducedPayloadLimit,
+  planHistoricalImageBudget,
+  type HistoricalImagePlan,
+} from "./image-reference-budget.js";
+
+export type ImageReferenceProviderOptions = {
+  readonly endpoint?: string;
+  /** Funded single-request policies disable automatic pre-headers retries. */
+  readonly allowPayloadRetry?: boolean;
+};
 
 class ImageReferenceFailure extends Error {
   constructor(readonly code: string) { super(code); }
 }
+
+const PAYLOAD_OMITTED_NOTICE = "\n[Historical image snapshot omitted to fit the provider request size limit (historical_image_omitted_payload_limit). The earlier image was not re-attached in this request; continue using available context. Only if needed for the current task, use view_image under current permissions to inspect the current file as a new observation. Do not repeatedly call view_image just to re-attach historical images.]";
 
 /** Rehydrate only the exact workspace bytes validated by view_image. Reading
  * through a bounded handle and real paths prevents a saved reference becoming
@@ -67,17 +84,50 @@ function historicalFailure(error: unknown): string | undefined {
   return undefined;
 }
 
-async function hydrate(root: string, message: ProviderMessage, signal: AbortSignal, delivery: "current" | "historical", access?: ImageReferenceAccess): Promise<ProviderMessage> {
-  if (message.imageReferences === undefined) return message;
+type HydrateMessageResult = {
+  readonly message: ProviderMessage;
+  readonly hydratedHistoricalCount: number;
+  readonly hydratedHistoricalWireBytes: number;
+  readonly firstHydratedHistoricalWireBytes: number | undefined;
+};
+
+async function hydrate(
+  root: string,
+  message: ProviderMessage,
+  messageIndex: number,
+  signal: AbortSignal,
+  delivery: "current" | "historical",
+  plan: HistoricalImagePlan,
+  access?: ImageReferenceAccess,
+): Promise<HydrateMessageResult> {
+  if (message.imageReferences === undefined) {
+    return { message, hydratedHistoricalCount: 0, hydratedHistoricalWireBytes: 0, firstHydratedHistoricalWireBytes: undefined };
+  }
 
   if (!isImageReferences(message.imageReferences)) throw new ImageReferenceFailure("image_reference_invalid");
 
   const attachments = [...message.attachments ?? []];
   const missing = new Set<string>();
+  let omittedForPayload = false;
+  let hydratedHistoricalCount = 0;
+  let hydratedHistoricalWireBytes = 0;
+  let firstHydratedHistoricalWireBytes: number | undefined;
 
-  for (const reference of message.imageReferences) {
-    try { attachments.push(await loadImage(root, reference, signal, access)); }
-    catch (error) {
+  for (const [refIndex, reference] of message.imageReferences.entries()) {
+    if (delivery === "historical" && !plan.allowedHistoricalKeys.has(`${messageIndex}:${refIndex}`)) {
+      omittedForPayload = true;
+      continue;
+    }
+
+    try {
+      attachments.push(await loadImage(root, reference, signal, access));
+      if (delivery === "historical") {
+        const wireBytes = estimatedImageWireBytes(reference.bytes);
+        hydratedHistoricalCount += 1;
+        hydratedHistoricalWireBytes += wireBytes;
+        if (firstHydratedHistoricalWireBytes === undefined) firstHydratedHistoricalWireBytes = wireBytes;
+      }
+    } catch (error) {
       const code = historicalFailure(error);
       if (delivery === "current" || signal.aborted || code === undefined) throw error;
       missing.add(code);
@@ -87,44 +137,105 @@ async function hydrate(root: string, message: ProviderMessage, signal: AbortSign
   const { imageReferences: _references, ...plain } = message;
   // This is model context about an earlier version, not a per-turn UI warning.
   // A fresh observation cannot stand in for a snapshot whose bytes are unknown.
-  const notice = missing.size === 0 ? "" : `\n[Historical image snapshot unavailable (${[...missing].join(", ")}). The earlier image version could not be reloaded; this does not prove the current file is missing. The current file is not the historical snapshot. Continue using available context. Only if needed for the current task, use view_image under current permissions to inspect the current file as a new observation. Do not repeatedly call view_image just to repair unavailable history, and do not present current bytes as the earlier snapshot.]`;
+  const unavailableNotice = missing.size === 0 ? "" : `\n[Historical image snapshot unavailable (${[...missing].join(", ")}). The earlier image version could not be reloaded; this does not prove the current file is missing. The current file is not the historical snapshot. Continue using available context. Only if needed for the current task, use view_image under current permissions to inspect the current file as a new observation. Do not repeatedly call view_image just to repair unavailable history, and do not present current bytes as the earlier snapshot.]`;
+  const payloadNotice = omittedForPayload ? PAYLOAD_OMITTED_NOTICE : "";
 
-  return { ...plain, content: plain.content + notice, ...(attachments.length === 0 ? {} : { attachments }) };
+  return {
+    message: { ...plain, content: plain.content + unavailableNotice + payloadNotice, ...(attachments.length === 0 ? {} : { attachments }) },
+    hydratedHistoricalCount,
+    hydratedHistoricalWireBytes,
+    firstHydratedHistoricalWireBytes,
+  };
 }
 
 /** Composition-only adapter: all wire families receive their existing image
  * attachment contract. Text-only requests and native continuation ownership
  * remain with the underlying provider.
  */
-export function withImageReferences(provider: ProviderPort, workspaceRoot: string, access?: ImageReferenceAccess): ProviderPort {
+export function withImageReferences(
+  provider: ProviderPort,
+  workspaceRoot: string,
+  access?: ImageReferenceAccess,
+  options?: ImageReferenceProviderOptions,
+): ProviderPort {
+  const allowPayloadRetry = options?.allowPayloadRetry !== false;
+  let maxPayloadBytes = knownEndpointPayloadLimitBytes(options?.endpoint);
+
   return {
     ...(provider.inputBindingDigest === undefined ? {} : { inputBindingDigest: request => provider.inputBindingDigest!(request) }),
     ...(provider.prepareRequest === undefined ? {} : { prepareRequest: (request, signal) => provider.prepareRequest!(request, signal) }),
     ...(provider.fork === undefined ? {} : {
-      fork: (messages: ReadonlyArray<ProviderMessage> | undefined, options?: ProviderForkOptions) =>
-        withImageReferences(provider.fork!(messages, options), workspaceRoot, access),
+      fork: (messages: ReadonlyArray<ProviderMessage> | undefined, forkOptions?: ProviderForkOptions) =>
+        withImageReferences(provider.fork!(messages, forkOptions), workspaceRoot, access, options),
     }),
     ...(provider.continuation === undefined ? {} : { continuation: provider.continuation }),
     ...(provider.responseFormats === undefined ? {} : { responseFormats: provider.responseFormats }),
     async *stream(request, signal) {
-      let messages: ProviderMessage[];
+      let newest = request.messages.length - 1;
+      while (request.messages[newest]?.role === "system") newest--;
+      const protectNewest = keepsNewestImages(request.messages[newest]);
 
-      try {
-        messages = [];
-        let newest = request.messages.length - 1;
+      // Strict monotonic bound: each reactive retry must hydrate fewer historical images.
+      let lastAttemptHydratedCount = Number.POSITIVE_INFINITY;
 
-        while (request.messages[newest]?.role === "system") newest--;
+      for (;;) {
+        const plan = planHistoricalImageBudget(request, newest, maxPayloadBytes);
+        let messages: ProviderMessage[];
+        let hydratedHistoricalCount = 0;
+        let hydratedHistoricalWireBytes = 0;
+        let oldestHydratedWireBytes = 0;
 
-        for (const [index, message] of request.messages.entries()) {
-          messages.push(await hydrate(workspaceRoot, message, signal, index === newest ? "current" : "historical", access));
+        try {
+          messages = [];
+
+          for (const [index, message] of request.messages.entries()) {
+            const hydrated = await hydrate(workspaceRoot, message, index, signal,
+              index === newest && protectNewest ? "current" : "historical", plan, access);
+            messages.push(hydrated.message);
+            if (hydrated.firstHydratedHistoricalWireBytes !== undefined && hydratedHistoricalCount === 0) {
+              oldestHydratedWireBytes = hydrated.firstHydratedHistoricalWireBytes;
+            }
+            hydratedHistoricalCount += hydrated.hydratedHistoricalCount;
+            hydratedHistoricalWireBytes += hydrated.hydratedHistoricalWireBytes;
+          }
+        } catch (error) {
+          yield { type: "error", class: signal.aborted ? "cancelled" : "invalid_request", retryable: false,
+            phase: "before_headers", message: error instanceof ImageReferenceFailure ? error.code : "image_reference_unavailable" };
+          return;
         }
-      } catch (error) {
-        yield { type: "error", class: signal.aborted ? "cancelled" : "invalid_request", retryable: false,
-          phase: "before_headers", message: error instanceof ImageReferenceFailure ? error.code : "image_reference_unavailable" };
-        return;
-      }
 
-      yield* provider.stream({ ...request, messages }, signal);
+        let sawNonError = false;
+        let retryWithSmallerBudget = false;
+
+        for await (const event of provider.stream({ ...request, messages }, signal)) {
+          if (
+            !sawNonError
+            && allowPayloadRetry
+            && !signal.aborted
+            && hydratedHistoricalCount > 0
+            && hydratedHistoricalCount < lastAttemptHydratedCount
+            && isPayloadTooLargeEvent(event)
+          ) {
+            const reduced = nextReducedPayloadLimit({
+              baseBytes: plan.baseBytes,
+              hydratedCount: hydratedHistoricalCount,
+              hydratedWireBytes: hydratedHistoricalWireBytes,
+              oldestHydratedWireBytes,
+            });
+            if (reduced !== undefined) {
+              lastAttemptHydratedCount = hydratedHistoricalCount;
+              maxPayloadBytes = maxPayloadBytes === undefined ? reduced : Math.min(maxPayloadBytes, reduced);
+              retryWithSmallerBudget = true;
+              break;
+            }
+          }
+
+          if (event.type !== "error") sawNonError = true;
+          yield event;
+        }
+
+        if (!retryWithSmallerBudget) return;
+      }
     },
   };
 }

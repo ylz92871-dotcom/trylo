@@ -103,7 +103,8 @@ test("a returned agenda body survives hot-state pressure and reaches its origina
   assert.equal(investments, 1);
 });
 
-test("an empty agenda persists one original bounded read across restart before grounding a purpose and does not self-excite on a refused address", async t => {
+for (const refusalReason of ["content_material_ambiguous", "central_runtime_source_missing"] as const)
+test(`an agenda restores original reads and fences ${refusalReason} across restart`, async t => {
   const parent = testScratchPath("central-agenda-read-tests");
   await mkdir(parent, { recursive: true });
   const boardRoot = await mkdtemp(path.join(parent, "case-")), drivers: ReturnType<typeof createCentralLearningDriver>[] = [];
@@ -162,7 +163,7 @@ test("an empty agenda persists one original bounded read across restart before g
       assert.equal(collect, true);
       assert.equal(maximumChars, 1024);
       sourceReads.push({ refs: [...refs], maximumChars });
-      if (refs.length === 1 && refs[0] === refusedRead.refs[0]) throw new CentralRuntimeSourceError("content_material_ambiguous");
+      if (refs.length === 1 && refs[0] === refusedRead.refs[0]) throw new CentralRuntimeSourceError(refusalReason);
       assert.deepEqual(refs, firstRead.refs);
       assert.ok(body.text.length <= maximumChars);
       return [body];
@@ -290,7 +291,7 @@ test("an empty agenda persists one original bounded read across restart before g
   assert.equal(failure.outcome, "failed");
   assert.equal(pendingRead(refused.state), undefined);
   assert.ok((refused.history.readFailures ?? []).length > 0);
-  assert.equal(JSON.parse(failure.publicResult).reason, "content_material_ambiguous");
+  assert.equal(JSON.parse(failure.publicResult).reason, refusalReason);
 
   for (let index = 0; index < 2; index += 1) assert.equal((await resumed.drive(nextInput)).state, "waiting");
 

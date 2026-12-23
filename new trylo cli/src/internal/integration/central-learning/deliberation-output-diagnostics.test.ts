@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PROVIDER_FINISH_REASONS } from "../../ports/provider.js";
-import { classifyCentralToolArguments, isCentralDeliberationOutputDiagnostics,
+import { classifyCentralToolArguments, isCentralDeliberationOutputDiagnostics, isCompleteCentralOutputCapacityRejection,
   type CentralDeliberationOutputDiagnostics } from "./deliberation-output-diagnostics.js";
 
 const safe: CentralDeliberationOutputDiagnostics = { schemaVersion: 1, rejectionReason: "central_deliberation_tool_invalid",
   cause: "open_json", argumentChars: 27, toolStarts: 1, invalidTools: 1, requestedOutputTokens: 8192, finishReason: "length",
   usageObserved: true, streamExhausted: true, usageTailComplete: true };
+
+test("only one length-truncated open tool with a fully observed stream can corroborate capacity exhaustion", () => {
+  assert.ok(isCompleteCentralOutputCapacityRejection(safe, safe.rejectionReason));
+  assert.equal(isCompleteCentralOutputCapacityRejection(safe, "central_deliberation_incomplete"), false);
+  for (const invalid of [{ finishReason: "stop" }, { cause: "invalid_json" }, { cause: "tool_id_mismatch" },
+    { cause: "unexpected_tool" }, { argumentChars: 0 }, { toolStarts: 2 }, { invalidTools: 2 }, { requestedOutputTokens: null },
+    { streamExhausted: false }, { usageObserved: false }, { usageTailComplete: false },
+    { schemaVersion: 2, mode: "json_object", unparseableSseFrames: 0 },
+    { schemaVersion: 2, mode: "tool", unparseableSseFrames: 1 }]) {
+    assert.equal(isCompleteCentralOutputCapacityRejection({ ...safe, ...invalid }, safe.rejectionReason), false);
+  }
+});
 
 test("argument syntax is classified without returning malformed input or inferring truncation cause", () => {
   for (const text of ['{"key":', '{"key":"unfinished', '[{"key":1}', '{"escaped":"value\\']) {

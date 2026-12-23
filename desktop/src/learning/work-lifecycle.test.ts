@@ -5,7 +5,8 @@ import { describe, it, expect, vi } from 'vitest';
 import type { CodeRunLifecycleObserver } from '../runtime/code-run-lifecycle';
 import type { RuntimeResultScope } from '../results/result-scope';
 import type { WorkResultProjector } from '../results/work-result-projector';
-import { createWorkLifecycleObserver, extractOutArtifactPaths, toWorkArtifactScope } from './work-lifecycle';
+import type { ArtifactRunScope } from '../results/artifact-types';
+import { createWorkLifecycleObserver, createWorkResultObserver, extractOutArtifactPaths, toWorkArtifactScope } from './work-lifecycle';
 
 const SCOPE: RuntimeResultScope = {
   projectKey: 'ws-1',
@@ -59,6 +60,39 @@ describe('toWorkArtifactScope', () => {
 
   it('normalises an empty turnId to undefined', () => {
     expect(toWorkArtifactScope({ ...SCOPE, turnId: '' }).turnId).toBeUndefined();
+  });
+});
+
+describe('createWorkResultObserver', () => {
+  it('drives the Work projector with the controller runId and the human turnId', async () => {
+    const workProjector = {
+      onRunStarted: vi.fn(async (_scope: ArtifactRunScope) => undefined),
+      onRunTerminal: vi.fn(async () => undefined),
+    };
+    const observer = createWorkResultObserver(workProjector);
+
+    await observer.onRunStarted?.(SCOPE);
+    expect(workProjector.onRunStarted).toHaveBeenCalledWith(toWorkArtifactScope(SCOPE));
+    expect(workProjector.onRunStarted.mock.calls[0]?.[0]).toMatchObject({
+      runId: 'run-1',
+      turnId: 'turn-1',
+    });
+
+    await observer.onRunTerminal?.(SCOPE, 'completed');
+    expect(workProjector.onRunTerminal).toHaveBeenCalledWith(toWorkArtifactScope(SCOPE), 'completed');
+
+    await observer.onRunTerminal?.(SCOPE, 'exited');
+    expect(workProjector.onRunTerminal).toHaveBeenLastCalledWith(toWorkArtifactScope(SCOPE), 'failed');
+  });
+
+  it('ignores loop events without reaching the projector', () => {
+    const workProjector = {
+      onRunStarted: vi.fn(async () => undefined),
+      onRunTerminal: vi.fn(async () => undefined),
+    };
+    expect(() => createWorkResultObserver(workProjector).onEvents(SCOPE, [])).not.toThrow();
+    expect(workProjector.onRunStarted).not.toHaveBeenCalled();
+    expect(workProjector.onRunTerminal).not.toHaveBeenCalled();
   });
 });
 

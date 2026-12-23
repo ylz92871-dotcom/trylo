@@ -23,7 +23,9 @@
  *     `sendRequest` throws `Call listen() first.`
  */
 
-import { spawn, type ChildProcess } from "child_process";
+import { type ChildProcess } from "child_process";
+import { spawnOwnedProcess } from "../process-session/owned-process.js";
+import { terminateProcessTree } from "../process-session/process-tree.js";
 import { createMessageConnection, type MessageConnection, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node";
 import type {
   LanguageServerPort,
@@ -45,8 +47,9 @@ import { pathToUri, uriToPath } from "./lsp-uri.js";
 import { withDeadline } from "./lsp-deadline.js";
 import { ConnectionSlots } from "./lsp-slots.js";
 import { DocumentSynchroniser } from "./lsp-documents.js";
-import { handshake, preload, sendNotification, type LspPreloadDocument } from "./lsp-handshake.js";
+import { handshake, sendNotification, type LspPreloadDocument } from "./lsp-handshake.js";
 import { describe } from "./lsp-failure-text.js";
+import { LspRestart, type LspRestartOptions } from "./lsp-restart.js";
 
 /**
  * Dependencies injected so this module has no hidden owner of its own.
@@ -72,7 +75,7 @@ export type LspProcessDeps = {
 
 export type LspLogEvent = {
   readonly serverName: string;
-  readonly phase: "starting" | "initialized" | "ready" | "exited" | "closed" | "refused" | "timeout";
+  readonly phase: "starting" | "initialized" | "ready" | "exited" | "closed" | "refused" | "timeout" | "reconnecting" | "degraded";
   readonly detail?: string;
 };
 
@@ -93,6 +96,7 @@ export type CreateLanguageServerOptions = {
    * connection, and the connection is ending either way.
    */
   readonly stopGraceMs?: number;
+  readonly restart?: LspRestartOptions;
 };
 
 export type { LspPreloadDocument };
@@ -119,92 +123,131 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
   let child: ChildProcess | undefined;
   let capabilities: LspServerCapabilities | undefined;
   let startPromise: Promise<LspFailure | { ok: true }> | undefined;
-  let intentionalStop = false;
+  const lifetime = new AbortController();
+  const restart = new LspRestart(options.restart);
+  let closePromise: Promise<void> | undefined;
+  let cleanup: Promise<void> = Promise.resolve();
+  let recovery: Promise<void> | undefined;
   const stopGraceMs = options.stopGraceMs ?? 2000;
   // Owns the didOpen/didChange choice and the version history behind it.
-  const documents = new DocumentSynchroniser(spec.workspaceRoot);
+  let documents = new DocumentSynchroniser(spec.workspaceRoot);
+  const openedDocuments = new Map<string, LspDocument | LspPreloadDocument>(
+    (options.preloadDocuments ?? []).map(doc => [pathToUri(doc.path, spec.workspaceRoot), doc]),
+  );
 
   function fail(code: LspFailure["code"], message: string): LspFailure {
     return { ok: false, code, message };
   }
 
-  /** Every pending request is settled before this returns; nothing outlives it. */
-  function teardown(detail: string): void {
-    const openConnection = connection;
-    const proc = child;
+  function exited(detail: string): Error {
+    const error = new Error(`language server exited: ${detail}`);
+    error.name = "LspServerExited";
+    return error;
+  }
 
+  /** Only the generation that owns proc can settle its requests and close its pipes. */
+  function disconnect(proc: ChildProcess, detail: string): void {
+    if (proc !== child) return;
+    const wasActive = state === "ready" || state === "starting";
+    const open = connection;
     connection = undefined;
     child = undefined;
     capabilities = undefined;
-    // A new connection has never seen these documents, so their versions must
-    // not be replayed against it.
-    documents.reset();
-    state = "stopped";
+    state = lifetime.signal.aborted ? "closing" : "stopped";
+    slots.settleAllPending(exited(detail));
 
-    // The process belongs to this connection. A server that already exited
-    // makes the kill a guarded no-op; one that did not is reaped rather than
-    // orphaned as a zombie holding the workspace it was indexing.
-    if (proc !== undefined && proc.exitCode === null) {
-      try {
-        proc.kill();
-      } catch {
-        // Gone between the check and the signal; nothing left to reap.
-      }
+    try {
+      open?.dispose();
+    } catch (error) {
+      options.deps.log({ serverName: spec.serverName, phase: "closed", detail: describe(error) });
     }
 
-    // Settle first: a pending request must never hang past the process. The
-    // slots layer speaks `Error` because that is what a promise rejects with;
-    // `mapLspError` turns this one back into the typed `lsp_server_exited`
-    // failure at the query boundary, so no caller sees a raw Error.
-    const exited = new Error(`language server exited: ${detail}`);
-
-    exited.name = "LspServerExited";
-    slots.settleAllPending(exited);
-
-    if (openConnection) {
-      try {
-        openConnection.dispose();
-      } catch (error) {
-        // Disposal is best-effort teardown of an already-broken pipe. The
-        // pending requests are already settled above, so there is nothing left
-        // to salvage and rethrowing would only mask the exit that caused this.
-        options.deps.log({ serverName: spec.serverName, phase: "closed", detail: describe(error) });
-      }
+    cleanup = reap(proc);
+    if (lifetime.signal.aborted) return;
+    restart.failed();
+    options.deps.log({ serverName: spec.serverName, phase: "exited", detail });
+    if (wasActive && recovery === undefined) {
+      recovery = recover().finally(() => { recovery = undefined; });
     }
   }
 
-  async function start(): Promise<LspFailure | { ok: true }> {
-    if (state === "ready") {
-      return { ok: true };
+  async function reap(proc: ChildProcess): Promise<void> {
+    try {
+      const stopped = await terminateProcessTree(proc, undefined, { includeExitedGroup: true });
+      if (!stopped.ok) options.deps.log({ serverName: spec.serverName, phase: "closed", detail: stopped.message });
+      await waitForExit(proc, stopGraceMs);
+    } catch (error) {
+      options.deps.log({ serverName: spec.serverName, phase: "closed", detail: describe(error) });
+    } finally {
+      proc.stdin?.destroy();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+    }
+  }
+
+  async function recover(): Promise<void> {
+    // A startup crash can arrive before that generation's promise has cleared.
+    // Retrying that same promise would stop recovery without launching a replacement.
+    await startPromise;
+    while (!lifetime.signal.aborted && restart.cooldownMs === 0) {
+      options.deps.log({ serverName: spec.serverName, phase: "reconnecting" });
+      const failuresBefore = restart.consecutiveFailures;
+      const started = await start();
+      if (started.ok && state === "ready") return;
+      // A refusal at the authorization boundary cannot trigger a restart loop.
+      if (restart.consecutiveFailures <= failuresBefore) return;
+    }
+    if (!lifetime.signal.aborted) options.deps.log({ serverName: spec.serverName, phase: "degraded", detail: "restart cooldown" });
+  }
+
+  function start(): Promise<LspFailure | { ok: true }> {
+    if (lifetime.signal.aborted) return Promise.resolve(fail("lsp_server_exited", "language server connection is closed"));
+    if (state === "ready") return Promise.resolve({ ok: true });
+    if (startPromise !== undefined) return startPromise;
+
+    if (restart.cooldownMs > 0) {
+      return Promise.resolve(fail("lsp_start_failed", `language server restart cooling down for ${restart.cooldownMs} ms`));
     }
 
-    if (startPromise) {
-      return startPromise;
-    }
+    state = "starting";
+    startPromise = startGeneration().finally(() => { startPromise = undefined; });
+    return startPromise;
+  }
 
-    startPromise = (async () => {
-      state = "starting";
+  async function startGeneration(): Promise<LspFailure | { ok: true }> {
+    await cleanup;
+    try {
+      await restart.awaitRetry(lifetime.signal);
       const permitted = await options.deps.authorize(spec.command, spec.args);
       if (!permitted.ok) {
-        state = "stopped";
         options.deps.log({ serverName: spec.serverName, phase: "refused", detail: permitted.code });
-        startPromise = undefined;
         return permitted;
       }
+      if (lifetime.signal.aborted) return fail("lsp_cancelled", "language server owner closed during startup");
+    } catch (error) {
+      if (lifetime.signal.aborted) return fail("lsp_cancelled", "language server owner closed during startup");
+      options.deps.log({ serverName: spec.serverName, phase: "refused", detail: describe(error) });
+      return fail("lsp_start_denied", "language server authorization failed");
+    } finally {
+      if (child === undefined && state === "starting") state = "stopped";
+    }
 
-      try {
-        return await launch();
-      } finally {
-        startPromise = undefined;
+    state = "starting";
+    try {
+      return await launch();
+    } catch (error) {
+      if (child !== undefined) disconnect(child, describe(error));
+      else if (state === "starting") {
+        state = "stopped";
+        restart.failed();
       }
-    })();
-
-    return startPromise;
+      return mapLspError(error, `start ${spec.serverName}`);
+    }
   }
 
   async function launch(): Promise<LspFailure | { ok: true }> {
     options.deps.log({ serverName: spec.serverName, phase: "starting", detail: spec.command });
-    const spawned = spawn(spec.command, [...spec.args], {
+    const spawned = spawnOwnedProcess(spec.command, spec.args, {
       cwd: spec.workspaceRoot,
       // The server inherits the host environment plus whatever its own config
       // adds. A server that found no PATH would fail with ENOENT and blame the
@@ -217,25 +260,14 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
 
     child = spawned;
 
-    spawned.on("error", (error) => {
-      if (intentionalStop) {
-        return;
-      }
-      teardown(describe(error));
-    });
-    spawned.on("exit", (code, signal) => {
-      if (intentionalStop) {
-        return;
-      }
-      teardown(`exit=${String(code)} signal=${String(signal)}`);
-      options.deps.log({ serverName: spec.serverName, phase: "exited", detail: `code=${String(code)}` });
-    });
+    spawned.on("error", error => disconnect(spawned, describe(error)));
+    spawned.once("exit", (code, signal) => disconnect(spawned, `exit=${String(code)} signal=${String(signal)}`));
     // stderr of a language server is diagnostic output, not a protocol channel.
     // Draining it is required: an unread pipe fills and blocks the server.
     spawned.stderr?.resume();
 
     if (spawned.stdout === null || spawned.stdin === null) {
-      teardown("no stdio pipes");
+      disconnect(spawned, "no stdio pipes");
       return fail("lsp_unsupported_transport", `language server ${spec.serverName} exposed no stdio pipes`);
     }
 
@@ -253,78 +285,76 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
     // A size refusal settles pending callers as over-limit first: teardown's
     // own exit settlement then finds nothing left and stays silent.
     open.onError((event) => {
+      if (child !== spawned || lifetime.signal.aborted) return;
       const error = event[0];
-      if (isLimitError(error)) {
-        slots.settleAllPending(error);
-      }
-      teardown("connection error");
+      if (isLimitError(error)) slots.settleAllPending(error);
+      disconnect(spawned, "connection error");
     });
     open.onClose(() => {
-      if (!intentionalStop && state !== "stopped") {
-        teardown("connection closed");
-      }
+      if (!lifetime.signal.aborted) disconnect(spawned, "connection closed");
     });
     // 9.x requires listen() before any request; see the header note.
     open.listen();
 
-    const initialize = await handshake(open, spec, limits.requestTimeoutMs, (detail) => teardown(detail));
+    const initialize = await handshake(open, spec, limits.requestTimeoutMs, detail => disconnect(spawned, detail));
     if (!initialize.ok) {
-      teardown("initialize failed");
+      disconnect(spawned, "initialize failed");
       return initialize;
     }
+    if (child !== spawned || lifetime.signal.aborted) return mapLspError(exited("during initialize"), spec.serverName);
 
     capabilities = toCapabilities(initialize.value.capabilities);
+    documents = new DocumentSynchroniser(spec.workspaceRoot);
+    await withDeadline(synchronize(open, documents), limits.requestTimeoutMs, () => disconnect(spawned, "document replay timed out"));
+    if (child !== spawned || lifetime.signal.aborted) return mapLspError(exited("during document replay"), spec.serverName);
+
     state = "ready";
-    await sendNotification(open, "initialized", {});
-    await preload(open, documents, options.preloadDocuments ?? [], (detail) =>
-      options.deps.log({ serverName: spec.serverName, phase: "initialized", detail }),
-    );
     options.deps.log({ serverName: spec.serverName, phase: "initialized" });
 
     return { ok: true };
   }
 
-  /**
-   * Ask a running server to leave, then reap it: notifications first for a
-   * clean exit, a grace-bounded kill for one that ignores them. `close()` and
-   * idle expiry share this path so a connection ends on purpose exactly once.
-   */
-  async function stopServer(reason: string): Promise<void> {
-    intentionalStop = true;
-    try {
-      const open = connection;
-      if (open !== undefined && state === "ready") {
-        // Ask nicely first, then stop. A server that gets to clean up avoids
-        // leaving stale lock files in the workspace it was indexing.
-        try {
-          await withDeadline(open.sendRequest("shutdown", null, toCancellationToken(undefined)), stopGraceMs, () => undefined);
-          await sendNotification(open, "exit", null);
-        } catch (error) {
-          options.deps.log({ serverName: spec.serverName, phase: "closed", detail: describe(error) });
-        }
-        // Grace before reaping: teardown kills whatever is still alive, so
-        // waiting here is what lets a well-behaved server leave cleanly while
-        // still bounding how long a stubborn one can hold the turn.
-        await waitForExit(child, stopGraceMs);
-      }
-
-      teardown(reason);
-    } finally {
-      intentionalStop = false;
+  async function synchronize(open: MessageConnection, synchroniser: DocumentSynchroniser): Promise<void> {
+    await sendNotification(open, "initialized", {});
+    for (const doc of openedDocuments.values()) {
+      const result = await synchroniser.push(open, doc);
+      if (!result.ok) throw exited(result.message);
     }
   }
 
-  async function waitForExit(proc: ChildProcess | undefined, timeoutMs: number): Promise<void> {
-    if (proc === undefined || proc.exitCode !== null) {
-      return;
+  async function stopServer(): Promise<void> {
+    const proc = child;
+    const open = connection;
+    const wasReady = state === "ready";
+    lifetime.abort();
+    state = "closing";
+    slots.settleAllPending(exited("closed by owner"));
+
+    if (open !== undefined && wasReady) {
+      try {
+        await withDeadline(open.sendRequest("shutdown", null, toCancellationToken(undefined)), stopGraceMs, () => undefined);
+        await withDeadline(sendNotification(open, "exit", null), stopGraceMs, () => undefined);
+        await waitForExit(proc, stopGraceMs);
+      } catch (error) {
+        options.deps.log({ serverName: spec.serverName, phase: "closed", detail: describe(error) });
+      }
     }
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => resolve(), timeoutMs);
-      timer.unref?.();
-      proc.once("exit", () => {
+
+    if (proc !== undefined) disconnect(proc, "closed by owner");
+    await cleanup;
+    openedDocuments.clear();
+  }
+
+  async function waitForExit(proc: ChildProcess | undefined, timeoutMs: number): Promise<void> {
+    if (proc === undefined || proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>(resolve => {
+      const done = (): void => {
         clearTimeout(timer);
+        proc.removeListener("exit", done);
         resolve();
-      });
+      };
+      const timer = setTimeout(done, timeoutMs);
+      proc.once("exit", done);
     });
   }
 
@@ -344,14 +374,26 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
     }
 
     const result = await documents.push(open, document);
-    if (!result.ok) {
-      // Reported, not thrown: a file the server will not open is usually a
-      // language it does not handle, and the query that follows will say so on
-      // its own terms.
-      options.deps.log({ serverName: spec.serverName, phase: "ready", detail: result.message });
-    }
+    if (connection !== open) return fail("lsp_server_exited", "language server exited while synchronizing a document");
+    if (!result.ok) return fail("lsp_start_failed", result.message);
+    openedDocuments.set(pathToUri(document.path, spec.workspaceRoot), { ...document });
 
     return { ok: true };
+  }
+
+  function startForQuery(signal: AbortSignal): Promise<LspFailure | { ok: true }> {
+    return new Promise((resolve, reject) => {
+      const onAbort = (): void => {
+        release();
+        resolve(fail("lsp_cancelled", "cancelled while waiting for language server startup"));
+      };
+      const release = (): void => signal.removeEventListener("abort", onAbort);
+      signal.addEventListener("abort", onAbort, { once: true });
+      void start().then(
+        result => { release(); resolve(result); },
+        error => { release(); reject(error); },
+      );
+    });
   }
 
   async function query(lspQuery: LspQuery, signal: AbortSignal): Promise<LspQueryResult> {
@@ -369,7 +411,7 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
       );
     }
 
-    const started = await start();
+    const started = await startForQuery(signal);
     if (!started.ok) {
       return started;
     }
@@ -383,16 +425,23 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
       return fail("lsp_unsupported", `${spec.serverName} does not provide ${lspQuery.operation}`);
     }
 
+    const timeout = new AbortController();
+    const requestSignal = AbortSignal.any([signal, timeout.signal]);
     const sender: RequestSender = {
-      request: (method, params, requestSignal) => {
+      request: (method, params) => {
+        if (connection !== open) return Promise.reject(exited("before dispatch"));
         const pending = open.sendRequest(method, params, toCancellationToken(requestSignal));
         return slots.track(pending, requestSignal);
       },
       notify: (method, params) => sendNotification(open, method, params),
     };
 
+    if (signal.aborted) return fail("lsp_cancelled", "cancelled before dispatch");
+    if (slots.load >= limits.maxConcurrentRequests) return fail("lsp_limit_exceeded", "request concurrency limit reached");
+
     try {
-      const answer = await withDeadline(runOperation(sender, lspQuery, spec.workspaceRoot), limits.requestTimeoutMs, () => slots.releaseAll());
+      const answer = await withDeadline(runOperation(sender, lspQuery, spec.workspaceRoot), limits.requestTimeoutMs, () => timeout.abort());
+      if (connection === open) restart.healthy();
       return { ok: true, operation: lspQuery.operation, answer, truncated: false };
     } catch (error) {
       return mapLspError(error, `${lspQuery.operation} ${lspQuery.path}`);
@@ -406,7 +455,7 @@ export function createLanguageServer(options: CreateLanguageServerOptions): Lang
     openDocument,
     query,
     isRunning: () => state === "ready",
-    close: () => stopServer("closed by owner"),
+    close: () => closePromise ??= stopServer(),
   };
 }
 

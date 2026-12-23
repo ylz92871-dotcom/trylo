@@ -54,6 +54,23 @@ export function toWorkArtifactScope(scope: RuntimeResultScope): ArtifactRunScope
   };
 }
 
+/** Drive the Work result projector on the controller's real run boundaries.
+ *  The persisted run keeps the controller runId/turnId, so a durably settled
+ *  Work result correlates with the same native root as Code recovery. */
+export function createWorkResultObserver(
+  workProjector: Pick<WorkResultProjector, 'onRunStarted' | 'onRunTerminal'>,
+): CodeRunLifecycleObserver {
+  return {
+    onRunStarted(scope) {
+      return workProjector.onRunStarted(toWorkArtifactScope(scope));
+    },
+    onEvents() {},
+    onRunTerminal(scope, outcome) {
+      return workProjector.onRunTerminal(toWorkArtifactScope(scope), toWorkOutcome(outcome));
+    },
+  };
+}
+
 export interface WorkLifecycleObserverDeps {
   /** The scoped Work result projector (App-owned singleton). */
   readonly workProjector: WorkResultProjector;

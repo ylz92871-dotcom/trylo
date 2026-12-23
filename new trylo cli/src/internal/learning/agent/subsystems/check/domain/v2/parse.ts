@@ -129,15 +129,20 @@ export function parseCheckerVerdict(raw: unknown): CheckV2Result<CheckerVerdict>
 }
 
 export function checkerMatches(candidate: LearnedChecker, input: CheckInput, scope: string): boolean {
-  const when = candidate.applicability;
-  if (when.scope !== scope || when.requirementRef !== input.task.requirementRef
-    || when.requirementDigest !== input.task.requirementDigest || !candidate.timing.includes(input.phase)
-    || !when.instructionIncludes.every(fragment => input.task.instruction.includes(fragment))) return false;
+  if (!checkerMatchesTask(candidate, input, scope)) return false;
 
+  const when = candidate.applicability;
   const output = recordOf(input.output) ? input.output : undefined;
 
   return when.requiredKeys.every(key => output !== undefined && Object.hasOwn(output, key))
     && when.excludedKeys.every(key => output === undefined || !Object.hasOwn(output, key));
+}
+
+export function checkerMatchesTask(candidate: LearnedChecker, input: Pick<CheckInput, "task" | "phase">, scope: string): boolean {
+  const when = candidate.applicability;
+  return when.scope === scope && when.requirementRef === input.task.requirementRef
+    && when.requirementDigest === input.task.requirementDigest && candidate.timing.includes(input.phase)
+    && when.instructionIncludes.every(fragment => input.task.instruction.includes(fragment));
 }
 
 /** The existing executor supplies process mechanics only. It is never the oracle for task quality. */

@@ -22,6 +22,8 @@ import { foldToolOutput } from "./tool-output.js";
 export type CliSink = {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
+  /** Optional styling for human diagnostics. Message bytes and JSON stay with their projection. */
+  readonly textDiagnostic?: (event: CliStreamEvent) => string | undefined;
 };
 
 export type Projection = {
@@ -58,6 +60,8 @@ function textProjection(sink: CliSink): Projection {
    * than by each branch remembering to: the bug was a branch that forgot.
    */
   let openLine = false;
+  let statusSeparated = false;
+  let lastWarning: string | undefined;
 
   const endOpenLine = (): void => {
     if (openLine) {
@@ -73,6 +77,29 @@ function textProjection(sink: CliSink): Projection {
 
   return {
     onEvent(event) {
+      if (event.type !== "warning") lastWarning = undefined;
+      if (sink.textDiagnostic !== undefined && event.type !== "message_delta" && event.type !== "message_end" && event.type !== "message_start") {
+        const diagnostic = sink.textDiagnostic(event);
+        if (diagnostic !== undefined) {
+          if (event.type === "warning") {
+            if (diagnostic === lastWarning) return;
+            lastWarning = diagnostic;
+          }
+          // These statuses never interrupted the answer stream in plain mode.
+          // Separate them on stderr only, preserving the exact stdout bytes.
+          if (event.type === "subagent" || event.type === "compact") {
+            if (openLine && !statusSeparated && diagnostic !== "") {
+              sink.stderr("\n");
+              statusSeparated = true;
+            }
+          } else {
+            endOpenLine();
+          }
+          if (diagnostic !== "") sink.stderr(diagnostic);
+          return;
+        }
+      }
+
       switch (event.type) {
         case "run_start":
           line(`session ${event.sessionId} turn ${event.turnId}`);
@@ -83,6 +110,7 @@ function textProjection(sink: CliSink): Projection {
           sink.stdout(event.text);
           if (event.text.length > 0) {
             openLine = true;
+            statusSeparated = false;
           }
           break;
         case "message_end":
@@ -161,6 +189,8 @@ export function renderRunResult(result: CliRunResult): string {
 export type TurnRenderer = {
   /** One envelope, as the turn emitted it; already translated and rendered. */
   readonly onEnvelope: (envelope: Envelope) => void;
+  /** An auxiliary session fact emitted while the turn runs (e.g. `session_title`). */
+  readonly emit: (event: CliStreamEvent) => void;
   /** Closes open blocks, emits `run_result`, and hands it back. */
   readonly close: (
     transcript: Transcript,
@@ -187,6 +217,11 @@ export function createTurnRenderer(
       for (const event of translator.push(envelope)) {
         projection.onEvent(event);
       }
+    },
+
+    emit(event) {
+      if (closedResult !== undefined) return;
+      projection.onEvent(event);
     },
 
     close(transcript, usage, meta, terminal) {

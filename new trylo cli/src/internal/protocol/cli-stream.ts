@@ -16,6 +16,7 @@ export type { CliRoutingReceipt } from "./routing-receipt.js";
 export const CLI_STREAM_EVENT_TYPES = [
   "goal_state",
   "workflow_state",
+  "session_title",
   "run_start",
   "message_start",
   "message_delta",
@@ -54,6 +55,8 @@ export type CliFileMutation = {
 export type CliStreamEvent =
   | import("./workflow-stream.js").WorkflowStreamEvent
   | { readonly type: "goal_state"; readonly version: 1; readonly goal: import("../domain/goal.js").GoalRecord }
+  /** Short title summarized from the session's first prompt; additive and absent when title generation was not requested. */
+  | { readonly type: "session_title"; readonly sessionId: string; readonly title: string }
   | { readonly type: "run_start"; readonly sessionId: string; readonly turnId: string; readonly providerId: string; readonly model: string; readonly operation?: "compact"; readonly contextWindow?: number }
   | { readonly type: "message_start" }
   | { readonly type: "message_delta"; readonly text: string }

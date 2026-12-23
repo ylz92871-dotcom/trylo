@@ -1,0 +1,3 @@
+# Optional local geometry kernel, separate from the MuJoCo runtime.
+# CPython 3.11 Windows x64 wheel with the existing NumPy environment.
+manifold3d==4.0.0 --hash=sha256:7297cd09e8f6db5b8c3dde750034de03d45e5eb3ab253a9bee004a50145c88c7

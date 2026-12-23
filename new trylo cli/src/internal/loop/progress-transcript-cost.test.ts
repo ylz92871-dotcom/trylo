@@ -70,8 +70,8 @@ test("only an acknowledged transcript may be omitted; replacements still reach p
   const setup = ports(progress);
   const engine = await assembleEngine(setup, request, new AbortController());
 
-  await assert.rejects(flushProgress(engine, setup), /disk_full/);
-  await flushProgress(engine, setup);
+  assert.equal(await flushProgress(engine, setup), false, "a failed flush is reported, not thrown");
+  assert.equal(await flushProgress(engine, setup), true);
   assert.deepEqual(submissions[1], submissions[0], "a failed ack cannot consume history");
   await flushProgress(engine, setup);
   assert.deepEqual(submissions[2], [], "acknowledged unchanged history is omitted");

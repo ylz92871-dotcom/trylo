@@ -125,7 +125,7 @@ export interface PairingData {
   token: string;
 }
 
-export type GatewayConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+export type GatewayConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'pairing_required';
 
 /** @deprecated Fun (猫箱) is not supported by the current Desktop — the
  *  fun gateway handler answers 501 (see desktop remote-routing). These
@@ -383,6 +383,58 @@ export function parsePairingData(raw: string): PairingData {
 }
 
 export class RemoteGatewayClient {
+  private streamVersion: number | undefined;
+  private cursorReset = false;
+  private authenticationRequired = false;
+
+  get requiresPairing(): boolean {
+    return this.authenticationRequired;
+  }
+
+  get eventCursorReset(): boolean {
+    return this.cursorReset;
+  }
+  private readonly mutations = new Map<string, { key: string; created: number; result?: Promise<unknown>; settled?: boolean }>();
+
+  private mutate<T>(path: string, body: object, retainResult = false): Promise<T> {
+    const serialized = JSON.stringify(body);
+    const now = Date.now();
+    const scope = JSON.stringify([this.config.baseUrl, this.config.deviceId, this.config.relayDeviceId, path, serialized]);
+    for (const [id, entry] of this.mutations) {
+      if (entry.settled && now - entry.created >= 24 * 60 * 60 * 1000) this.mutations.delete(id);
+    }
+    let entry = this.mutations.get(scope);
+    if (this.streamVersion !== 2 && !entry) return this.request<T>(path, { method: 'POST', body: serialized });
+    if (entry && now - entry.created >= 24 * 60 * 60 * 1000) {
+      return Promise.reject(new Error('请求回执已过期。请先核对电脑端的执行结果。'));
+    }
+    if (!entry) {
+      entry = { key: `${now}.${crypto.randomUUID()}`, created: now };
+      this.mutations.set(scope, entry);
+    }
+    if (entry.result) return entry.result as Promise<T>;
+    const active = entry;
+    const result = this.request<T>(path, {
+      method: 'POST', body: serialized, headers: { 'Idempotency-Key': active.key },
+    }).then(value => {
+      if (!retainResult) this.mutations.delete(scope);
+      else active.settled = true;
+      return value;
+    }, error => {
+      if (retainResult && error?.status === 409 && error?.code === 'APPROVAL_UNAVAILABLE') {
+        // The approval authority confirmed it did not accept the decision.
+        // A new explicit click may retry delivery. Network uncertainty keeps
+        // the original key and can only replay its existing receipt.
+        this.mutations.delete(scope);
+      } else {
+        active.result = undefined;
+      }
+      throw error;
+    });
+    active.result = result;
+    return result;
+  }
+
   private config: GatewayConfig;
   private initialized = false;
   private lastLatencyMs = 0;
@@ -453,6 +505,8 @@ export class RemoteGatewayClient {
     localStorage.setItem(METADATA_KEY, JSON.stringify(metadata));
     localStorage.removeItem(LEGACY_STORAGE_KEY);
     this.config = { ...metadata, token, demo: false };
+    this.authenticationRequired = false;
+    this.streamVersion = undefined;
     this.initialized = true;
   }
 
@@ -461,28 +515,37 @@ export class RemoteGatewayClient {
     localStorage.removeItem(METADATA_KEY);
     localStorage.removeItem(LEGACY_STORAGE_KEY);
     this.config = { baseUrl: 'http://127.0.0.1:49380', demo: true };
+    this.authenticationRequired = false;
+    this.streamVersion = undefined;
     this.initialized = true;
   }
 
   private async request<T>(path: string, init: RequestInit = {}, timeoutMs = 45_000): Promise<T> {
+    const requestConfig = this.config;
     const controller = new AbortController();
     const abortFromCaller = () => controller.abort();
     if (init.signal?.aborted) controller.abort();
     init.signal?.addEventListener('abort', abortFromCaller, { once: true });
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(`${normalizeBaseUrl(this.config.baseUrl)}${path}`, {
+      const response = await fetch(`${normalizeBaseUrl(requestConfig.baseUrl)}${path}`, {
         ...init,
         signal: controller.signal,
         headers: {
           ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-          ...(this.config.token ? { Authorization: `Bearer ${this.config.token}` } : {}),
-          ...(this.config.connectionMode === 'server' ? { 'X-Trylo-Device': this.config.relayDeviceId || '' } : {}),
+          ...(requestConfig.token ? { Authorization: `Bearer ${requestConfig.token}` } : {}),
+          ...(requestConfig.connectionMode === 'server' ? { 'X-Trylo-Device': requestConfig.relayDeviceId || '' } : {}),
           ...(init.headers || {}),
         },
       });
-      const payload = await response.json().catch(() => ({})) as { error?: string };
-      if (!response.ok) throw new Error(payload.error || `Gateway request failed (${response.status})`);
+      const payload = await response.json().catch(() => ({})) as { error?: string; code?: string };
+      if (!controller.signal.aborted && requestConfig === this.config) {
+        if (response.status === 401) this.authenticationRequired = true;
+        if (response.ok && path === '/v1/socket-ticket') this.authenticationRequired = false;
+      }
+      if (!response.ok) throw Object.assign(new Error(payload.error || `Gateway request failed (${response.status})`), {
+        status: response.status, ...(typeof payload.code === 'string' ? { code: payload.code } : {}),
+      });
       return payload as T;
     } finally {
       window.clearTimeout(timeout);
@@ -515,7 +578,7 @@ export class RemoteGatewayClient {
   /** Slimmed attachment shape sent to the gateway. Images travel as base64
    *  data URLs (already downscaled by `buildAttachment`); text files inline
    *  their extracted content. `sendData`/`text` are the full payloads. */
-  async sendChat(text: string, attachments?: DirectAttachment[], opts?: { surface?: RemoteSurface; teamProfileId?: string }) {
+  async sendChat(text: string, attachments?: DirectAttachment[], opts?: { surface?: RemoteSurface; teamProfileId?: string; projectId?: string; sessionId?: string }) {
     const payload = attachments?.length
       ? attachments.map(item => ({
         kind: item.kind,
@@ -527,14 +590,13 @@ export class RemoteGatewayClient {
       }))
       : undefined;
     if (this.isDemo) return { accepted: true, requestId: `demo-${Date.now()}` };
-    return this.request<{ accepted: boolean; requestId: string }>('/v1/chat/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        text,
-        ...(payload ? { attachments: payload } : {}),
-        ...(opts?.surface ? { surface: opts.surface } : {}),
-        ...(opts?.teamProfileId ? { teamProfileId: opts.teamProfileId } : {}),
-      }),
+    return this.mutate<{ accepted: boolean; requestId: string }>('/v1/chat/messages', {
+      text,
+      ...(payload ? { attachments: payload } : {}),
+      ...(opts?.surface ? { surface: opts.surface } : {}),
+      ...(opts?.teamProfileId ? { teamProfileId: opts.teamProfileId } : {}),
+      ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
     });
   }
 
@@ -705,10 +767,7 @@ export class RemoteGatewayClient {
 
   async decidePermission(requestId: string, decision: 'allow' | 'deny') {
     if (this.isDemo) return;
-    await this.request(`/v1/permissions/${encodeURIComponent(requestId)}/decision`, {
-      method: 'POST',
-      body: JSON.stringify({ decision }),
-    });
+    await this.mutate(`/v1/permissions/${encodeURIComponent(requestId)}/decision`, { decision }, true);
   }
 
   subscribe(
@@ -723,7 +782,14 @@ export class RemoteGatewayClient {
     }
     return connectRemoteGateway({
       baseUrl: this.config.baseUrl,
-      ticket: signal => this.request<{ ticket: string }>('/v1/socket-ticket', { method: 'POST', signal }, 12_000),
+      ticket: async signal => {
+        const data = await this.request<{ ticket: string; streamVersion?: number }>('/v1/socket-ticket', { method: 'POST', signal }, 12_000);
+        if (!signal.aborted) {
+          this.streamVersion = data.streamVersion;
+          this.cursorReset = false;
+        }
+        return data;
+      },
       snapshot: signal => this.getSnapshot(signal),
       onSnapshot: snapshot => {
         snapshot.device.latencyMs = this.lastLatencyMs;
@@ -732,6 +798,7 @@ export class RemoteGatewayClient {
       onState: onConnectionState,
       onChatEvent,
       onFunEvent,
+      onRecoveryGap: () => { this.cursorReset = true; },
     });
   }
 

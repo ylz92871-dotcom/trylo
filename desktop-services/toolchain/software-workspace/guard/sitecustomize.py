@@ -15,7 +15,7 @@ if os.environ.get("TRYLO_SOFTWARE_BINDING"):
         import win32process
 
         kind = os.environ["TRYLO_SOFTWARE_APP_KIND"]
-        clsid = pywintypes.IID("SldWorks.Application" if kind == "solidworks" else "AutoCAD.Application")
+        clsid = pywintypes.IID(os.environ["TRYLO_SOFTWARE_COM_PROGID"])
         original_active = pythoncom.GetActiveObject
         original_connect = pythoncom.connect
         original_create = pythoncom.CoCreateInstance
@@ -35,7 +35,7 @@ if os.environ.get("TRYLO_SOFTWARE_BINDING"):
             if expected is None:
                 raise RuntimeError("请先在软件工作区启动所需软件")
             app = win32com.client.dynamic.Dispatch(value.QueryInterface(pythoncom.IID_IDispatch))
-            if kind == "solidworks":
+            if os.environ["TRYLO_SOFTWARE_COM_PID_SOURCE"] == "method":
                 app._FlagAsMethod("GetProcessID")
                 actual = int(app.GetProcessID())
             else:
@@ -67,5 +67,25 @@ if os.environ.get("TRYLO_SOFTWARE_BINDING"):
     except Exception as error:
         # A broken guard must prevent the server from starting, not disappear
         # behind Python's normal sitecustomize import-error handling.
+        sys.stderr.write("software_workspace_guard_failed: " + str(error) + "\n")
+        os._exit(1)
+
+
+if os.environ.get("TRYLO_FREECAD_PROXY_PORT"):
+    # The pinned FreeCAD MCP hardcodes its XML-RPC port. Redirect only that
+    # endpoint, including reconnects, before the first RPC request can run.
+    try:
+        import socket
+
+        port = int(os.environ["TRYLO_FREECAD_PROXY_PORT"])
+        original_connection = socket.create_connection
+
+        def scoped_connection(address, *args, **kwargs):
+            if address[1] == 9875:
+                address = ("127.0.0.1", port)
+            return original_connection(address, *args, **kwargs)
+
+        socket.create_connection = scoped_connection
+    except Exception as error:
         sys.stderr.write("software_workspace_guard_failed: " + str(error) + "\n")
         os._exit(1)

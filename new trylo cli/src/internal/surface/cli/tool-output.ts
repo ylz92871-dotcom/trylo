@@ -2,7 +2,10 @@
 export const MAX_TOOL_OUTPUT_LINES = 5;
 export const MAX_OUTPUT_LINE_CHARS = 160;
 
-export function foldToolOutput(output: string): ReadonlyArray<string> {
+export function foldToolOutput(
+  output: string,
+  foldNote: (hidden: number) => string = hidden => `... ${hidden} more lines`,
+): ReadonlyArray<string> {
   if (output.trim().length === 0) {
     return [];
   }
@@ -13,5 +16,5 @@ export function foldToolOutput(output: string): ReadonlyArray<string> {
   );
   const hidden = rows.length - shown.length;
 
-  return hidden > 0 ? [...shown, `... ${hidden} more lines`] : shown;
+  return hidden > 0 ? [...shown, foldNote(hidden)] : shown;
 }

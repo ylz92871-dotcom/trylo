@@ -215,7 +215,7 @@ export function createCentralWorkflowExecution(options: CentralWorkflowOptions):
       return unavailable("workflow_v1_operation_prompt_requires_original_envelope", [grant.grantId]);
     }
 
-    if (!localPublication && grant !== undefined && (grant.allowance.maxTokens > authorizedAllowance.maxTokens
+    if (!localPublication && grant !== undefined && (input.operationAllowance === undefined && grant.allowance.maxTokens > authorizedAllowance.maxTokens
       || !research && (grant.allowance.maxCalls !== 1 || grant.allowance.maxSteps !== 1)
       || !research && grant.allowance.maxPromptChars !== authorizedAllowance.maxPromptChars)) {
       return unavailable("workflow_existing_envelope_exceeds_authorization", [grant.grantId]);
@@ -226,9 +226,10 @@ export function createCentralWorkflowExecution(options: CentralWorkflowOptions):
         steps: authorizedAllowance.maxSteps - spent.steps };
     if (Object.values(future).some(value => value < 0)) return unavailable("workflow_authorization_below_spent", [source.versionId]);
 
+    const stageTokens = research ? future.tokens : authorizedAllowance.maxTokens;
     const feasible = progress?.status === "ready" && progress.localPublication ? { ok: true as const, value: { contextRef: progress.head!.record.contextRef } }
       : await prepareWorkflowCentralProgram({ store: fileWorkflowImprovementPorts(options).store,
-      record: source.record, allowance: research ? future.tokens : grant?.allowance.maxTokens ?? authorizedAllowance.maxTokens,
+      record: source.record, allowance: stageTokens,
       maxPromptChars: stageMaxPromptChars, publicData: options.publicData,
       ...(options.contextPublicData === undefined ? {} : { contextPublicData: options.contextPublicData }),
       ...(progress?.status === "ready" ? { research: { observations: progress.observations, records: progress.records } } : {}),
@@ -247,7 +248,7 @@ export function createCentralWorkflowExecution(options: CentralWorkflowOptions):
     const { stageRef, policyRef } = identity;
     const offer = { offerId: `workflow-offer:${contentHashOf([stageRef, authorizedAllowance])}`,
       owner: { plane: "agent" as const, domain: "workflow" as const }, policyRef,
-      reserve: research ? future : { tokens: grant?.allowance.maxTokens ?? authorizedAllowance.maxTokens, calls: 1, steps: 1 },
+      reserve: research ? future : { tokens: stageTokens, calls: 1, steps: 1 },
       maxPromptChars: stageMaxPromptChars };
     const stageSource = { issueId: issue.issueId, grantId: prepared.value.grantId, sourceBindingRef: identity.sourceBindingRef,
       domainStage: { stageRef, kind: research && grant !== undefined && grant.reservations.length > 0 ? "continuation" as const : "initial" as const, policyRef, sourceReportId: source.reportId,

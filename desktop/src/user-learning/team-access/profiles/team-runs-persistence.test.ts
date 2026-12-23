@@ -34,6 +34,25 @@ it('a stale absence closure cannot overwrite a peer actual completion, even with
   expect(saved?.runs[0]).toMatchObject({ status: 'completed', endedAt: 8 });
 });
 
+it('never replaces a peer completion with an open snapshot, even when an event arrived later', async () => {
+  const original = run('same');
+  const disk = storage(serializeTeamRunsFile('w', [original]));
+  configureTeamRunsCache({ readFile: async () => disk.get()!, writeFile: async () => {}, storage: disk.port });
+  await loadTeamRunsForWorkspace('root', 'w');
+  const completed = { ...original, status: 'completed' as const, lifecycle: 'closed' as const, updatedAt: 8, endedAt: 8 };
+  disk.set(serializeTeamRunsFile('w', [completed]));
+  await upsertTeamRun(run('same', 9), 'w');
+  expect(teamRunsSnapshot('w')[0]).toMatchObject({ status: 'completed', endedAt: 8 });
+  expect(parseTeamRunsFile(disk.get()!)!.runs[0]).toMatchObject({ status: 'completed', endedAt: 8 });
+});
+
+it('keeps newer progress for the same open run after a save conflict', async () => {
+  const initial = serializeTeamRunsFile('w', [run('same')]);
+  const disk = storage(serializeTeamRunsFile('w', [run('same', 8)]));
+  const saved = await commitTeamRuns(disk.port, 'root', 'w', initial, [{ version: 1, run: run('same', 7) }], () => true);
+  expect(saved?.runs[0]?.updatedAt).toBe(8);
+});
+
 it('later authoritative output replaces an early absence closure while preserving an unrelated peer run', async () => {
   const original = run('same');
   const initial = serializeTeamRunsFile('w', [original]);

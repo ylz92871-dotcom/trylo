@@ -1,6 +1,6 @@
 import { runCliCommand, type CliCommandInput, type CliCommandResult } from '../host-adapter/cli-command';
 
-export type CollaborationLearningRuntime = Pick<CliCommandInput, 'process' | 'cliPath' | 'nodeProgram' | 'cwd'>;
+export type CollaborationLearningRuntime = Pick<CliCommandInput, 'process' | 'cliPath' | 'nodeProgram' | 'cwd' | 'env'>;
 export type CollaborationCorrectionSummary = { readonly factId: string; readonly action: 'suspend' | 'restore';
   readonly scopeKind: 'workspace' | 'class' | 'once'; readonly taskFamily?: string; readonly role?: string; readonly taskId?: string;
   readonly evidenceRef: string; readonly replacesCorrectionId?: string };

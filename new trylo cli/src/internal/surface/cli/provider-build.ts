@@ -126,8 +126,15 @@ function requestTransportPolicy(input: ProviderBuildInput) {
   } }) };
 }
 
+function imageReferenceOptions(input: ProviderBuildInput) {
+  return {
+    ...(input.endpoint.length === 0 ? {} : { endpoint: input.endpoint }),
+    allowPayloadRetry: input.requestAttemptPolicy !== "single_request",
+  };
+}
+
 function construct(input: ProviderBuildInput, kind: ProviderKind): ProviderPort {
-  return withImageReferences(constructTransport(input, kind), input.workspaceRoot);
+  return withImageReferences(constructTransport(input, kind), input.workspaceRoot, undefined, imageReferenceOptions(input));
 }
 
 /**
@@ -160,9 +167,11 @@ export function buildProvider(input: ProviderBuildInput, images?: ImageReference
   const registry: WarmRegistry | undefined = input.warm;
   const create = () => images === undefined ? construct(input, kind) : constructTransport(input, kind);
 
+  const imageOptions = imageReferenceOptions(input);
+
   if (registry === undefined) {
     const provider = create();
-    const resolved = images === undefined ? provider : withImageReferences(provider, input.workspaceRoot, images);
+    const resolved = images === undefined ? provider : withImageReferences(provider, input.workspaceRoot, images, imageOptions);
     return input.providerGuard?.(resolved) ?? resolved;
   }
 
@@ -181,7 +190,7 @@ export function buildProvider(input: ProviderBuildInput, images?: ImageReference
     },
     create,
   );
-  const resolved = images === undefined ? acquired.provider : withImageReferences(acquired.provider, input.workspaceRoot, images);
+  const resolved = images === undefined ? acquired.provider : withImageReferences(acquired.provider, input.workspaceRoot, images, imageOptions);
 
   return input.providerGuard?.(resolved) ?? resolved;
 }

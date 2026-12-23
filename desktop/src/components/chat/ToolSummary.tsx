@@ -108,7 +108,7 @@ export function findTrailingTools(
     if (m.kind === 'text' && m.role === 'user') break;
     if (m.kind === 'text' && m.role === 'assistant' && !m.frozen) break;
     if (m.kind === 'thinking') break;
-    if (m.kind === 'notice' || m.kind === 'turn' || m.kind === 'compaction') break;
+    if (m.kind === 'notice' || m.kind === 'turn' || m.kind === 'compaction' || m.kind === 'command') break;
   }
   return out.reverse();
 }

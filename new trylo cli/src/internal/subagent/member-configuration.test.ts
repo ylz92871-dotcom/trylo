@@ -218,6 +218,31 @@ test("failed task resource retirement cannot be reported as a configuration chan
   assert.equal(p.forks(), 2);
 });
 
+test("configuration receipts distinguish unavailable from configured without forwarding private host diagnostics", async t => {
+  const p = providerFixture();
+  const h = fixture(p.provider, input => input.configurationRef === "missing"
+    ? Promise.resolve({ kind: "unavailable", reason: "PRIVATE_HOST_DIAGNOSTIC" }) : ready(input));
+  t.after(() => h.runtime.cancelAll());
+  const first = await result(h, "spawn_agent", { member_id: "worker", message: "start work" });
+  const task = String(first.task_id);
+  await result(h, "wait_agent", { targets: [task], timeout_ms: 1000 });
+
+  for (const [reference, status] of [["missing", "unavailable"], ["expert:2", "configured"]] as const) {
+    const response = await h.call("reconfigure_agent", {
+      target: task, configuration_ref: reference, message: "continue work", handoff,
+    });
+    assert.equal(response.outcome, "result");
+    if (response.outcome !== "result") return;
+    assert.doesNotMatch(response.output, /PRIVATE_HOST_DIAGNOSTIC|experience-version/);
+    const details = response.output.split("\n")[1];
+    assert.ok(details);
+    const visible = JSON.parse(details) as JsonObject;
+    assert.equal(visible.status, status);
+    assert.equal(visible.task_id, task);
+    assert.equal(visible.agent_id, response.value.agent_id);
+  }
+});
+
 test("an unavailable or mismatched expert cannot create a fake instance or replace the base-role floor", async t => {
   const p = providerFixture();
   let unavailable = true;

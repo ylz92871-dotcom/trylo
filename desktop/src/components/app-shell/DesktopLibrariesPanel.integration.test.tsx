@@ -24,7 +24,10 @@ it('mounts the owner library without nested forms or submitting global settings 
   const onSave = vi.fn()
   const onClose = vi.fn(),
     onRequestTemporaryExpert = vi.fn()
-  const resources = { scope: 'D:/workspace', experts: {} } as DesktopCollaborationResources
+  const resources = {
+    scope: 'D:/workspace',
+    experts: { query: vi.fn(async () => []), requests: vi.fn(async () => []) },
+  } as unknown as DesktopCollaborationResources
   render(
     <SettingsModal
       open
@@ -50,18 +53,12 @@ it('mounts the owner library without nested forms or submitting global settings 
   expect(onSave).toHaveBeenCalledOnce()
 })
 it('keeps the chosen library on unrelated host rerenders and follows a new focused request', () => {
-  const view = render(
-    <DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-a' }} />,
-  )
+  const view = render(<DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-a' }} />)
   fireEvent.click(screen.getByRole('button', { name: '专家库' }))
   expect(screen.getByRole('button', { name: '专家库' })).toHaveAttribute('aria-pressed', 'true')
-  view.rerender(
-    <DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-a' }} />,
-  )
+  view.rerender(<DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-a' }} />)
   expect(screen.getByRole('button', { name: '专家库' })).toHaveAttribute('aria-pressed', 'true')
-  view.rerender(
-    <DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-b' }} />,
-  )
+  view.rerender(<DesktopLibrariesPanel focus={{ owner: 'tool', requestId: 'request-b' }} />)
   expect(screen.getByRole('button', { name: '工具库' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getByText('request-b')).toBeInTheDocument()
 })

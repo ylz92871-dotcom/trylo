@@ -16,6 +16,7 @@ import { CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON, isCentralCitationReje
 import { CENTRAL_OUTPUT_CAPACITY_INCREASE_PREFIX } from "./runtime-output-capacity-increase-identity.js";
 
 export const CENTRAL_ACTION_CORRECTION_PREFIX = "central-action-correction:";
+export const CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON = "central_judgment_context_not_business_grounding";
 
 export interface CentralActionRejection {
   readonly completed: CentralCompletedOperation;
@@ -25,7 +26,7 @@ export interface CentralActionRejection {
   readonly rejectionFactRef: string;
   readonly reservationId: string;
   readonly reason: "central_learning_change_handle_unbound" | "central_learning_change_invalid"
-    | typeof CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON;
+    | typeof CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON | typeof CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON;
   readonly semanticRejection?: CentralChangeReferenceRejection;
   readonly structureRejection?: CentralChangeStructureRejection;
   readonly citationRejection?: CentralCitationRejection;
@@ -86,6 +87,12 @@ function readRejection(material: CentralRuntimeMaterial, operationId: string, re
   if (body.reason === CENTRAL_DERIVED_INTENT_CITATION_REJECTION_REASON) {
     if (Object.hasOwn(body, "semanticRejection") || Object.hasOwn(body, "structureRejection")) return undefined;
     return { reason: body.reason, ...(isCentralCitationRejection(citationRejection) ? { citationRejection } : {}) };
+  }
+
+  if (body.reason === CENTRAL_JUDGMENT_GROUNDING_REJECTION_REASON) {
+    if (Object.hasOwn(body, "semanticRejection") || Object.hasOwn(body, "structureRejection")
+      || Object.hasOwn(body, "citationRejection")) return undefined;
+    return { reason: body.reason };
   }
 
   if (body.reason === "central_learning_change_invalid" && isActionableCentralChangeStructureRejection(structureRejection)) {

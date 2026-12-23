@@ -8,13 +8,15 @@ import { decodeToolLearningPlan, decodeToolLearningRecipe, MAX_TOOL_PIPELINE_JOB
 import type { ToolLearningPlan, ToolLearningRecipe } from "../domain/evolution/pipeline.js";
 import { assetAvailable, pipelineFailure, savePipelineAsset } from "./pipeline-assets.js";
 import { admitProposal, type ProposalRecord } from "../domain/awareness/index.js";
+import { toolOpportunityProposalKey } from "../domain/awareness/throttle.js";
 import { toolLearningInputFingerprint } from "./pipeline-planning.js";
+import { managedEvidenceArrived, type ToolEvidenceComparison } from "./central-evidence-change.js";
 import { contractRevisionReviewFromBoard } from "./contract-revisions.js";
 import { frozenToolRecipeForResult } from "./frozen-recipe.js";
 import { planForJob, resultForJob } from "./pipeline-records.js";
 import { TOOL_CYCLE_DEADLINE } from "../domain/evolution/cycle-deadline.js";
 import { TOOL_CONSTRUCTION_NOT_STARTED, TOOL_GENERATION_INTERRUPTED } from "../domain/evolution/construction-stop.js";
-import { toolFundingOriginFromBoard } from "./tool-funding-origin.js";
+import { toolFundingOriginFromBoard, toolLearningCentralRoot } from "./tool-funding-origin.js";
 
 export { planForJob, resultForJob } from "./pipeline-records.js";
 
@@ -75,6 +77,10 @@ function automaticPlanAdmission(state: BoardState, plan: ToolLearningPlan) {
 
   if (plan.trigger.action === "user_requested") return undefined;
 
+  // Compute the same cooldown key for historical plans without changing
+  // their persisted job or proposal identities.
+  const cooldownKey = (plan: ToolLearningPlan) => plan.opportunity === undefined ? plan.trigger.proposalKey
+    : toolOpportunityProposalKey(plan.trigger.action, plan.trigger.tool, plan.opportunity.assessment.need);
   const history: ProposalRecord[] = [];
 
   for (const job of state.jobs) {
@@ -89,11 +95,11 @@ function automaticPlanAdmission(state: BoardState, plan: ToolLearningPlan) {
       continue;
     }
 
-    if (previous.trigger.action !== "user_requested") history.push({ key: previous.trigger.proposalKey, runId: previous.trigger.runId,
+    if (previous.trigger.action !== "user_requested") history.push({ key: cooldownKey(previous), runId: previous.trigger.runId,
       proposedAt: previous.createdAt, ...(previous.trigger.tool === undefined ? {} : { tool: previous.trigger.tool }) });
   }
 
-  const verdict = admitProposal({ candidate: { key: plan.trigger.proposalKey, ...(plan.trigger.tool === undefined ? {} : { tool: plan.trigger.tool }) },
+  const verdict = admitProposal({ candidate: { key: cooldownKey(plan), ...(plan.trigger.tool === undefined ? {} : { tool: plan.trigger.tool }) },
     runId: plan.trigger.runId, at: plan.createdAt, history });
 
   return verdict.allowed ? undefined : pipelineFailure(`automatic_proposal_${verdict.reason}`, "automatic proposal admission was refused by the existing frequency rule");
@@ -114,7 +120,7 @@ export function recipeForPlan(state: BoardState, plan: ToolLearningPlan): { read
 }
 
 export function waitingToolJobReady(state: BoardState, job: LearningJob, plan: ToolLearningPlan,
-  mode: "manual" | "after_turn", executionAuthorized: boolean, explicitResume = false): boolean {
+  mode: "manual" | "after_turn", executionAuthorized: boolean, explicitResume = false, evidence?: ToolEvidenceComparison): boolean {
   const previous = resultForJob(state, job.jobId, job.attempt);
   if (previous === undefined) return false;
 
@@ -136,8 +142,10 @@ export function waitingToolJobReady(state: BoardState, job: LearningJob, plan: T
 
   // A new formula cannot be treated as new user evidence in an old archive.
   // Explicit manual work may establish a new baseline under the same grant.
-  const evidenceArrived = (mode === "manual" || previous.inputFingerprintPolicy === 2)
+  const changedInput = (mode === "manual" || previous.inputFingerprintPolicy === 2)
     && previous.inputFingerprint !== undefined && previous.inputFingerprint !== toolLearningInputFingerprint(state, plan);
+  const evidenceArrived = previous.code === "more_evidence" && evidence !== undefined
+    ? managedEvidenceArrived(state, job, plan, evidence, changedInput) : changedInput;
 
   if (selected === undefined) return evidenceArrived;
 
@@ -155,12 +163,13 @@ export function resumableRecipeForJob(state: BoardState, job: LearningJob, plan:
   return frozen.ok ? frozen.selected : undefined;
 }
 
-export async function nextToolLearningDispatch(boardRoot: string, scope: string, executionAuthorized: boolean, jobIds?: readonly string[]) {
+export async function nextToolLearningDispatch(boardRoot: string, scope: string, executionAuthorized: boolean, jobIds?: readonly string[], centralScope?: string) {
   const loaded = await createBoardReader(boardRoot).load();
   if (!loaded.ok) return pipelineFailure(loaded.reason, loaded.detail);
 
   if (!validToolPipelineJobs(loaded.state)) return pipelineFailure("invalid_pipeline_job", "tool job namespace contains malformed persisted facts");
 
+  const owner = centralScope !== undefined && toolLearningCentralRoot(loaded.state, centralScope) !== undefined ? "central" : "worker";
   for (const job of loaded.state.jobs) {
     if (!job.jobId.startsWith(TOOL_JOB_PREFIX) || job.scope !== scope || (jobIds !== undefined && !jobIds.includes(job.jobId))
       || (job.state !== "queued" && job.state !== "waiting_evidence")) continue;
@@ -183,7 +192,9 @@ export async function nextToolLearningDispatch(boardRoot: string, scope: string,
       if (!frozen.ok) return frozen;
     }
 
-    if (job.state === "queued" || waitingToolJobReady(loaded.state, job, plan, "after_turn", executionAuthorized)) return { ok: true as const, jobId: job.jobId };
+    if (job.state === "queued" || waitingToolJobReady(loaded.state, job, plan, "after_turn", executionAuthorized)) {
+      return { ok: true as const, jobId: job.jobId, owner, state: job.state };
+    }
   }
 
   return { ok: true as const, jobId: undefined };

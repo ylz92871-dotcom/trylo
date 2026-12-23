@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ProviderEvent, ProviderPort } from "../../ports/provider.js";
 import type { TimerScheduler } from "../../subagent/scheduler.js";
 import { readCentralDeliberationStream } from "./deliberation-stream.js";
+import { isCompleteCentralOutputCapacityRejection } from "./deliberation-output-diagnostics.js";
 import { createOpenAiTranslator } from "../../adapters/provider/openai-translate.js";
 import { translateBody } from "../../adapters/provider/openai-stream.js";
 
@@ -316,11 +317,30 @@ const invalidDecision: ProviderEvent[] = [
 const networkFailure: ProviderEvent = { type: "error", class: "network", retryable: false,
   phase: "after_stream_started", message: "stream interrupted" };
 
-async function recordedStream(events: readonly ProviderEvent[], maxTokens = 100) {
+async function recordedStream(events: readonly ProviderEvent[], maxTokens = 100, maxOutputTokens?: number) {
   return readCentralDeliberationStream({ provider: { async *stream() { yield* events; } },
-    request: { attemptId: "reservation:one", model: "local-contract", messages: [], tools: [] },
+    request: { attemptId: "reservation:one", model: "local-contract", messages: [], tools: [],
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }) },
     signal: new AbortController().signal, enabled: () => true, maxTokens, timeoutMs: 10000 });
 }
+
+test("a length refusal with an unbound tool or a completed argument object never qualifies for an increase", async () => {
+  const started = invalidDecision.slice(0, -1);
+  const terminal = { ...finish("tool_calls"), reason: "length" as const, rawReason: "length" };
+  for (const events of [
+    [...started, { type: "tool_call_invalid" as const, toolCallId: "different", name: "submit_central_deliberation",
+      rawArguments: "", message: "invalid_arguments" }],
+    [...started, { type: "tool_call_invalid" as const, toolCallId: "decision:one", name: "forbidden",
+      rawArguments: "", message: "invalid_arguments" }],
+    [...invalidDecision, { type: "tool_call" as const, toolCallId: "decision:one", name: "submit_central_deliberation",
+      arguments: { schemaVersion: 1 } }],
+  ]) {
+    const result = await recordedStream([...events, terminal, usage(8192)], 20000, 8192);
+    assert.equal(result.output, undefined);
+    assert.equal(result.boundary.kind, "complete");
+    assert.equal(isCompleteCentralOutputCapacityRejection(result.diagnostics, result.reason), false);
+  }
+});
 
 test("the sole advertised decision tool binds both opening and completed calls without accepting the legacy name", async () => {
   for (const name of ["submit_learning_change", "submit_central_deliberation"]) {

@@ -1,37 +1,45 @@
 /* Trylo Desktop — Spinner.
  *
- * A small rotating ring used to signal an in-flight run
- * (e.g. the ProcessHeader status line while the agent works).
- * Minimal "small circle" the user asked for. Honors
- * prefers-reduced-motion by slowing rather than freezing.
+ * Indeterminate ring for an in-flight run. A faint mode-accent track keeps
+ * the silhouette legible, while a round-capped comet arc fades into that
+ * track and carries the rotation. Drawn as SVG strokes so the arc stays
+ * smooth at 14px, where the old CSS border arc rendered with hard corners.
+ * Honors prefers-reduced-motion by stopping the loop.
  */
 
 .spinner {
-  display: inline-block;
-  box-sizing: border-box;
-  border-radius: 50%;
-  border: 2px solid var(--ink-mute);
-  border-top-color: var(--brand);
-  flex: 0 0 auto;
-  animation: spinner-rotate 0.7s linear infinite;
-}
-
-.spinner--xs {
-  width: 12px;
-  height: 12px;
-  border-width: 2px;
-}
-
-.spinner--sm {
+  display: block;
   width: 16px;
   height: 16px;
-  border-width: 2px;
+  flex: 0 0 auto;
+  animation: spinner-rotate 1.1s linear infinite;
+  transform-origin: 50% 50%;
 }
 
-.spinner--md {
-  width: 22px;
-  height: 22px;
-  border-width: 2.5px;
+.spinner__track {
+  fill: none;
+  stroke: var(--mode-accent, var(--brand));
+  stroke-width: 2;
+  opacity: 0.16;
+}
+
+.spinner__arc {
+  fill: none;
+  /* r = 6.4 in the 16-unit viewBox → C = 40.21. One 64% comet followed by a
+     full-circumference gap keeps a single dash that the round caps extend. */
+  stroke-dasharray: 25.74 40.22;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.spinner__stop--head {
+  stop-color: var(--mode-accent, var(--brand));
+  stop-opacity: 1;
+}
+
+.spinner__stop--tail {
+  stop-color: var(--mode-accent, var(--brand));
+  stop-opacity: 0.16;
 }
 
 @keyframes spinner-rotate {

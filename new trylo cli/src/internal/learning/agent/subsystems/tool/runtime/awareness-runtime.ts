@@ -13,6 +13,7 @@ import {
   type SelfReport,
   type TaskScope,
 } from "../domain/awareness/index.js";
+import { toolOpportunityProposalKey } from "../domain/awareness/throttle.js";
 import { TOOL_GAP_FENCE, type ToolGapPort } from "../domain/awareness/port.js";
 import { proposalHistoryOf, type ToolLedgerPort } from "./ledger-file.js";
 import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
@@ -22,6 +23,7 @@ import type { ToolPort, ToolBinding } from "../../../../../ports/tools.js";
 import type { ToolObservedCapability } from "../domain/awareness/observed-catalog.js";
 import { captureObservedCatalog } from "./observed-catalog.js";
 import { captureToolTaskText, type ToolTaskText } from "../domain/awareness/task-text.js";
+import { recoveryAdvice, recoveryCue, type RecoveryCue } from "../domain/awareness/recovery.js";
 
 /**
  * 工具学习意识层的运行时（P05 工具学习规格 §2 + §5，TP-1 的**第一次通电**）。
@@ -95,8 +97,8 @@ type TurnSlot = {
   readonly failures: FailureFact[];
   readonly executions: ToolExecutionFact[];
   readonly opportunityReports: Set<string>;
-  semanticPrompted: boolean;
-  semanticPromptBeat?: number;
+  semanticPrompt?: { readonly beat: number; readonly toolCallId: string };
+  recovery?: RecoveryCue;
   /** 频控要的历史。第一次 `observe` 时从账里读一次，之后只追加。 */
   history: readonly ProposalRecord[] | undefined;
   details: readonly ToolGapProposalDetail[];
@@ -114,7 +116,7 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
       return found;
     }
 
-    const fresh: TurnSlot = { failures: [], executions: [], opportunityReports: new Set(), semanticPrompted: false, history: undefined, details: [] };
+    const fresh: TurnSlot = { failures: [], executions: [], opportunityReports: new Set(), history: undefined, details: [] };
 
     turns.set(turnId, fresh);
 
@@ -129,7 +131,9 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
       return false;
     }
 
-    if (beat >= 2 && slot.executions.length > 0 && (!slot.semanticPrompted || slot.semanticPromptBeat === beat)) return true;
+    const lastExecution = slot.executions.at(-1);
+    if (beat >= 2 && lastExecution !== undefined && slot.opportunityReports.size === 0
+      && (slot.semanticPrompt?.toolCallId !== lastExecution.toolCallId || slot.semanticPrompt.beat === beat)) return true;
 
     if (slot.failures.length === 0) return false;
 
@@ -147,10 +151,17 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
     intentOn: (turnId, beat) => intends(turnId, beat),
 
     requestPrompt: async (request) => {
-      if (!intends(request.turnId, request.beat)) return undefined;
-      slotOf(request.turnId).semanticPrompted = true;
-      slotOf(request.turnId).semanticPromptBeat = request.beat;
-      return { role: "system", content: instruction() };
+      const slot = turns.get(request.turnId);
+      if (!slot || closed || unavailable) return undefined;
+
+      const recovery = recoveryAdvice(slot.recovery, request.beat, request.toolNames);
+      if (!intends(request.turnId, request.beat)) {
+        return recovery === undefined ? undefined : { role: "system", content: recovery };
+      }
+      const lastExecution = slot.executions.at(-1);
+      if (lastExecution !== undefined) slot.semanticPrompt = { beat: request.beat, toolCallId: lastExecution.toolCallId };
+
+      return { role: "system", content: recovery === undefined ? instruction() : recovery + "\n" + instruction() };
     },
 
     observe: async (report) => {
@@ -170,12 +181,19 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
 
     for (const failure of report.failures) slot.failures.push(failure);
 
+    const lastExecution = slot.executions.at(-1);
     for (const raw of report.executions ?? []) {
       const fact = decodeToolExecutionFact(raw);
       if (fact !== undefined && !slot.executions.some(item => item.toolCallId === fact.toolCallId)) slot.executions.push(fact);
     }
 
     if (slot.executions.length > 128) slot.executions.splice(0, slot.executions.length - 128);
+
+    if (lastExecution !== slot.executions.at(-1)) {
+      const cue = recoveryCue(report, slot.executions, slot.recovery);
+      if (cue === undefined) delete slot.recovery;
+      else slot.recovery = cue;
+    }
 
     const reportBody = payloadOf(report.selfReport);
     if (decodeToolOpportunityReport(reportBody) !== undefined) {
@@ -218,8 +236,9 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
       refinementAttemptedFor: decisionHistory?.refinementAttemptedFor ?? [],
       successfulTrajectories: decisionHistory?.successfulTrajectories ?? 0,
     });
-    const key = actionKey(action, scope.capability);
     const tool = toolOf(action);
+    const key = opportunity === undefined ? actionKey(action, scope.capability)
+      : toolOpportunityProposalKey(action.kind, tool, opportunity.assessment.need);
     const at = isoNow();
     const verdict = admitProposal({
       candidate: { key, ...(tool === undefined ? {} : { tool }) },
@@ -228,7 +247,10 @@ export function createToolGapRuntime(host: ToolLearningHost): ToolGapRuntime {
       history: slot.history,
     });
     if (!verdict.allowed) {
-      await host.ledger.append({ kind: "throttled", at, turnId, key, reason: verdict.reason });
+      // An uncommissioned observation still provides evidence. Its references
+      // stay in the ledger without consuming quota or creating a funded plan.
+      await host.ledger.append({ kind: "throttled", at, turnId, key, reason: verdict.reason,
+        capability: scope.capability, evidenceRefs: [...new Set(proposal.evidenceRefs)].slice(0, 64) });
       return false;
     }
 
@@ -389,14 +411,11 @@ function payloadOf(raw: string | undefined): unknown {
  */
 export function instruction(): string {
   return [
-    "如果你在这件事上反复碰到工具方面的问题，可以在回答的最后加一个围栏，用一行 JSON 说清楚。",
-    "两种写法，只说一件最要紧的：",
-    `- 手上**没有工具**能做这件事：{"need":"新工具:<用一句话说清是什么事>"}`,
-    `- 某个工具的**描述总让你用错**：{"need":"改进:<它怎么让你用错的>","tool":"<工具名>"}`,
-    '- 工具没有报错，但任务中出现值得复用的重复劳动、绕行或不足：{"kind":"opportunity","need":"<希望改善的能力>","reason":"<结合本任务事实说明原因>","tool":"<可选工具名>","toolCallIds":["<真实调用ID>"],"existingCapability":"insufficient|configuration_sufficient|unknown","expectedBenefit":"<预期收益，尚未证实>"}',
-    "只报告一项有实际任务依据且值得改善的机会。已有工具调整配置即可解决时写 configuration_sufficient，不创建学习任务；成功本身不需要报告。",
-    "",
-    `格式（围栏标记逐字如此）：${"```"}${TOOL_GAP_FENCE}`,
-    "没有就说没有——不要为了写而写。",
+    "完成用户任务后，如果本次已看到值得改善的工具缺口，可在最终答复末尾追加一个内部学习围栏。即使文件读取成功，重复的手工转换、绕行或能力不足也值得考虑。有一项具体机会才附上。",
+    "缺少相应工具时，结合本任务说明需求和原因，省略 tool，toolCallIds 写 []。如果是已挂载工具的具体问题，使用该工具的真实名称和直接相关的调用 ID。仅调整配置就能满足需求时写 configuration_sufficient。",
+    '如果反复失败，也可使用简短诊断 {"need":"新工具:<所需能力>"} 或 {"need":"改进:<描述问题>","tool":"<实际工具名>"}。',
+    `${"```"}${TOOL_GAP_FENCE}`,
+    '{"kind":"opportunity","need":"<可复用的能力>","reason":"<本任务中看到的具体依据>","toolCallIds":[],"existingCapability":"insufficient"}',
+    "```",
   ].join("\n");
 }

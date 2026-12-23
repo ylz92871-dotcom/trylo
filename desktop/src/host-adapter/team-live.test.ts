@@ -617,6 +617,7 @@ it.each([
           parents: parentRequests,
           children: requests.length,
           spawnEvents: agentIds.length,
+          invocations: service.argv.length,
         }
         const resumedEvents: LoopEvent[] = []
         await fresh.runCode(workspace, 'team-proof', {
@@ -632,11 +633,13 @@ it.each([
         await Promise.all(service.exits.values())
         const argv = service.argv.find((args) => args.includes('--resume'))
         expect(argv?.[argv.indexOf('--resume') + 1]).toBe(initial)
+        // Established sessions go straight to the CLI journal. Listing is
+        // reserved for an unconfirmed session creation.
         expect(
-          service.argv.some(
+          service.argv.slice(before.invocations).some(
             (args) => args.includes('session') && args.includes('list') && args.includes('--json'),
           ),
-        ).toBe(true)
+        ).toBe(false)
         expect(parentRequests).toBe(before.parents + 1)
         expect(requests).toHaveLength(before.children)
         expect(agentIds).toHaveLength(before.spawnEvents)

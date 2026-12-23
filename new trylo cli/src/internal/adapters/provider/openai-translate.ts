@@ -1,5 +1,5 @@
 import type { CompleteInputTokenObservation, ProviderEvent, ProviderFinishReason } from "../../ports/provider.js";
-import { parseToolInput } from "./invalid-tool-input.js";
+import { INVALID_TOOL_INPUT_MESSAGE, parseToolInput } from "./invalid-tool-input.js";
 import { openAiStreamError } from "./openai-stream-error.js";
 
 /**
@@ -18,6 +18,8 @@ type OpenToolAssembly = {
   id: string;
   name: string;
   text: string;
+  open: boolean;
+  malformedArguments: boolean;
 };
 
 /** The translation's memory: blocks still open, tool calls still assembling. */
@@ -90,7 +92,8 @@ function pushChunk(state: TranslatorState, payload: unknown): ProviderEvent[] {
     return events;
   }
 
-  const choice = choices[0] as Record<string, unknown>;
+  const choice = choices[0];
+  if (typeof choice !== "object" || choice === null) return events;
   const delta = choice.delta;
   // Completion metadata is independent from content. Compatible gateways may
   // end with a null/omitted delta; dropping it loses finish and native state.
@@ -104,8 +107,12 @@ function pushChunk(state: TranslatorState, payload: unknown): ProviderEvent[] {
   // silently invisible: no error, just nothing. `??` keeps providers that fill
   // `reasoning_content` byte-for-byte unchanged, and a null placeholder can no
   // longer mask the field that actually carries text.
-  events.push(...reasoningEvents(state, deltaRecord.reasoning_content ?? deltaRecord.reasoning));
-  events.push(...toolCallEvents(state, deltaRecord.tool_calls));
+  const nativeReasoning = deltaRecord.reasoning_content;
+  const reasoning = typeof nativeReasoning === "string" && nativeReasoning.length > 0 ? nativeReasoning : deltaRecord.reasoning;
+  events.push(...reasoningEvents(state, reasoning));
+  const toolEvents = toolCallEvents(state, deltaRecord.tool_calls);
+  events.push(...toolEvents);
+  if (toolEvents.some(event => event.type === "error")) return events;
   events.push(...finishEvents(state, choice.finish_reason));
 
   return events;
@@ -226,44 +233,51 @@ function toolCallEvents(state: TranslatorState, toolCalls: unknown): ProviderEve
     return events;
   }
 
-  for (const raw of toolCalls) {
-    if (typeof raw !== "object" || raw === null) {
-      continue;
-    }
+  for (const [position, raw] of toolCalls.entries()) {
+    if (typeof raw !== "object" || raw === null) continue;
 
     const call = raw as Record<string, unknown>;
-    const index = typeof call.index === "number" ? call.index : 0;
-    const id = typeof call.id === "string" ? call.id : `call-${index}`;
+    const index = call.index === undefined ? position : call.index;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) {
+      return [toolAssemblyFailure("invalid_tool_call_index")];
+    }
+    const id = typeof call.id === "string" ? call.id : "";
     const fn = call.function;
-    const fnRecord = typeof fn === "object" && fn !== null ? (fn as Record<string, unknown>) : {};
-    const name = typeof fnRecord.name === "string" ? fnRecord.name : "";
-    const argsText = typeof fnRecord.arguments === "string" ? fnRecord.arguments : "";
-    const existing = state.tools.get(index);
-    if (existing === undefined) {
-      state.tools.set(index, { id, name, text: argsText });
-      events.push({ type: "tool_input_start", toolCallId: id, name });
-      if (argsText.length > 0) {
-        events.push({ type: "tool_input_delta", toolCallId: id, argumentsText: argsText });
-      }
-      continue;
+    const fields = typeof fn === "object" && fn !== null ? fn as Record<string, unknown> : {};
+    const name = typeof fields.name === "string" ? fields.name : "";
+    const fragment = typeof fields.arguments === "string" ? fields.arguments : "";
+    const assembly = state.tools.get(index) ?? { id: "", name: "", text: "", open: false, malformedArguments: false };
+    if (fields.arguments !== undefined && typeof fields.arguments !== "string") assembly.malformedArguments = true;
+    if ((assembly.id && id && assembly.id !== id) || (assembly.name && name && assembly.name !== name)) {
+      return [toolAssemblyFailure("conflicting_tool_call_identity")];
     }
 
-    existing.text += argsText;
-
-    if (name.length > 0 && existing.name.length === 0) {
-      existing.name = name;
+    if (!assembly.id && id) {
+      if ([...state.tools.values()].some(tool => tool.id === id)) return [toolAssemblyFailure("duplicate_tool_call_id")];
+      assembly.id = id;
     }
+    assembly.name ||= name;
+    assembly.text += fragment;
+    state.tools.set(index, assembly);
 
-    if (argsText.length > 0) {
-      // The *open* call's id, not this fragment's: later fragments carry only
-      // `index` and `arguments`, and re-deriving an id here (`call-0`) would
-      // point the delta at a call that was never opened — where the stream
-      // accumulator drops it silently, losing every argument after the first.
-      events.push({ type: "tool_input_delta", toolCallId: existing.id, argumentsText: argsText });
+    if (assembly.open) {
+      if (fragment) events.push({ type: "tool_input_delta", toolCallId: assembly.id, argumentsText: fragment });
+    } else if (assembly.id && assembly.name) {
+      openToolInput(assembly, events);
     }
   }
 
   return events;
+}
+
+function openToolInput(assembly: OpenToolAssembly, events: ProviderEvent[]): void {
+  assembly.open = true;
+  events.push({ type: "tool_input_start", toolCallId: assembly.id, name: assembly.name });
+  if (assembly.text) events.push({ type: "tool_input_delta", toolCallId: assembly.id, argumentsText: assembly.text });
+}
+
+function toolAssemblyFailure(message: string): ProviderEvent {
+  return { type: "error", class: "protocol", phase: "after_stream_started", retryable: false, message };
 }
 
 /**
@@ -279,14 +293,16 @@ function finishEvents(state: TranslatorState, finishReason: unknown): ProviderEv
   }
 
   const events = closeOpenBlocks(state);
+  const hadTools = state.tools.size > 0;
   const tools = closeAllTools(state);
 
   events.push(...tools);
+  if (tools.some(event => event.type === "error")) return events;
   events.push({
     type: "finish",
     reason: mapFinishReason(finishReason),
     rawReason: finishReason,
-    requiresFollowUp: finishReason === "tool_calls" || (finishReason === "stop" && tools.length > 0),
+    requiresFollowUp: finishReason === "tool_calls" || (finishReason === "stop" && hadTools),
   });
 
   return events;
@@ -314,8 +330,17 @@ function closeAllTools(state: TranslatorState): ProviderEvent[] {
   const events: ProviderEvent[] = [];
 
   for (const [index, assembly] of [...state.tools.entries()].sort((a, b) => a[0] - b[0])) {
-    state.tools.delete(index);
-    const parsed = parseToolInput(assembly.text);
+    if (assembly.name.length === 0) return [toolAssemblyFailure("missing_tool_call_name")];
+    if (!assembly.id) {
+      assembly.id = `call-${index}`;
+      if ([...state.tools.values()].some(tool => tool !== assembly && tool.id === assembly.id)) {
+        return [toolAssemblyFailure("duplicate_tool_call_id")];
+      }
+    }
+    if (!assembly.open) openToolInput(assembly, events);
+    const parsed = assembly.malformedArguments
+      ? { ok: false as const, message: INVALID_TOOL_INPUT_MESSAGE }
+      : parseToolInput(assembly.text);
     if (parsed.ok) {
       events.push({ type: "tool_call", toolCallId: assembly.id, name: assembly.name, arguments: parsed.arguments });
       continue;
@@ -330,6 +355,7 @@ function closeAllTools(state: TranslatorState): ProviderEvent[] {
     });
   }
 
+  state.tools.clear();
   return events;
 }
 

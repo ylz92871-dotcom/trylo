@@ -2,6 +2,41 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { reduce, reduceAll } from "./reducer.js";
 import { emptyBoardState, normalizeBoardState } from "./state.js";
+import { methodUsageOf } from "./method-usage.js";
+
+test("a late withdrawal removes only its own opportunity, version and source", () => {
+  const observed = (versionId: string, opportunityId: string, sequence: number, source: "self_report" | "external") => ({
+    observationId: JSON.stringify([versionId, opportunityId, source]), versionId, opportunityId,
+    taskId: "turn-a", sequence, scopeId: "ws", features: {}, source,
+    adoption: "displayed" as const, outcome: "helped" as const, revision: 0,
+  });
+  const first = observed("ver:w1", "a", 1, "self_report");
+  const second = observed("ver:w1", "b", 1, "self_report");
+  const other = observed("ver:w2", "a", 3, "self_report");
+  const independent = observed("ver:w2", "a", 3, "external");
+  const initial = reduceAll(emptyBoardState(), [
+    fielding("one"), fielding("two", { exposureId: "exp-2" }),
+    fielding("three", { exposureId: "exp-3", versionId: other.versionId }),
+    feedback("a", { exposureId: "exp-1", observation: first }),
+    feedback("b", { exposureId: "exp-2", observation: second }),
+    feedback("c", { exposureId: "exp-3", versionId: other.versionId, observation: other }),
+    feedback("d", { exposureId: "exp-3", versionId: other.versionId, observation: independent }),
+  ]);
+  assert.ok(initial.ok);
+
+  const withdraw = (observation: typeof first, exposureId: string) => feedback(`withdraw:${observation.observationId}`, {
+    versionId: observation.versionId, exposureId, helped: false,
+    observation: { ...observation, revision: 1, outcome: "unknown" },
+  });
+  const partial = reduceAll(initial.state, [withdraw(first, "exp-1"), withdraw(other, "exp-3")]);
+  assert.ok(partial.ok);
+  const counts = (state: typeof initial.state) => [...methodUsageOf(state).values()].map(row => row.helpedTurns.size);
+  assert.deepEqual(counts(partial.state), [1, 1]);
+  const final = reduce(partial.state, withdraw(second, "exp-2"));
+  assert.ok(final.ok);
+  assert.deepEqual(counts(final.state), [0, 1]);
+  assert.equal(final.state.feedbacks.length, 7);
+});
 
 /**
  * M1 控制板记账合同：上场/反馈的形状守卫、幂等与旧快照兼容。

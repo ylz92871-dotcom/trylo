@@ -10,9 +10,12 @@ import { domainProvider, successfulDomainResponse } from "../../integration/cent
 import { centralBudgetProjection } from "../../learning/control/central-budget-state.js";
 import { centralLearningSpent } from "../../learning/control/coordination-contract.js";
 import { contentHashOf } from "../../learning/control/hash.js";
+import { createFileCollaborationBoard } from "../../learning/agent/subsystems/collaboration/runtime/index.js";
+import { createCollaborationExperienceStore } from "../../learning/agent/subsystems/collaboration/experience/index.js";
 import type { CliContext } from "./context.js";
 import { createCentralRuntimeCollaboration } from "./central-runtime-collaboration.js";
 import { createCentralRuntimeSkill } from "./central-runtime-skill.js";
+import { readHistoricalCollaborationTeam } from "./collaboration-source-team.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { createHermesSkillRuntime } from "./hermes-skill-runtime.js";
 import type { SkillDailyConnection } from "./skill-daily-provider.js";
@@ -130,6 +133,82 @@ test("independent collaboration rejects a divergent Board before constructing a 
   assert.throws(() => createCentralRuntimeCollaboration({ ...h, boardRoot: path.join(h.boardRoot, "other"),
     provider: transport.provider, model: "test-only", modelRef: "test-only", enabled: () => true }), /central_collaboration_board_root_mismatch/);
   assert.equal(transport.requests.length, 0);
+});
+
+for (const surface of ["code", "work"] as const) {
+  test(`independent collaboration learns from the reported frozen ${surface} team for future members of its profile`, async t => {
+    const h = await fixture(t), reportId = "report:frozen-team-handoff";
+    const profile = { frozenProfile: { id: "original-profile", surface, members: [
+      { memberId: "worker-a", baseRole: "worker", displayName: "Worker", overlay: {
+        model: "inherit", systemPromptOverlay: "Private launch instructions", skills: [], tools: ["Read"] } },
+      { memberId: "reviewer-a", baseRole: "reviewer", displayName: "Reviewer", overlay: {
+        model: "inherit", systemPromptOverlay: "", skills: [], tools: ["Grep"] } },
+    ] } };
+    const sourcePath = path.join(h.scope, ".trylo", "team", "ended-team", "profile.v1.json");
+    const practice = "Request and confirm the exact artifact version before inspecting it.";
+    const transport = domainProvider(() => successfulDomainResponse({
+      kind: "propose", familyId: "reference-handoff", title: "Confirm an artifact version",
+      summary: "Ask for the version before reviewing the handoff.", sourceRefs: [reportId], adjustments: [], needs: [],
+      experiences: [{ ownerRef: "member:reviewer-a", familyId: "reference-handoff", situation: "The incoming handoff identifies only a filename.",
+        responsibilities: ["Reviewer"], practice, sourceRefs: [reportId], conditions: { surface } }],
+    }));
+    const runtime = createCentralRuntimeCollaboration({ ...h,
+      ctx: { ...h.ctx, readFile: file => file === sourcePath ? JSON.stringify(profile) : undefined },
+      provider: transport.provider, model: "scripted-domain-model", modelRef: "test-only:scripted-domain-model", enabled: () => true });
+    t.after(() => runtime.close());
+    const reported = await runtime.control.report({ scope: h.scope, problemKey: "frozen-team-handoff", report: {
+      reportId, source: { teamRunId: "ended-team", taskId: "ended-team-task", memberId: "reviewer-a" },
+      facts: ["The review received the file without its version."], evidenceRefs: ["execution:review-handoff"] } });
+
+    assert.ok(reported.ok);
+    const focused = await runtime.control.decide({ issueId: reported.issue.issueId, expectedRevision: reported.issue.revision,
+      decision: "focused_learning", reason: "Investigate the original review handoff.", sourceRefs: [reportId] });
+
+    assert.ok(focused.ok);
+    const prepared = await runtime.port.prepare({ issueId: focused.issue.issueId, authorizedAllowance: allowance }, signal());
+    assert.equal(prepared.status, "ready");
+    if (prepared.status !== "ready") return;
+
+    assert.equal(prepared.condition?.features.selectedPopulation, "frozen_host_structure");
+    assert.equal(prepared.condition?.features.surface, surface);
+    assert.equal(prepared.condition?.features.memberCount, 2);
+    const result = await runtime.port.dispatch(await h.fund(prepared), signal());
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(result.status, "completed");
+    const request = transport.requests[0]!;
+    assert.deepEqual(request.tools, []);
+    const input = request.messages.find(message => message.role === "user")!.content;
+    assert.match(input, /"runId":"ended-team"/);
+    assert.match(input, /"kind":"legacy_member","workspace":.+?"profileId":"original-profile","memberId":"reviewer-a"/);
+    assert.doesNotMatch(input, /Private launch instructions/);
+
+    const board = createFileCollaborationBoard(h.boardRoot, () => true);
+    const experience = createCollaborationExperienceStore({ board, scope: h.scope, now: () => at });
+    const loadFor = (profileId: string, memberId: string, activeSurface: "code" | "work" = surface) => experience.prepareExperience({
+      owner: { kind: "legacy_member", workspace: h.scope, profileId, memberId }, maxChars: 600,
+      context: { surface: activeSurface, useScope: { workspaceId: h.scope, taskId: "next-team-task" }, responsibilities: ["reviewer"] } });
+    const next = await loadFor("original-profile", "reviewer-a");
+    assert.ok(next.ok);
+    assert.ok(next.text.includes(practice));
+    for (const unrelated of [await loadFor("original-profile", "worker-a"), await loadFor("other-profile", "reviewer-a"),
+      await loadFor("original-profile", "reviewer-a", surface === "code" ? "work" : "code")]) {
+      assert.ok(unrelated.ok);
+      assert.deepEqual(unrelated.versionIds, []);
+    }
+  });
+}
+
+test("ambiguous team sources and profiles redirected to another run do not supply learning context", () => {
+  const scope = path.resolve("team-source-fixture");
+  const report = (teamRunId: string) => ({ reportId: `report:${teamRunId}`,
+    source: { teamRunId, taskId: "source-task", memberId: "worker-a" }, facts: ["A handoff needs review."], evidenceRefs: ["handoff:1"] });
+  const issue = { schemaVersion: 1 as const, issueId: "issue:team-source", scope, problemKey: "handoff", revision: 1,
+    reports: [report("source-a")], decision: { kind: "unreviewed" as const }, createdAt: at, updatedAt: at };
+  const unexpectedRead = () => assert.fail("An ambiguous or redirected profile must not be read");
+  assert.equal(readHistoricalCollaborationTeam({ scope, readFile: unexpectedRead },
+    { ...issue, reports: [...issue.reports, report("source-b")] }), undefined);
+  assert.equal(readHistoricalCollaborationTeam({ scope, readFile: unexpectedRead,
+    realPath: file => file === scope ? scope : path.join(scope, ".trylo", "team", "source-b", "profile.v1.json") }, issue), undefined);
 });
 
 test("independent Hermes scope refuses preparation when disabled or closed before using native review", async t => {

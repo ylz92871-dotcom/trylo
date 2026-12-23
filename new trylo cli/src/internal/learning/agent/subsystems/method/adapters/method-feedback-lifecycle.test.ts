@@ -3,12 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createMethodBoardWriter } from "./board-writer.js";
+import { correctExperience } from "./experience-correction.js";
+import { settlementFor } from "../assets/settlement.js";
+import { WORKING_LAYER_CAPACITY } from "../../../../control/method-retention-policy.js";
+import { createMethodBoardWriter, variantsOf } from "./board-writer.js";
 import { createMethodBoard } from "../orchestration/board.js";
 import type { MethodCard } from "../domain/contracts.js";
 import { nicheOf } from "../domain/niche.js";
 import { emptyBoardState, normalizeBoardState } from "../../../../control/state.js";
-import { reduce } from "../../../../control/reducer.js";
+import { reduce, reduceRecordedCommand } from "../../../../control/reducer.js";
 import { createBoardReader, withBoardWriter } from "../../../../../adapters/learning-store/file-event-store.js";
 import { recoverMethodCommandIdentities } from "../../../../control/method-replay.js";
 
@@ -216,5 +219,135 @@ test("retention commands guard promotion evidence and preserve evicted assets ac
     const board = createMethodBoard({ archive: createMethodBoardWriter(root), emit: () => {}, now: () => AT });
 
     assert.equal(await board.requestSlot({ turnId: "after-eviction", beat: 1, toolNames: ["read_file"] }), undefined);
+  });
+});
+
+test("repeat deliveries of a corrected opportunity cannot restore its old vote", async () => {
+  await withRoot(async root => {
+    const writer = await seeded(root);
+    const versionId = "version-1", turnId = "repeat";
+    const deliver = async (beat: number, opportunityId: string) => {
+      const exposureId = `delivery-${beat}`;
+      const identity = { versionId, turnId, exposureId, writeId: exposureId, observedAt: AT };
+      const context = { taskId: turnId, opportunityId, situation: "inspect files", features: {} };
+      assert.ok((await writer.recordUse({ ...identity, proposalId: "proposal-1", beat,
+        requestId: exposureId, scope: nicheOf(card), binding: { context } })).ok);
+      assert.ok((await writer.recordFeedback({ ...identity, helped: true })).ok);
+    };
+    await deliver(1, "same");
+    await deliver(2, "same");
+    const initial = await createBoardReader(root).load();
+    assert.ok(initial.ok);
+    const observation = initial.state.feedbacks[0]?.observation;
+    assert.ok(observation);
+    assert.equal(initial.state.feedbacks[1]?.observation, undefined);
+    await correctExperience(root, writer, () => AT, observation.observationId, "unknown", "withdraw");
+    await deliver(3, "same");
+    const corrected = await createBoardReader(root).load();
+    assert.ok(corrected.ok);
+    assert.equal(corrected.state.feedbacks.length, 4);
+    assert.equal(variantsOf(corrected.state)[0]?.ledger.helpedCount, 0);
+
+    await deliver(4, "different");
+    const after = await writer.load();
+    assert.ok(after.ok);
+    assert.equal(after.variants[0]?.ledger.helpedCount, 1);
+  });
+});
+
+test("a superseded positive can explain a historical promotion but cannot authorize a new one", async () => {
+  await withRoot(async root => {
+    const writer = await seeded(root);
+    const versionId = "version-1";
+    for (const turnId of ["first", "second", "third"]) {
+      const identity = { turnId, versionId, exposureId: turnId, writeId: turnId, observedAt: AT };
+      assert.ok((await writer.recordUse({ ...identity, proposalId: "proposal-1", beat: 1,
+        requestId: turnId, scope: nicheOf(card) })).ok);
+      assert.ok((await writer.recordFeedback({ ...identity, helped: turnId !== "third",
+        context: { taskId: turnId, opportunityId: turnId, situation: "inspect files", features: {} } })).ok);
+    }
+    const before = await createBoardReader(root).load();
+    assert.ok(before.ok);
+    const first = before.state.feedbacks[0]?.observation;
+    assert.ok(first);
+    await correctExperience(root, writer, () => AT, first.observationId, "unhelpful", "recheck");
+    const corrected = await createBoardReader(root).load();
+    assert.ok(corrected.ok);
+
+    const promotion = { type: "set_method_retention", commandId: "historical", issuedAt: AT,
+      record: { versionId, layer: "middle", retention: "retained", recordedAt: AT } } as const;
+    assert.equal(reduce(corrected.state, promotion).ok, false);
+    const historical = reduceRecordedCommand(corrected.state, promotion);
+    assert.ok(historical.ok);
+    assert.equal(historical.state.methodRetentions?.[0]?.layer, "middle");
+    assert.deepEqual(variantsOf(historical.state), variantsOf(corrected.state));
+    assert.equal(variantsOf(historical.state)[0]?.layer, "working");
+  });
+});
+
+test("late correction removes middle protection across restart and never rewrites past settlement", async () => {
+  await withRoot(async root => {
+    const writer = await seeded(root);
+    const board = createMethodBoard({ archive: writer, emit: () => {}, now: () => AT });
+    const versionId = "version-1";
+    for (const turnId of ["first", "second", "third"]) {
+      const request = { turnId, beat: 1, attemptId: turnId };
+      const slot = await board.requestSlot({ turnId, beat: 1, toolNames: ["read_file"] });
+      assert.ok(slot);
+      await board.recordFielding({ ...request, receipts: slot.receipts });
+      await board.recordFeedback({ ...request, items: [{ versionId, helped: turnId !== "third" }],
+        context: { taskId: turnId, opportunityId: turnId, situation: "inspect files", features: {} } });
+      await board.endTurn(turnId);
+    }
+
+    const initial = await createBoardReader(root).load();
+    assert.ok(initial.ok);
+    const first = initial.state.feedbacks[0]!;
+    assert.ok(first.observation);
+    assert.equal(initial.state.methodRetentions?.[0]?.layer, "middle");
+
+    const correct = (outcome: "unknown" | "helped" | "unhelpful") =>
+      correctExperience(root, writer, () => AT, first.observation!.observationId, outcome, "review");
+    await correct("unknown");
+    await correct("unknown");
+    const compacted = await withBoardWriter(root, async store => {
+      const loaded = await store.load();
+      assert.ok(loaded.ok);
+      assert.equal(loaded.state.feedbacks.length, 4);
+      assert.equal(loaded.state.methodRetentions?.[0]?.layer, "middle");
+      return store.compact(loaded.generation);
+    });
+    assert.ok(compacted.ok);
+
+    const current = async () => {
+      const archive = await createMethodBoardWriter(root).load();
+      assert.ok(archive.ok);
+      const variant = archive.variants[0]!;
+      return [variant.layer, variant.ledger.helpedCount, variant.ledger.counterexamples];
+    };
+    assert.deepEqual(await current(), ["working", 1, 0]);
+    await correct("helped");
+    assert.deepEqual(await current(), ["middle", 2, 0]);
+    await correct("unhelpful");
+    assert.deepEqual(await current(), ["working", 1, 0]);
+
+    const stale = await writer.recordFeedback({ writeId: "stale", turnId: first.turnId, versionId,
+      helped: true, observation: first.observation, observedAt: AT });
+    assert.equal(stale.ok, false);
+
+    const archive = await writer.load();
+    assert.ok(archive.ok);
+    const oldest = archive.variants[0]!;
+    const newer = Array.from({ length: WORKING_LAYER_CAPACITY }, (_, i) => ({
+      ...oldest, versionId: `newer-${i}`, ledger: { ...oldest.ledger, lastUsedSeq: i + 4 },
+    }));
+    const changes = settlementFor([oldest, ...newer], AT);
+    assert.deepEqual(changes, [{ versionId, layer: "working", retention: "evicted", recordedAt: AT }]);
+    const evicted = await withBoardWriter(root, store => store.apply({
+      type: "set_method_retention", commandId: "evict-revised", issuedAt: AT, record: changes[0]!,
+    }));
+    assert.ok(evicted.ok);
+    const next = createMethodBoard({ archive: createMethodBoardWriter(root), emit: () => {}, now: () => AT });
+    assert.equal(await next.requestSlot({ turnId: "next", beat: 1, toolNames: ["read_file"] }), undefined);
   });
 });

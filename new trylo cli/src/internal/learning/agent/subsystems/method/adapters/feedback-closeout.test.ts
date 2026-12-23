@@ -83,6 +83,18 @@ test("missing first representative feedback cannot be replaced by a later succes
   assert.equal(evidence.dependent, 1);
 }));
 
+test("a report-only request cannot expose a displayed or adopted method before associated execution", async () => board(async h => {
+  await h.field();
+  const request = { turnId: context().taskId, beat: 2, toolNames: [], feedbackOnly: true as const,
+    requestBoundarySequence: 20 };
+  assert.ok(h.runtime.feedbackSlot);
+  assert.equal(await h.runtime.feedbackSlot(request), undefined, "display alone is not a feedback opportunity on a report-only request");
+
+  await h.adopt();
+  assert.equal(await h.runtime.feedbackSlot(request), undefined, "adoption without actual execution cannot be assessed here");
+  assert.equal((await h.store.load()).observations.length, 0);
+}));
+
 test("the public persistent writer rejects omitted representative metadata and hidden adopted failures", async () => board(async h => {
   const feedback = await h.field();
   await h.adopt();

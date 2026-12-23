@@ -8,8 +8,10 @@ import { createCollaborationExperienceStore } from "../../learning/agent/subsyst
 import type { CentralLearningIntentDraft, CentralLearningConfiguration, CentralLearningOperation } from "../../learning/central/runtime/contracts.js";
 import { centralLearningSpent } from "../../learning/control/coordination-contract.js";
 import { centralBudgetProjection } from "../../learning/control/central-budget-state.js";
+import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
 import { emptyCentralRuntimeState } from "../../learning/central/runtime/records.js";
 import { startWork } from "../../learning/central/runtime/transitions.js";
+import { CENTRAL_RUNTIME_LIMITS } from "../../learning/central/runtime/validation.js";
 import { readCentralPursuitObservations } from "../learning-allocation/pursuit-observations.js";
 import { createCentralCollaborationExecution } from "./collaboration.js";
 import { createCentralRuntimeAgentExecution } from "./runtime-agent-execution.js";
@@ -17,6 +19,7 @@ import { readRuntimeAgentOriginalWork, readRuntimeAgentWork } from "./runtime-ag
 import { readFrozenStage } from "./stage-evidence.js";
 import { recordCentralStageObservation } from "./observations.js";
 import { createCentralRuntimeStore } from "./runtime-store.js";
+import { createCentralLearningDriver } from "./runtime-driver.js";
 import { createCentralRuntimeContextReader } from "./runtime-context.js";
 import { DOMAIN_TEST_NOW, DOMAIN_TEST_SCOPE, domainProvider, domainTestSignal,
   successfulDomainResponse, withDomainBoard } from "./testing/domain-funding.test.js";
@@ -141,6 +144,78 @@ test("model-selected newer issue reaches the real worker; advice does not fund a
   await assert.rejects(cold.execute({ ...work, operation: { ...work.operation, allowance: { ...increment, maxCalls: 2 } } }, domainTestSignal()), /frame_invalid/);
 }));
 
+test("the central driver can choose a smaller numerical consultation after an explicit root limit reduction", async () => withDomainBoard(async fx => {
+  const h = await fixture(fx), selected = intent(h.newIssue.issueId), selectedSource = "runtime-report:new";
+  const root = (await fx.load()).centralLearningBudgets?.[0];
+  assert.ok(root);
+  const rootRef = { budgetId: root.budgetId, scope: root.scope, openedSequence: root.openedSequence, authorizationRef: root.authorizationRef };
+  const focused = await h.control.decide({ issueId: h.newIssue.issueId, expectedRevision: h.newIssue.revision,
+    decision: "focused_learning", reason: "Investigate the actual reported handoff", sourceRefs: [selectedSource] });
+  assert.ok(focused.ok);
+
+  const adapter = createCentralRuntimeAgentExecution({ ...h.options, rootRef });
+  const source = { ref: selectedSource, kind: "source" as const, text: "The receiver repeated work after an incomplete handoff", sourceRefs: [] };
+  const consult = { ...operation, kind: "consult" as const, operationId: "runtime-operation:request-advice" };
+  const smaller = { ...consult, operationId: "runtime-operation:request-smaller-advice", allowance: { ...increment, maxTokens: 8000 } };
+  let modelRequests = 0;
+  const driver = createCentralLearningDriver({ boardRoot: fx.boardRoot, scope: DOMAIN_TEST_SCOPE, now: () => DOMAIN_TEST_NOW,
+    enabled: () => true, execution: adapter, source: {
+      async snapshot() {
+        return { boardSequence: (await fx.load()).sequence, sourceRefs: [source.ref], materials: [source],
+          opportunities: [{ subject: selected.subject, sourceRef: source.ref, description: source.text, constraints: [] }] };
+      },
+      async read() { throw new Error("Unexpected source read"); },
+    }, deliberation: { async deliberate(request) {
+      modelRequests += 1;
+      if (modelRequests === 2) assert.ok(request.materials.some(row => row.kind === "work_result"
+        && row.text.includes("central_runtime_agent_lifetime_authorization_exhausted")));
+
+      return { schemaVersion: 1, intents: [{ ...selected, continuation: { kind: "ready", operation: modelRequests === 1 ? consult : smaller } }],
+        sourceRefs: [source.ref], publicExplanation: "Price the original bounded stage from its evidence." };
+    } } });
+  const input = { scope: DOMAIN_TEST_SCOPE, configuration: { ...configuration, rootRef }, signal: domainTestSignal(),
+    wake: { reason: "fixture", sourceRefs: [source.ref] }, publish() {} };
+  const state = () => createCentralRuntimeStore({ boardRoot: fx.boardRoot, enabled: () => true }).read(DOMAIN_TEST_SCOPE);
+
+  try {
+    assert.equal((await driver.drive(input)).state, "ready");
+    await fx.act({ kind: "set_budget_limit", budgetId: root.budgetId, expectedSequence: (await fx.load()).sequence,
+      changeId: "runtime-test:reduce-before-consultation", limits: { tokens: 10000, calls: 2, steps: 2 },
+      authorizationRef: "runtime-test:explicit-budget-reduction" });
+
+    const blocked = await driver.drive(input);
+    assert.equal(blocked.state, "ready");
+    assert.equal(blocked.reason, "central_numerical_consultation_not_obtained");
+    const result = (await state()).state.completed.find(row => row.operation.operationId === consult.operationId);
+    assert.equal(result?.outcome, "returned");
+    assert.match(result.publicResult, /central_runtime_agent_lifetime_authorization_exhausted/);
+    assert.ok(result.resultRefs.includes(root.budgetId));
+    assert.equal(modelRequests, 1);
+
+    assert.equal((await driver.drive(input)).state, "ready");
+    assert.equal((await driver.drive(input)).state, "ready");
+    const advice = (await state()).state.materials.find(row => row.kind === "numerical_advice");
+    assert.ok(advice);
+    const { representation, decision, ...body } = JSON.parse(advice.text);
+    assert.equal(representation, "pursuit_valuation_next_step_reuses_decision_next_step");
+    assert.equal(decision.basis.budgetId, root.budgetId);
+    assert.equal(decision.valuation.evaluations.length, 1);
+    assert.equal(body.incrementalAllowance.maxTokens, 8000);
+    const { evaluationIndex, ...action } = decision.nextStep;
+    const evaluation = decision.valuation.evaluations[evaluationIndex];
+    assert.equal(evaluation.prediction.mean, 0.5);
+    assert.equal(evaluation.candidate.opportunity.offer.reserve.tokens, 8000);
+    const nextStep = { ...action, evaluation };
+    const original = { ...body, decision: { ...decision, nextStep, valuation: { ...decision.valuation, nextStep } } };
+    assert.ok(canonicalJson(original).length > CENTRAL_RUNTIME_LIMITS.textChars);
+    assert.ok(advice.text.length <= CENTRAL_RUNTIME_LIMITS.textChars);
+    assert.equal(advice.ref, `runtime-agent-advice:${contentHashOf(original)}`, "the compact advice retains the exact original decision");
+    assert.equal(modelRequests, 2);
+    assert.equal((await fx.load()).centralLearningGrants?.length ?? 0, 0);
+    assert.equal(h.provider.requests.length, 0);
+  } finally { await driver.close?.(); }
+}));
+
 test("a crash after the original pending fence leaves unknown; neither recovery nor execute blindly dispatches", async () => withDomainBoard(async fx => {
   const h = await fixture(fx), work = await h.prepare(), decoded = readRuntimeAgentWork(work, DOMAIN_TEST_SCOPE);
   const frozen = await readFrozenStage({ boardRoot: fx.boardRoot, scope: DOMAIN_TEST_SCOPE,
@@ -158,6 +233,39 @@ test("a crash after the original pending fence leaves unknown; neither recovery 
   assert.equal((await cold.execute(work, domainTestSignal())).outcome, "unknown");
   assert.equal(h.provider.requests.length, 0);
   assert.deepEqual(await fx.load(), before);
+}));
+
+test("an existing paid allowance of the same size binds once and rebuilds the exact frozen operation", async () => withDomainBoard(async fx => {
+  const h = await fixture(fx), selected = intent(h.newIssue.issueId);
+  const focused = await h.control.decide({ issueId: h.newIssue.issueId, expectedRevision: h.newIssue.revision,
+    decision: "focused_learning", reason: "Fund an original stage", sourceRefs: h.newIssue.reports[0]!.evidenceRefs });
+  assert.ok(focused.ok);
+  const offered = await h.port.prepare({ issueId: h.newIssue.issueId, authorizedAllowance: increment, operationAllowance: increment }, domainTestSignal());
+  const initial = await fx.fund(offered);
+  const before = await fx.load(), prior = before.centralLearningGrants![0]!, budgetId = prior.budgetId!;
+  assert.deepEqual(prior.allowance, increment);
+
+  const work = await h.prepare(selected), bound = await fx.load(), grant = bound.centralLearningGrants![0]!;
+
+  assert.equal(readRuntimeAgentWork(work, DOMAIN_TEST_SCOPE).input.stageRef, initial.stageRef);
+  assert.equal(grant.grantId, initial.grantId);
+  assert.notEqual(grant.planRef, prior.planRef);
+  assert.deepEqual(grant.allowance, prior.allowance);
+  assert.deepEqual(centralBudgetProjection(bound, budgetId)?.available, centralBudgetProjection(before, budgetId)?.available);
+
+  const cold = createCentralRuntimeAgentExecution(h.options);
+  const input = { scope: DOMAIN_TEST_SCOPE, intent: selected, operation, configuration, signal: domainTestSignal() };
+  assert.deepEqual(await cold.prepare(input), work);
+  assert.deepEqual(await cold.recover(work, domainTestSignal()), { kind: "ready_to_execute" });
+  await assert.rejects(cold.prepare({ ...input, operation: { ...operation, operationId: "runtime-operation:other" } }), /operation_plan_conflict/);
+  const narrower = { ...operation, allowance: { ...increment, maxTokens: 10000 } };
+  await assert.rejects(cold.prepare({ ...input, operation: narrower }), /operation_plan_conflict/);
+  await assert.rejects(cold.prepare({ ...input, operation: { ...narrower, operationId: "runtime-operation:narrower" } }), /operation_plan_conflict/);
+  await assert.rejects(cold.prepare({ ...input, configuration: { ...configuration, authorizationRef: "runtime-authorization:foreign" } }), /authorization_mismatch/);
+  assert.deepEqual(await fx.load(), bound);
+  assert.deepEqual(await cold.prepare(input), work);
+  assert.deepEqual(await cold.recover(work, domainTestSignal()), { kind: "ready_to_execute" });
+  assert.equal(h.provider.requests.length, 0);
 }));
 
 test("ordinary execution and resolved PA decisions survive autonomous preparation, and an oversized increment cannot fund", async () => withDomainBoard(async fx => {
@@ -183,15 +291,21 @@ test("ordinary execution and resolved PA decisions survive autonomous preparatio
 }));
 
 test("continuation adds the actual charged prefix exactly once and retains the independent lifetime ceiling", async () => withDomainBoard(async fx => {
-  const h = await fixture(fx, "dependency"), { decoded } = await dependencyBoundary(fx, h);
+  const h = await fixture(fx, "dependency"), { decoded, grant, state: first, root } = await dependencyBoundary(fx, h);
+  await fx.act({ kind: "rebudget", grantId: grant.grantId, expectedSequence: first.sequence,
+    limits: { tokens: 20000, calls: 3, steps: 3 }, authorizationRef: configuration.authorizationRef, planRef: "runtime-contract:existing-cumulative-cap" });
+  const before = await fx.load(), priorBudget = centralBudgetProjection(before, root.budgetId)!;
   const nextOperation = { ...operation, operationId: "runtime-operation:continuation", allowance: { ...increment, maxTokens: 5000 } };
   const second = await h.prepare(intent(h.newIssue.issueId), nextOperation);
   const state = await fx.load(), extended = state.centralLearningGrants![0]!;
 
+  assert.equal(state.sequence, before.sequence + 1, "the valid quote changes the existing grant exactly once");
   assert.equal(state.centralLearningGrants!.length, 1);
   assert.equal(extended.grantId, decoded.input.grantId);
   assert.equal(extended.allowance.maxTokens, 6500);
   assert.equal(extended.allowance.maxCalls, 2);
+  assert.deepEqual(centralBudgetProjection(state, root.budgetId)?.available,
+    { tokens: priorBudget.available.tokens + 13500, calls: priorBudget.available.calls + 1, steps: priorBudget.available.steps + 1 });
   assert.equal(readRuntimeAgentWork(second, DOMAIN_TEST_SCOPE).input.offer.reserve.tokens, 5000);
   assert.deepEqual(centralLearningSpent(extended), { tokens: 1500, calls: 1, steps: 1 });
   const smallConfiguration = { ...configuration, allowance: { ...rootAllowance, maxTokens: 6000 } };

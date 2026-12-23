@@ -191,3 +191,53 @@ async function closeServer(server: Server): Promise<void> {
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
+
+test("Streamable HTTP returns on the matching SSE reply even if the server keeps streaming", async () => {
+  let released = false;
+  const fetchImpl: typeof fetch = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      const reply = 'data: {"jsonrpc":"2.0","id":21,"result":{}}\n\n';
+      controller.enqueue(new TextEncoder().encode(reply));
+    },
+    cancel() { released = true; },
+  }), { headers: { "content-type": "text/event-stream" } });
+  const transport = createStreamableHttpTransport({ url: "https://fixture.invalid", headers: {} }, fetchImpl);
+  try {
+    assert.deepEqual(await transport.request(requestMessage(21, "tools/list"), AbortSignal.timeout(1000)), {
+      jsonrpc: "2.0", id: 21, result: {},
+    });
+    assert.equal(released, true);
+  } finally {
+    await transport.terminate();
+  }
+});
+
+for (const contentType of ["text/event-stream", "application/json"]) {
+  test(`Streamable HTTP cancellation releases an unfinished ${contentType} response`, async () => {
+    let cancelled = false;
+    let bodyController!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { bodyController = controller; },
+      cancel() { cancelled = true; },
+    });
+    const fetchImpl: typeof fetch = async () => new Response(body, { headers: { "content-type": contentType } });
+    const transport = createStreamableHttpTransport({ url: "https://fixture.invalid/mcp", headers: {} }, fetchImpl);
+    const controller = new AbortController();
+    const request = transport.request(requestMessage(1, "tools/call"), controller.signal);
+    const rejected = assert.rejects(Promise.race([
+      request,
+      rejectAfter(300, "cancellation left the HTTP response pending"),
+    ]), error => error instanceof RemoteRequestError);
+    // Let the request take ownership of the response body before cancelling.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      controller.abort();
+      await rejected;
+      assert.equal(cancelled, true);
+      assert.equal(body.locked, false);
+    } finally {
+      await transport.terminate();
+      if (!cancelled) bodyController.close();
+    }
+  });
+}

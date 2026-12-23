@@ -100,7 +100,11 @@ export function quotedOutput(output: string): ReadonlyArray<TuiLine> {
   if (diff !== undefined) {
     return foldDiff(diff);
   }
-  return foldToolOutput(output).map((row) => lineTone(toneOfDiffRow(row), `   ${row}`));
+  return foldToolOutput(output, moreToolLines).map((row) => lineTone(toneOfDiffRow(row), `   ${row}`));
+}
+
+export function moreToolLines(hidden: number): string {
+  return `… 另有 ${hidden} 行，输入 /details 查看`;
 }
 
 /**
@@ -116,7 +120,7 @@ function foldDiff(diff: ReadonlyArray<TuiLine>): ReadonlyArray<TuiLine> {
   const hidden = diff.length - shown.length;
 
   return hidden > 0
-    ? [...shown, lineTone("output", `   ... ${hidden} more lines`)]
+    ? [...shown, lineTone("output", `   ${moreToolLines(hidden)}`)]
     : shown;
 }
 

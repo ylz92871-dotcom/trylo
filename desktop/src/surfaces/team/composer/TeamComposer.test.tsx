@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { TeamComposer } from './TeamComposer';
 import { blankCustomDraft, setGoal, type ComposerDraft } from './composer-store';
 
@@ -9,8 +9,7 @@ const MODEL_CHOICES = [
   { value: 'claude-main', label: '当前主模型 · claude-main' },
 ];
 
-/** Stateful harness: the real host holds the draft (the singleton in
- *  production); without this the onChange round-trip is lost. */
+/** Round-trip edits like the host's conversation-scoped composer. */
 function StatefulComposer(overrides: {
   readonly composerLive?: boolean;
   readonly initialDraft: ComposerDraft;
@@ -55,8 +54,8 @@ describe('TeamComposer (Foundation spec §10.4)', () => {
     renderComposer();
     expect(screen.getByText('自定义团队')).toBeTruthy();
     expect(screen.getByDisplayValue('把导出路径改成配置项')).toBeTruthy();
-    expect(screen.getByText('代表你')).toBeTruthy();
-    expect(screen.getByText('动手')).toBeTruthy();
+    expect(screen.getByText('需求分析师')).toBeTruthy();
+    expect(screen.getByText('实施工程师')).toBeTruthy();
     expect(screen.queryByText('选择左侧成员查看配置')).toBeNull();
     expect(screen.queryByRole('combobox')).toBeNull();
   });
@@ -87,7 +86,7 @@ describe('TeamComposer (Foundation spec §10.4)', () => {
     const draft = blankCustomDraft('code');
     const withoutWorker = { ...draft, members: [draft.members[0]!] };
     renderComposer({ draft: setGoal(withoutWorker, '有个目标') });
-    expect(screen.getByText('需要一个 Worker，或改用只审模板')).toBeTruthy();
+    expect(screen.getByText('需要一位实施工程师，或改用只审模板')).toBeTruthy();
   });
 
   it('另存为模板 opens the name dialog and saves (builtin: no overwrite)', () => {
@@ -108,10 +107,31 @@ describe('TeamComposer (Foundation spec §10.4)', () => {
 
   it('model picker lists Inherit and main model only after 高级', () => {
     renderComposer();
-    fireEvent.click(screen.getByText('动手'));
+    fireEvent.click(screen.getByText('实施工程师'));
     fireEvent.click(screen.getByRole('button', { name: '高级' }));
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     expect(select.options).toHaveLength(2);
     expect(select.options[0]!.value).toBe('inherit');
   });
+});
+
+it.each(['code', 'work'] as const)('%s applies the first optional tool selection and respects member exclusions', mode => {
+  renderComposer({ draft: blankCustomDraft(mode) });
+  fireEvent.click(screen.getByText('实施工程师'));
+  fireEvent.click(screen.getByRole('button', { name: '高级' }));
+  const research = screen.getByLabelText('WebSearch') as HTMLInputElement;
+  expect(research.checked).toBe(false);
+  fireEvent.click(research);
+  expect(research.checked).toBe(true);
+  expect((screen.getByLabelText('Write') as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '+ 实施工程师' }));
+  const write = screen.getByRole('checkbox', { name: /^Write/ }) as HTMLInputElement;
+  expect(write.checked).toBe(false);
+  expect(write.disabled).toBe(true);
+  expect(screen.getByRole('combobox', { name: '模型' })).toBeTruthy();
+  const roster = within(screen.getByRole('list', { name: '团队成员' }));
+  fireEvent.click(roster.getByText('实施工程师'));
+  expect((screen.getByLabelText('WebSearch') as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(roster.getByRole('button', { name: '移除 实施工程师' }));
+  expect(roster.getByText('协助核对，禁用文件编辑工具')).toBeTruthy();
 });

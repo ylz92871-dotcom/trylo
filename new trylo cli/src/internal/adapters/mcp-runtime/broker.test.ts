@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConnection } from "node:net";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { brokerRequest, connectBroker } from "./broker-client.js";
 import { isAddress, snapshotRegistry, type BrokerAddress } from "./broker-contract.js";
@@ -10,6 +11,7 @@ import { serveBroker } from "./broker-host.js";
 import { callResult, listResult, readResult } from "./broker-results.js";
 import { openProgressiveMcpRuntime } from "./progressive.js";
 import { testScratchPath } from "../../testing/scratch.js";
+import { McpBrokerTransportError } from "./broker-errors.js";
 
 test("optional broker startup failure preserves nonblocking turn-owned discovery", async () => {
     const root = await mkdtemp(join(tmpdir(), "trylo-mcp-fallback-"));
@@ -75,6 +77,63 @@ test("broker reuses a live connection across turn clients and separates policy i
         await rm(root, { recursive: true, force: true });
     }
 });
+
+for (const failure of ["slow", "interrupted"] as const) {
+    test(`broker locator ownership survives when the status observation is ${failure}`, async () => {
+        const root = await mkdtemp(join(testScratchPath(), "mcp-broker-observe-"));
+        const input = { registry: snapshotRegistry([]), cwd: process.cwd(), root, scope: "observation", policy: "ask" };
+        const bootstrap = await connectBroker(input);
+        const file = join(root, `${bootstrap.key}.json`);
+        const original: unknown = JSON.parse(await readFile(file, "utf8"));
+
+        assert.ok(isAddress(original));
+        await bootstrap.close();
+        await brokerRequest(original, { method: "shutdown" });
+
+        const timers = new Set<ReturnType<typeof setTimeout>>();
+        const server = createServer((request, response) => {
+            if (failure === "interrupted") {
+                request.socket.destroy();
+                return;
+            }
+            const timer = setTimeout(() => {
+                timers.delete(timer);
+                response.writeHead(200, { "content-type": "application/json" });
+                response.end("[]");
+            }, 750);
+            timers.add(timer);
+        });
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        assert.ok(address && typeof address !== "string");
+        const observed = { ...original, port: address.port };
+        await writeFile(file, JSON.stringify(observed));
+        let client: Awaited<ReturnType<typeof connectBroker>> | undefined;
+
+        try {
+            if (failure === "slow") {
+                client = await connectBroker(input);
+                assert.deepEqual(await client.request({ method: "status" }), []);
+            } else {
+                await assert.rejects(connectBroker(input), error =>
+                    error instanceof McpBrokerTransportError && error.delivery === "unknown");
+            }
+            const retained: unknown = JSON.parse(await readFile(file, "utf8"));
+            assert.ok(isAddress(retained));
+            assert.equal(retained.port, observed.port,
+                "a slow or uncertain status observation must not replace the existing broker locator");
+            assert.ok(retained.token === observed.token, "the retained locator keeps its existing capability");
+        } finally {
+            await client?.close();
+            const latest: unknown = JSON.parse(await readFile(file, "utf8"));
+            if (isAddress(latest) && latest.port !== observed.port) await brokerRequest(latest, { method: "shutdown" });
+            for (const timer of timers) clearTimeout(timer);
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+}
 
 test("loopback broker refuses unauthenticated and browser-origin requests", async () => {
     const host = await serveBroker({ version: 1, key: "test", cwd: process.cwd(), entries: [] });

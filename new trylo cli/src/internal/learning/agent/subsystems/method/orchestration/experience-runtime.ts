@@ -17,8 +17,8 @@ export function createExperienceRuntime(options: ExperienceRuntimeOptions): Expe
     takeContextConditions: () => state.takeContextConditions(),
     correct: input => state.correct(input),
     expand: versionId => state.expand(versionId),
-    slot: (turnId, toolNames, retrievalCue, retrievalSequence, requestBoundarySequence, previousExecutionSpan) =>
-      state.slot(turnId, toolNames, retrievalCue, retrievalSequence, requestBoundarySequence, previousExecutionSpan),
+    slot: (...args) => state.slot(...args),
+    feedbackSlot: request => state.feedbackSlot(request),
     enrich: notice => state.enrich(notice),
     endTurn: signal => state.endTurn(signal),
     claimReview: () => state.claimReview(),

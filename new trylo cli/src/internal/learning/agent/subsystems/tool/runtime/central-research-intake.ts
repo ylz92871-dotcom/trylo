@@ -7,17 +7,18 @@ import { enqueueToolLearningPlan } from "./pipeline-queue.js";
 import { planForJob } from "./pipeline-records.js";
 import { nominateToolLearningSource } from "./learning-funding.js";
 import { centralToolResearchCreatedAt } from "./central-research-source.js";
+import type { ToolCentralTaskText } from "../domain/awareness/task-text.js";
 
 export interface CentralToolResearchOptions {
   readonly boardRoot: string; readonly scope: string; readonly workspaceId: string;
   readonly now: () => number; readonly enabled: () => boolean;
 }
 
-/** A research request produces an ordinary native plan. Its trigger is neither
- * a user requirement nor an external observation, and conveys no execution permission.
+/** A research request produces an ordinary native plan. The central trigger
+ * provides purpose; a separately authenticated host record may provide task text.
  */
 export async function acceptCentralToolResearch(options: CentralToolResearchOptions, request: GroundedCentralResearch,
-  signal: AbortSignal): Promise<CentralResearchReception> {
+  signal: AbortSignal, originalTask?: ToolCentralTaskText): Promise<CentralResearchReception> {
   const refs = [...new Set([request.requestRef, request.intent.intentId, ...request.sourceRefs])];
   const waiting = (reason: string): CentralResearchReception => ({ status: "waiting", reason, sourceRefs: refs });
 
@@ -44,6 +45,7 @@ export async function acceptCentralToolResearch(options: CentralToolResearchOpti
   const createdAt = timestamp.createdAt;
   const plan: ToolLearningPlan = existing[0] ?? { type: "tool_learning_plan", schemaVersion: 1,
     scope: options.workspaceId, capability: request.intent.goal.slice(0, 512), createdAt,
+    ...(originalTask === undefined ? {} : { centralResearchTask: originalTask }),
     trigger: { runId: `tool-research:${contentHashOf(request.requestRef)}`, proposalKey: request.requestRef,
       action: "central_research", evidenceRefs: refs } };
 

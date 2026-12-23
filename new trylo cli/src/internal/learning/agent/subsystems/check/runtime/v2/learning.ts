@@ -1,5 +1,5 @@
 import { contentHashOf } from "../../../../../control/hash.js";
-import type { CheckSample, CheckExperience, CheckEvaluation, CheckInput } from "../../domain/v2/contracts.js";
+import type { CheckSample, CheckExperience, CheckEvaluation, CheckInput, CheckRequirements, LearnedChecker } from "../../domain/v2/contracts.js";
 import { checkerExposureFingerprints, checkerTargetFingerprint } from "../../domain/v2/exposure.js";
 import { checkerExperienceHasSharedOracle, correctionScope } from "./feedback.js";
 import { checkerExposureHistory } from "./exposure.js";
@@ -7,12 +7,14 @@ import { buildCheckerPrompt } from "../../domain/v2/prompt.js";
 import { evaluateChecker } from "../../domain/v2/evaluate.js";
 import { checkerJobId, claimCheckerJob, recoverCheckerJobs, settleCheckerJob } from "./jobs.js";
 import { generateCheckerAttempt } from "./generation.js";
+import { checkerSampleUsesWithdrawnLabel } from "./version-qualification.js";
 import { failure, readCheckerBoard, saveCheckerRecord, validAllowance } from "../../adapters/board/store.js";
 import type { CheckerAllowance, CheckerCatalog, CheckerEngineOptions, CheckerGeneration, CheckerJobResult, CheckerVersion } from "./contracts.js";
 
 type Opportunity = { readonly scope: string; readonly records: CheckerCatalog["experiences"]; readonly samples: readonly CheckSample[];
   readonly feedback: CheckerCatalog["feedbacks"]; readonly prior: CheckerCatalog["versions"][number] | undefined;
-  readonly feedbackInputs: readonly CheckInput[]; readonly oracleEligible: ReadonlySet<string>; readonly basis: string; readonly jobId: string };
+  readonly feedbackInputs: readonly CheckInput[]; readonly oracleEligible: ReadonlySet<string>;
+  readonly pastRefutations: ReadonlyMap<string, CheckEvaluation>; readonly basis: string; readonly jobId: string };
 
 type Retry = { readonly generation: CheckerGeneration; readonly evaluation?: CheckEvaluation };
 
@@ -78,6 +80,7 @@ async function improveChecker(options: CheckerEngineOptions, opportunity: Opport
   const result = (outcome: CheckerJobResult["outcome"], reason: string, versionId?: string): CheckerJobResult => ({
     schemaVersion: 2, type: "checker_job_result", jobId: opportunity.jobId, scope: opportunity.scope, outcome, reason, usage,
     ...(versionId === undefined ? {} : { versionId }) });
+  const refutedMethods = new Set<string>();
   let retry: Retry | undefined;
 
   for (let attempt = 1; attempt <= allowance.modelCalls; attempt += 1) {
@@ -117,22 +120,38 @@ async function improveChecker(options: CheckerEngineOptions, opportunity: Opport
       continue;
     }
 
+    const method = checkerMethodIdentity(generation.candidate);
+    const pastRefutation = opportunity.pastRefutations.get(method);
+    if (pastRefutation !== undefined) {
+      retry = { generation, evaluation: pastRefutation };
+      continue;
+    }
+
     const evaluated = await evaluateAttempt(options, opportunity, generation, usage, allowance, signal);
     if (!evaluated.ok) return result("failed", evaluated.code);
 
     if (evaluated.evaluation?.status === "cancelled" || signal.aborted) return result("cancelled", "cancelled");
 
-    if (evaluated.evaluation !== undefined && evaluated.evaluation.status !== "supported") {
-      retry = { generation, evaluation: evaluated.evaluation };
+    const evaluation = evaluated.evaluation;
+    if (evaluation?.cases.some(({ outcome }) => outcome.kind === "mismatch"
+      || outcome.kind === "checker_error" && outcome.code !== "unavailable")) refutedMethods.add(method);
+
+    // An unavailable retry cannot erase a mismatch or a checker error already observed for the same method.
+    const executionUnavailable = evaluation?.status === "incomplete" && !refutedMethods.has(method);
+    if (evaluation !== undefined && evaluation.status !== "supported" && !executionUnavailable) {
+      retry = { generation, evaluation };
       continue;
     }
 
     if (options.collection() === "disabled") return result("cancelled", "collection_disabled");
 
-    const saved = await saveVersion(options, opportunity, generation, evaluated.evaluation);
+    // The evaluation record keeps the unavailability evidence. The working version has no validation claim.
+    const saved = await saveVersion(options, opportunity, generation, executionUnavailable ? undefined : evaluation);
+    if (!saved.ok) return result("failed", saved.code);
 
-    return saved.ok ? result("generated", evaluated.evaluation === undefined ? "working_method_needs_task_feedback" : "independent_samples_supported", saved.versionId)
-      : result("failed", saved.code);
+    const reason = executionUnavailable ? "working_method_validation_unavailable"
+      : evaluation === undefined ? "working_method_needs_task_feedback" : "independent_samples_supported";
+    return result("generated", reason, saved.versionId);
   }
 
   return result(retry?.generation.outcome === "failed" ? "failed" : "rejected",
@@ -184,7 +203,8 @@ function nextOpportunity(catalog: CheckerCatalog): Opportunity | undefined {
   }
 
   for (const records of groups.values()) {
-    const scope = records[0]!.value.scope, digest = records[0]!.value.requirements.digest, requirementRef = records[0]!.value.requirements.ref;
+    const { scope, requirements } = records[0]!.value;
+    const { digest, ref: requirementRef } = requirements;
     const recent = records.slice(-16);
     const feedback = catalog.feedbacks.filter(note => feedbackIsRelevant(note, records, catalog.runs)).slice(-16);
     const history = catalog.versions.filter(item => item.value.checker.applicability.scope === scope && item.value.requirements.digest === digest
@@ -202,10 +222,34 @@ function nextOpportunity(catalog: CheckerCatalog): Opportunity | undefined {
     if (catalog.results.some(item => item.jobId === jobId)) continue;
 
     return { scope, records: records.slice(-256), samples: samplesFor(records.map(item => item.value), exposed, catalog), feedback, prior,
-      feedbackInputs, oracleEligible: new Set(records.filter(item => checkerExperienceHasSharedOracle(catalog, item.value)).map(item => item.value.id)), basis, jobId };
+      feedbackInputs, pastRefutations: retainedRefutations(catalog, scope, requirements),
+      oracleEligible: new Set(records.filter(item => checkerExperienceHasSharedOracle(catalog, item.value)).map(item => item.value.id)), basis, jobId };
   }
 
   return undefined;
+}
+
+function checkerMethodIdentity({ source, applicability, timing }: LearnedChecker): string {
+  return contentHashOf({ source, applicability, timing });
+}
+
+/** Independent mismatches keep their force across jobs for the exact method and frozen requirement. */
+function retainedRefutations(catalog: CheckerCatalog, scope: string, requirements: CheckRequirements) {
+  const refuted = new Map<string, CheckEvaluation>();
+
+  for (const { candidate, evaluation, validationSamples } of catalog.generationEvaluations) {
+    const applicability = candidate.applicability;
+    if (applicability.scope !== scope || applicability.requirementRef !== requirements.ref || applicability.requirementDigest !== requirements.digest) continue;
+
+    const hasCounterexample = evaluation.cases.some((row, index) => {
+      const sample = validationSamples[index];
+      return row.outcome.kind === "mismatch" && sample !== undefined && !checkerSampleUsesWithdrawnLabel(catalog, candidate, sample);
+    });
+
+    if (hasCounterexample) refuted.set(checkerMethodIdentity(candidate), evaluation);
+  }
+
+  return refuted;
 }
 
 /** The first positive/negative observations teach; later distinct observations test unseen behavior. */

@@ -9,6 +9,20 @@ import { learningIssueOwner } from "../../../learning/control/learning-issue-own
 
 interface Entry { readonly ref: string; readonly sourceRefs: readonly string[]; readonly originalScope: string; readonly role: string }
 
+/** The Skill report hashes its original journal coordinate. Resolve only the
+ * exact address vouched for by this packet's original report. */
+export function skillTaskSessionAddress(issue: LearningIssue | undefined, ref: string): string | undefined {
+  if (!ref.startsWith("skill-task:")) return undefined;
+  for (const report of issue?.reports ?? []) {
+    const source = report.source;
+    if ("subsystem" in source && source.subsystem === "skill" && typeof source.versionId === "string"
+      && report.evidenceRefs.includes(ref) && ref === `skill-task:${contentHashOf([source.versionId, source.taskId])}`) {
+      return sessionContentAddress({ sessionId: source.versionId, turnId: source.taskId });
+    }
+  }
+  return undefined;
+}
+
 function originalAddresses(issue: LearningIssue, board?: BoardState): readonly Entry[] {
   const refs = new Map<string, Entry>(), target = methodFocusedTarget(issue);
   const add = (ref: string, sourceRef: string, originalScope: string, role: string) => {

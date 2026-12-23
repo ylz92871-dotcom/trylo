@@ -19,10 +19,37 @@ import { openSession } from "./session-open.js";
 import { resolveCentralRuntimeWorkspaceIdentity } from "./central-runtime-workspace-identity.js";
 import { workspaceIdentity } from "./workspace-identity.js";
 import { openCentralRuntimeForTurn } from "./central-runtime-turn.js";
+import { sessionContentAddress } from "../../integration/learning-content/sources/session.js";
 import type { RunScaffold } from "./run-scaffold.js";
 
 const allowance = { schemaVersion: 2 as const, unit: "total_model_tokens" as const, maxTokens: 1000,
   maxCalls: 4, maxSteps: 4, maxPromptChars: 5000 };
+
+test("a normal turn leaves its committed source pending when its borrowed owner has exited", async t => {
+  const f = fixture(t), paths = runtimeScopePaths(f.home, f.workspace);
+  f.saveIntent(f.workspace);
+  const saved = readRuntimeIntent(paths);
+  assert.ok(saved.ok && saved.value !== undefined);
+  const configuration = saved.value.configuration;
+  const host = await serveCentralRuntime({ paths, configuration, driver: { async drive() { return { state: "waiting" }; } } });
+  const scaffold: RunScaffold = { providerId: "fixture", providerKind: "fixture", model: "fixture", endpoint: "", format: "text",
+    apiKey: undefined, workspaceRoot: f.workspace, workspaceId: workspaceIdentity(f.workspace), checkpointRoot: path.join(f.home, "checkpoints"),
+    sessionId: "original-source", warnings: [], async close() {} };
+
+  try {
+    const runtime = await openCentralRuntimeForTurn(f.ctx, scaffold);
+    assert.ok(runtime);
+    try {
+      await host.close("restart");
+      await runtime.afterTask("original-source", "original-task");
+      const pending = readRuntimeIntent(paths);
+      assert.ok(pending.ok && pending.value !== undefined);
+      assert.ok(pending.value.wakeSequence > pending.value.consumedSequence);
+      assert.equal(pending.value.wakeReason, "normal_task_source_committed");
+      assert.deepEqual(pending.value.sourceRefs, [sessionContentAddress({ sessionId: "original-source", turnId: "original-task" })]);
+    } finally { runtime.close(); }
+  } finally { await host.close("restart"); }
+});
 
 async function observed(promise: Promise<void>) {
   const cancel = new AbortController();

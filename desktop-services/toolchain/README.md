@@ -2,6 +2,9 @@
 
 The local tool registry and maintained tool inputs belong to Desktop Services.
 
+The [offline body simulation](physical-design/README.md) describes the two optional
+MuJoCo operations, the separate Python environment and their Code and Work checks.
+
 The user-approved 2026-11-08 built-in delivery contract supersedes the relocation-only boundary below for the four core tools. See `../../docs/development/2026-11-08-builtin-tools-and-attachment-send.md`. OfficeCLI is compiled from this maintained source with `TRYLO_BUNDLED`; its previously produced `_dist-trylo` executable is not a release input.
 
 - `tool-sources.json` declares paths relative to this directory. Entries must stay inside it; moving the registry does not relax that boundary.

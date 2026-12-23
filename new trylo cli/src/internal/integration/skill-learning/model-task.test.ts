@@ -314,3 +314,27 @@ test("collection revoked during a model call discards partial material while pre
   assert.equal(result.usage.totalTokens, 15);
   assert.equal("experience" in result, false);
 });
+
+test("a quote cannot trim an incompatible language or schema to an offered condition", async () => {
+  for (const [field, expected, original, quote, kind] of [
+    ["language", "java", "JavaScript", "Java", "none"],
+    ["language", "c", "C++", "C++", "none"],
+    ["checkSchema", "x-v1", "x-v10", "x-v1", "none"],
+    ["checkSchema", "x-v1", "x-v1.2", "x-v1.2", "none"],
+    ["checkSchema", "x-v1", "prefixed-x-v1", "x-v1", "none"],
+    ["checkSchema", "x-v1", "x-v1.", "x-v1", "selected"],
+    ["language", "c++", "C++", "C++", "selected"],
+    ["language", "typescript", "使用TypeScript检查", "TypeScript", "selected"],
+    ["checkSchema", "x-v1", "x-v10, then x-v1", "x-v1", "selected"],
+  ] as const) {
+    const supplied = { ...family, [field]: expected };
+    const fx = harness(JSON.stringify({ familyId: "id", evidence: [{ field: "intentClass", quote: "Fix" }, { field, quote }] }));
+    const model = createSkillTaskModel({ provider: fx.provider, model: "model", collection: () => "enabled" });
+    const facts = field === "language" ? { checkKind: family.checkKind, checkSchema: family.checkSchema }
+      : { checkKind: family.checkKind, language: family.language };
+    const result = await model.select({ workspaceId: "workspace", currentTaskText: `Fix using ${original}`, facts,
+      candidates: [{ familyId: "id", taskFamily: supplied }] }, allowance, new AbortController().signal);
+
+    assert.equal(result.kind, kind, original);
+  }
+});

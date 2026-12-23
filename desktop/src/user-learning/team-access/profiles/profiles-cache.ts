@@ -29,11 +29,16 @@ let state: {
 let version = 0;
 const listeners = new Set<() => void>();
 let loadSeq = 0;
+let loading: Promise<void> | null = null;
+// Serialize writes to one template file without blocking a different project.
+const pendingWrites = new Map<string, Promise<SaveResult>>();
 /** Malformed profile file → idle hint; the file is never deleted (§10.9). */
 let corrupted = false;
 
 export function configureTeamProfilesCache(nextIo: TeamProfilesCacheIo | null): void {
   io = nextIo;
+  loadSeq += 1;
+  loading = null;
   state = null;
   corrupted = false;
   version += 1;
@@ -54,28 +59,43 @@ export function teamProfilesVersion(): number {
   return version;
 }
 
-export function teamProfilesSnapshot(): readonly TeamProfile[] {
-  return state?.profiles ?? [];
+/** The first render after navigation precedes the new workspace's load effect. */
+export function teamProfilesSnapshot(workspaceRoot: string, surface: TeamProfile['surface']): readonly TeamProfile[] {
+  if (!state || state.workspaceRoot !== workspaceRoot) return [];
+  return state.profiles.filter(profile => profile.surface === surface);
 }
 
 export function isTeamProfilesFileCorrupted(): boolean {
   return corrupted;
 }
 
-export async function loadTeamProfilesForWorkspace(
+export function loadTeamProfilesForWorkspace(
   workspaceRoot: string,
   workspaceId: string,
 ): Promise<void> {
   const seq = ++loadSeq;
   state = { workspaceRoot, workspaceId, profiles: [] };
   corrupted = false;
+  loading = readProfiles(workspaceRoot, workspaceId, seq);
+  version += 1;
+  emit();
+  return loading;
+}
+
+async function readProfiles(workspaceRoot: string, workspaceId: string, seq: number): Promise<void> {
   if (!io) return;
   try {
-    const text = await io.readFile(teamProfilesFilePath(workspaceRoot));
+    const path = teamProfilesFilePath(workspaceRoot);
+    const pending = pendingWrites.get(path);
+    if (pending) await pending;
+    if (seq !== loadSeq) return;
+    const text = await io.readFile(path);
     if (seq !== loadSeq) return;
     const parsed = parseTeamProfilesFile(text);
     if (!parsed.ok) {
       corrupted = true;
+      version += 1;
+      emit();
       return;
     }
     state = { workspaceRoot, workspaceId, profiles: parsed.profiles };
@@ -86,37 +106,57 @@ export async function loadTeamProfilesForWorkspace(
   }
 }
 
-export async function upsertTeamProfile(profile: TeamProfile): Promise<void> {
-  if (!state) return;
+type SaveResult = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+export async function upsertTeamProfile(profile: TeamProfile, workspaceRoot: string): Promise<SaveResult> {
+  // The disk file contains both modes. Merge only after the same load has settled.
+  const generation = loadSeq;
+  await loading;
+  if (!state || state.workspaceRoot !== workspaceRoot || generation !== loadSeq) {
+    return { ok: false, reason: '工作区已切换，模板未保存。请回到原项目后重试。' };
+  }
+  if (corrupted) {
+    return { ok: false, reason: '无法解析 .trylo/team-profiles.json，已保留原文件。请检查文件后重新打开项目。' };
+  }
+  const guard = canSaveCustomProfile(state.profiles, profile.id);
+  if (!guard.ok) return guard;
+
   const others = state.profiles.filter((p) => p.id !== profile.id);
-  state = { ...state, profiles: [...others, profile] };
+  return persist({ ...state, profiles: [...others, profile] });
+}
+
+export async function removeTeamProfile(profileId: string, workspaceRoot: string): Promise<void> {
+  if (!state || state.workspaceRoot !== workspaceRoot) return;
+  const profiles = state.profiles.filter(p => p.id !== profileId);
+  if (profiles.length === state.profiles.length) return;
+  await persist({ ...state, profiles });
+}
+
+async function persist(next: NonNullable<typeof state>): Promise<SaveResult> {
+  if (!io) return { ok: false, reason: '无法写入当前工作区，模板未保存。' };
+  const path = teamProfilesFilePath(next.workspaceRoot);
+  const body = serializeTeamProfilesFile(next.workspaceId, next.profiles);
+  const writer = io;
+  const previous = pendingWrites.get(path);
+  const write = async (): Promise<SaveResult> => {
+    if (previous) await previous;
+    try {
+      await writer.writeFile(path, body);
+      return { ok: true };
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[team-access] team-profiles persist failed:', err);
+      return { ok: false, reason: '模板写入失败，当前修改仅保留在内存中。' };
+    }
+  };
+  const pending = write();
+  pendingWrites.set(path, pending);
+  state = next;
   version += 1;
   emit();
-  await persist();
-}
-
-export async function removeTeamProfile(profileId: string): Promise<void> {
-  if (!state) return;
-  state = { ...state, profiles: state.profiles.filter((p) => p.id !== profileId) };
-  version += 1;
-  emit();
-  await persist();
-}
-
-/** Save guard exposed for the composer's save-as flow. */
-export function guardSave(profile: TeamProfile): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
-  return canSaveCustomProfile(state?.profiles ?? [], profile.id);
-}
-
-async function persist(): Promise<void> {
-  if (!io || !state) return;
   try {
-    await io.writeFile(
-      teamProfilesFilePath(state.workspaceRoot),
-      serializeTeamProfilesFile(state.workspaceId, state.profiles),
-    );
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn('[team-access] team-profiles persist failed:', err);
+    return await pending;
+  } finally {
+    if (pendingWrites.get(path) === pending) pendingWrites.delete(path);
   }
 }

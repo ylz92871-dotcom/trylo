@@ -1,6 +1,7 @@
 import { appendFile, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { ProposalRecord } from "../domain/awareness/index.js";
+import { toolOpportunityProposalKey } from "../domain/awareness/throttle.js";
 import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { decodeLedgerRecord, readPendingToolPlans, readToolLedgerRows, TOOL_LEDGER_MAX_BYTES, ToolOutboxError } from "./outbox-reader.js";
 
@@ -50,6 +51,8 @@ export type ToolLedgerRecord =
       readonly turnId: string;
       readonly key: string;
       readonly reason: string;
+      readonly capability?: string;
+      readonly evidenceRefs?: readonly string[];
     };
 
 export type ToolLedgerPort = {
@@ -105,7 +108,8 @@ export function proposalHistoryOf(records: Iterable<ToolLedgerRecord>): readonly
       continue;
     }
     out.push({
-      key: record.key,
+      key: record.pipelinePlan?.opportunity === undefined ? record.key
+        : toolOpportunityProposalKey(record.action, record.tool, record.pipelinePlan.opportunity.assessment.need),
       runId: record.turnId,
       proposedAt: record.at,
       ...(record.tool === undefined ? {} : { tool: record.tool }),

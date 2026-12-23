@@ -202,7 +202,7 @@ describe(
           );
         }
       } finally {
-        registry.shutdown();
+        await registry.shutdown();
       }
     });
 
@@ -223,28 +223,30 @@ describe(
         await drain(registry, one.id);
         await drain(registry, two.id);
 
-        await registry.write({
+        const firstWrite = await registry.write({
           sessionId: one.id,
           input: "echo ONE-SIDE\r\n",
           eof: false,
           yieldMs: 1_500,
         });
-        await registry.write({
+        const secondWrite = await registry.write({
           sessionId: two.id,
           input: "echo TWO-SIDE\r\n",
           eof: false,
           yieldMs: 1_500,
         });
 
-        const oneOut = await readUntil(registry, one.id, "ONE-SIDE");
-        const twoOut = await readUntil(registry, two.id, "TWO-SIDE");
+        assert.equal(firstWrite.ok, true);
+        assert.equal(secondWrite.ok, true);
+        const oneOut = (firstWrite.ok ? firstWrite.read.output : "") + await readUntil(registry, one.id, "ONE-SIDE");
+        const twoOut = (secondWrite.ok ? secondWrite.read.output : "") + await readUntil(registry, two.id, "TWO-SIDE");
 
         assert.match(oneOut, /ONE-SIDE/, "the first reads back its own complete output");
         assert.match(twoOut, /TWO-SIDE/, "the second reads back its own complete output");
         assert.doesNotMatch(oneOut, /TWO-SIDE/, "and not the other's");
         assert.doesNotMatch(twoOut, /ONE-SIDE/, "in either direction");
       } finally {
-        registry.shutdown();
+        await registry.shutdown();
       }
     });
 
@@ -284,7 +286,7 @@ describe(
 
         assert.equal(registry.get(idle.id)?.status, "running", "the idle session is still running");
       } finally {
-        registry.shutdown();
+        await registry.shutdown();
       }
     });
 
@@ -343,7 +345,7 @@ describe(
         listed.some((entry) => entry.id === session.id),
         "a lost session is still listed",
       );
-      registry.shutdown();
+      await registry.shutdown();
     });
 
     it("refuses input to a lost session while still answering a poll", async () => {
@@ -369,7 +371,7 @@ describe(
         assert.equal(typed.end?.kind, "lost", "and the refusal carries the lost state");
       }
 
-      registry.shutdown();
+      await registry.shutdown();
     });
   },
 );

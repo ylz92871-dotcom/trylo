@@ -1,5 +1,6 @@
-export const IMAGE_PROTOCOLS = ["openai-images", "dashscope-images", "gemini-images"] as const;
-export const VIDEO_PROTOCOLS = ["ark-video", "dashscope-video", "replicate-video"] as const;
+export const IMAGE_PROTOCOLS = ["openai-images", "ark-agent-plan", "dashscope-images", "gemini-images"] as const;
+export const PLAN_ENDPOINT = "https://ark.cn-beijing.volces.com/api/plan/v3";
+export const VIDEO_PROTOCOLS = ["ark-video", "ark-agent-plan", "dashscope-video", "replicate-video"] as const;
 export type MediaProtocol = typeof IMAGE_PROTOCOLS[number] | typeof VIDEO_PROTOCOLS[number];
 export type MediaConnection = {
   readonly enabled: boolean;
@@ -22,6 +23,9 @@ function connection(value: unknown, protocols: readonly string[]): MediaConnecti
   if (value === undefined) return undefined;
   if (!object(value) || typeof value.enabled !== "boolean" || typeof value.protocol !== "string" || !protocols.includes(value.protocol)
     || typeof value.endpoint !== "string" || typeof value.model !== "string" || typeof value.apiKey !== "string") throw new Error("invalid_media_configuration");
+  if (value.protocol === "ark-agent-plan" && value.endpoint.replace(/\/+$/, "") !== PLAN_ENDPOINT) {
+    throw new Error("invalid_agent_plan_endpoint");
+  }
   if (value.enabled) {
     let url: URL;
     try { url = new URL(value.endpoint); } catch { throw new Error("invalid_media_endpoint"); }

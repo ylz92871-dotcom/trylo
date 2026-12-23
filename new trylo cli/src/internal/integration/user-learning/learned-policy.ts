@@ -1,9 +1,11 @@
+import type { UserEvidence } from "../../learning/domains/user/contracts.js";
 import { shortId, sha256Hex } from "../../learning/domains/shared/hash.js";
 import { fingerprintScopeV2 } from "../../learning/domains/user/scope-v2.js";
 import type { UserLearningRecord } from "../../learning/domains/user/scheduler-ports.js";
 import type { LearnedUserRule, UserLearningVersion, UserPolicyFielding } from "../../learning/domains/user/learning-cycle-contract.js";
 import { conflictsWithUserRequest, equivalentUserPolicyContext } from "../../learning/domains/user/explicit-policy.js";
 import { safeUserPolicyInstruction } from "../../learning/domains/user/semantic-eligibility.js";
+import { detectSpeechAct } from "../../learning/domains/user/speech-act.js";
 import { memoryInstructionText } from "./memory-intent.js";
 import type { UserPolicySelection } from "../../learning/domains/user/prepare.js";
 
@@ -95,9 +97,62 @@ export function createUserFeedbackRecords(input: { readonly records: readonly Us
     ruleIds: input.fielding.ruleIds, signal, disposition: "observe", at: input.at } }];
 }
 
-export function userSourcePrefix(records: readonly UserLearningRecord[], workspaceId: string): string {
-  const scope = fingerprintScopeV2({ workspaceId });
-  const refs = records.flatMap(item => item.record === "evidence" && item.evidence.source.workspaceId === workspaceId && item.evidence.source.artifactEdit === undefined
-    ? [[item.evidence.id, item.evidence.sourceHash]] : item.record === "policy_feedback" && item.feedback.scopeFingerprint === scope ? [[item.feedback.feedbackId]] : []);
-  return `user-source:${sha256Hex(JSON.stringify(refs))}`;
+function sourcePrefix(refs: readonly string[][]): string {
+  return "user-source:" + sha256Hex(JSON.stringify(refs));
+}
+
+/** Hash and present the same human messages, in order of first occurrence.
+ * An earlier completed prefix can include historical retries. Honor its exact
+ * bytes on recovery without giving those retries extra weight in the model. */
+export function userSemanticSources(records: readonly UserLearningRecord[], scope: { workspaceId: string; scopeFingerprint: string },
+  previousPrefix: string | undefined) {
+  const evidence = new Map<string, UserEvidence>();
+  const feedback = new Map<string, Extract<UserLearningRecord, { record: "policy_feedback" }>>();
+  const refs: string[][] = [], original: string[][] = [];
+
+  for (const row of records) {
+    if (row.record === "evidence" && row.evidence.source.workspaceId === scope.workspaceId && row.evidence.source.artifactEdit === undefined) {
+      const { id, sourceHash } = row.evidence;
+      const ref = [id, sourceHash];
+      original.push(ref);
+      if (evidence.has(id)) continue;
+      evidence.set(id, row.evidence);
+      refs.push(ref);
+    }
+    if (row.record === "policy_feedback" && row.feedback.scopeFingerprint === scope.scopeFingerprint) {
+      const { sourceEvidenceId, disposition, feedbackId } = row.feedback;
+      const key = disposition === "observe" && sourceEvidenceId !== undefined ? "observation:" + sourceEvidenceId : "feedback:" + feedbackId;
+      const ref = [feedbackId];
+      original.push(ref);
+      if (feedback.has(key)) continue;
+      feedback.set(key, row);
+      refs.push(ref);
+    }
+  }
+  const sourcePrefixRef = original.length !== refs.length && previousPrefix !== undefined && sourcePrefix(original) === previousPrefix
+    ? previousPrefix : sourcePrefix(refs);
+  return { evidence: [...evidence.values()], feedback: [...feedback.values()], sourcePrefixRef };
+}
+
+/** A paid draft may be appended to its unchanged basis while newer ordinary tasks wait for their own analysis. */
+export function userLearningBaseStillCurrent(before: readonly UserLearningRecord[], after: readonly UserLearningRecord[],
+  identity: { readonly userId: string; readonly workspaceId: string; readonly scopeFingerprint: string; readonly questionRef: string }): boolean {
+  const relevant = (row: UserLearningRecord): boolean => {
+    switch (row.record) {
+      case "evidence": return row.evidence.source.workspaceId === identity.workspaceId && row.evidence.source.artifactEdit === undefined;
+      case "policy_feedback": return row.feedback.scopeFingerprint === identity.scopeFingerprint;
+      case "explicit_policy_change": return row.change.userId === identity.userId
+        && (row.change.workspaceId === undefined || row.change.workspaceId === identity.workspaceId);
+      case "learning_version": return row.version.scopeFingerprint === identity.scopeFingerprint && row.version.editContext === undefined;
+      case "learning_progress": return row.progress.questionRef === identity.questionRef;
+      default: return false;
+    }
+  };
+  const basis = before.filter(relevant), current = after.filter(relevant);
+
+  return basis.length <= current.length
+    && basis.every((row, index) => JSON.stringify(row) === JSON.stringify(current[index]))
+    && current.slice(basis.length).every(row => row.record === "evidence" && row.evidence.eventKind === "explicit_statement"
+      && row.evidence.signalKind === "task_requirement" && row.evidence.durability !== "long_term_candidate"
+      && detectSpeechAct(row.evidence.rawText) === "not_explicit");
 }

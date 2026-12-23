@@ -1,5 +1,6 @@
 import type { WorkflowTask } from "../domain/trace-contracts.js";
-import { workflowMatches } from "../domain/family.js";
+import { workflowMatches, workflowPremises } from "../domain/family.js";
+import { selectWorkflowPath } from "../domain/trace-select.js";
 import type { WorkflowVersion } from "./archive.js";
 import type { ExplicitWorkflowCorrection } from "./recommendation.js";
 import type { WorkflowImprovementEvidence, WorkflowProcessTask } from "../improvement/contracts.js";
@@ -24,11 +25,13 @@ function applicable(context: LegacyWorkflowContext) {
     sourceRefs: [...effective, ...unknownSources].map(item => item.sourceVersionId) };
 
   const possible = effective.filter(item => workflowMatches(item.task, context.hostTask!));
-  const missing = possible.filter(item => Object.keys(item.correction.when ?? {}).some(key => context.hostTask!.conditions?.[key] === undefined));
+  const missing: ExplicitWorkflowCorrection[] = [];
   const constraints = new Map<string, ExplicitWorkflowCorrection>();
 
   for (const item of possible) {
-    if (Object.entries(item.correction.when ?? {}).every(([key, value]) => context.hostTask!.conditions?.[key] === value)) constraints.set(item.correction.nodeId, item);
+    const status = workflowPremises(item.correction.when, context.hostTask.conditions);
+    if (status === "unknown") missing.push(item);
+    if (status === "matched") constraints.set(item.correction.nodeId, item);
   }
 
   return { constraints: [...constraints.values()], unresolved: missing, unknown: missing.length > 0 || unknownSources.length > 0,
@@ -51,15 +54,18 @@ export function legacyWorkflowGuidance(context: LegacyWorkflowContext) {
   const unresolved = selected.unresolved;
   const bytes = (text: string) => new TextEncoder().encode(text).length;
   const tooLarge = bytes(guidance) > WORKFLOW_IMPROVEMENT_LIMITS.maxDispatchTokens;
-  const reference = context.reference !== undefined && (context.reference.visibility === undefined || context.reference.visibility === "available")
-    ? context.reference : undefined;
+  const path = context.kind === "reference" && context.reference !== undefined && context.hostTask !== undefined
+    && (context.reference.visibility === undefined || context.reference.visibility === "available")
+    ? selectWorkflowPath(context.reference.artifact, context.hostTask) : undefined;
+  const reference = path?.ok && context.reference !== undefined
+    ? { versionId: context.reference.versionId, artifact: path.value.artifact, branch: path.value.adoptedBranchId } : undefined;
   const referenceText = context.kind === "unavailable" ? `Historical workflow governance is unavailable (${context.reason}). Continue ordinary work; a new learned procedure cannot be adopted until saved constraints are known.`
     : context.kind === "pinned" ? `The existing workflow instance ${context.versionId} remains pinned. Learn in the background for a later task; do not layer a new procedure onto this instance.`
     : reference === undefined ? "" : [
       `Optimizable historical workflow reference ${reference.versionId}; it is not a frozen execution graph for this new task.`,
       "Its operation sequence, probing, reuse, branches and verification timing may be improved. Only separately listed explicit user corrections remain mandatory.",
-      JSON.stringify({ taskFamily: reference.artifact.taskFamily, mode: reference.artifact.mode,
-        exampleNodes: reference.artifact.nodes.slice(0, 4).map(node => ({ id: node.id, input: node.input, output: node.output })),
+      JSON.stringify({ taskFamily: reference.artifact.taskFamily, mode: reference.artifact.mode, branch: reference.branch,
+        exampleNodes: reference.artifact.nodes.slice(0, 4).map(node => ({ id: node.id, input: node.input, output: node.output, dependsOn: node.dependsOn })),
         historicalLessons: reference.artifact.recovery.slice(0, 3),
         omittedNodes: Math.max(0, reference.artifact.nodes.length - 4), omittedLessons: Math.max(0, reference.artifact.recovery.length - 3) }),
     ].join("\n");

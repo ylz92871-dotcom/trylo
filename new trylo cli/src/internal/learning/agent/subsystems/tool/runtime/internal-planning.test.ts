@@ -288,6 +288,28 @@ test("planning packs the complete wire envelope, including the actual 219 charac
     "the real funded provider counts system and user messages together");
 });
 
+test("original file inputs fit atomically ahead of catalog entries and cannot justify expected outputs", () => {
+  const text = JSON.stringify({ records: ["usable-original-data".repeat(180)] });
+  const observed = { sourceRef: 'session-address:{"journalSequence":12,"sessionId":"original"}',
+    contentHash: contentHashOf(text), toolCallId: "first-read", path: "original.json", text };
+  const tooLarge = { ...observed, path: "another.json", toolCallId: "complete-but-large", text: "x".repeat(25000) };
+  const context: ToolLearningContext = { plan, search: { status: "complete", candidates: [], failures: [] },
+    allowance: { grantId: "file-input-budget", maxCalls: 3, callsRemaining: 3,
+      maxTokens: 48000, tokensRemaining: 48000, maxPromptChars: 15000 },
+    requirements: [{ ref: "requirement:real", kind: "user_requirement", text: "Double finite numbers." }],
+    groundedSamples: [], priorVersions: [], observedInputs: [tooLarge, observed],
+    availableTools: [{ toolId: "optional-catalog-entry", description: "x".repeat(6000) }] };
+  const packed = boundToolLearningContext(context);
+  assert.ok(packed);
+  assert.deepEqual(packed.observedInputs, [observed]);
+  assert.deepEqual(packed.availableTools, []);
+  assert.deepEqual(packed.groundedSamples, []);
+  assert.match(toolLearningPlanningPrompt(packed), /no expected result or execution authority/u);
+  const assertedOracle: ToolLearningDecision = { ...reasoning, action: "create", request,
+    sampleOrigins: request.evidence.map(sample => ({ sampleId: sample.sampleId, kind: "observed", ref: observed.sourceRef })) };
+  assert.equal(decisionBindingFailure(assertedOracle, packed), "sample_grounding_mismatch");
+});
+
 test("a 7k prompt allowance stops before model dispatch when the mandatory contract does not fit", async t => {
   const fx = await fixture(t);
   const saved = await createToolEvolutionArchive(fx.root).save({ schemaVersion: 1, generatedAt: occurredAt, request, candidate,

@@ -9,6 +9,8 @@ import { isCentralPursuitObservation } from "../../learning/control/decision/pur
 import { centralPursuitTreatmentRef } from "../../learning/control/decision/pursuit-resource-model.js";
 import { isRewardV2Fact } from "../../learning/reward/v2-facts.js";
 import { createCentralPursuitObservationDraft } from "./pursuit-observations.js";
+import { studyBindingMatches, taskProvenance } from "./response-binding.js";
+import { responseWithdrawalLookup } from "./response-withdrawal.js";
 
 /** Owned by the original stage/feedback host, registered before reading the outcomes.
  * A raw two-arm experiment does not itself establish a policy/deployment contrast. */
@@ -32,6 +34,17 @@ export type CentralResponseHistorySourceResult = { readonly status: "ready"; rea
   readonly sourceRef: string } | { readonly status: "invalid"; readonly reason: string };
 
 const ASSIGNMENT_PENDING_REASON = "response_assignment_pending";
+const WITHDRAWN_REASON = "response_window_withdrawn";
+
+export function isUnavailableCentralResponse(history: CentralResponseHistory): boolean {
+  return history.outcome.kind === "unknown" && history.outcome.reason === WITHDRAWN_REASON;
+}
+
+export function sameCentralResponseSelector(left: TopicMeasurementSelector, right: TopicMeasurementSelector): boolean {
+  return left.scope === right.scope && left.experimentRef === right.experimentRef
+    && left.experimentVersion === right.experimentVersion && left.conditionHash === right.conditionHash
+    && left.utilityUnit === right.utilityUnit;
+}
 
 /** Shared qualification check for partial-support adapters that reread members. */
 export function hasPendingCentralResponseAssignment(history: CentralResponseHistory): boolean {
@@ -53,9 +66,17 @@ export function centralResponseMeasurementHead(id: string, rows: readonly TopicP
   const head = current === undefined ? undefined : active.find(row => row.id === current!.id);
   let origin = head;
 
-  while (origin?.supersedes !== undefined) origin = rows.find(row => row.id === origin!.supersedes);
+  const lineageRefs = [id], lineage: TopicPairedMeasurement[] = [];
+  while (origin !== undefined) {
+    lineage.push(origin);
+    lineageRefs.push(origin.id, origin.sourceRef);
+    const adoption = taskProvenance(origin.provenanceJson)?.adoption;
+    if (adoption?.kind === "used") lineageRefs.push(adoption.versionRef, adoption.useRef);
+    if (origin.supersedes === undefined) break;
+    origin = rows.find(row => row.id === origin!.supersedes);
+  }
 
-  return { head, origin };
+  return { head, origin, lineageRefs, lineage };
 }
 
 export function isCentralResponseWindow(window: unknown, through: number, target: CentralResponseTarget): window is CentralResponseWindow {
@@ -80,7 +101,7 @@ export function isCentralResponseWindow(window: unknown, through: number, target
         && window.comparison.baselineRuleKey === target.baselineRuleKey);
 }
 
-type StageAssignment = { readonly status: "confirmed"; readonly sequence: number }
+type StageAssignment = { readonly status: "confirmed"; readonly sequence: number; readonly sourceRefs: readonly string[] }
   | { readonly status: "pending" | "invalid" };
 
 /** An assignment is the original writer's initial pending stage unit. It does
@@ -117,19 +138,47 @@ function prospectiveStageAssignment(board: BoardState, window: CentralResponseWi
     && observation.grantId === window.grantId && observation.stageRef === window.opportunity.instanceRef
     && observation.treatmentRef === centralPursuitTreatmentRef(window.opportunity.offer);
 
-  return bound ? { status: "confirmed", sequence: observedAt } : { status: "invalid" };
+  return bound ? { status: "confirmed", sequence: observedAt, sourceRefs: [observation.sourceRef, observation.revisionRef,
+    observation.objective.instanceId, observation.objective.familySourceRef, observation.treatmentRef] } : { status: "invalid" };
+}
+
+function windowOutcome(window: CentralResponseWindow, assignment: StageAssignment | null,
+  selected: readonly (TopicPairedMeasurement | undefined)[], withdrawnAt: number): CentralResponseHistory["outcome"] {
+  if (withdrawnAt > 0) return { kind: "unknown", reason: WITHDRAWN_REASON };
+  if (assignment?.status === "pending") return { kind: "unknown", reason: ASSIGNMENT_PENDING_REASON };
+  if (window.comparison.kind === "unqualified") return { kind: "unknown", reason: window.comparison.reason };
+  if (window.boundary !== "complete") return { kind: "unknown", reason: "response_window_open" };
+
+  let candidateUtility = 0, baselineUtility = 0;
+  for (const row of selected) {
+    if (row?.kind !== "measured") return { kind: "unknown", reason: "response_window_feedback_missing" };
+    candidateUtility += row.candidateUtility;
+    baselineUtility += row.baselineUtility;
+  }
+  return { kind: "paired_window", candidateUtility, baselineUtility };
 }
 
 /** Pure read of the existing Board and registered comparison windows. No ledger or IO.
  * Whole-policy windows precede an immutable original pending stage assignment;
  * deployed-only windows retain their result/adoption meaning. Opaque source refs
  * and stage qualification never replace an actual paired utility measurement. */
-export function buildCentralResponseHistoryFromBoard(input: {
+type SourceInput = {
   readonly board: BoardState;
   readonly target: CentralResponseTarget;
   readonly measurementPolicy: TopicMeasurementSelector;
   readonly windows: readonly CentralResponseWindow[];
-}): CentralResponseHistorySourceResult {
+};
+
+export function buildCentralResponseHistoryFromBoard(input: SourceInput): CentralResponseHistorySourceResult {
+  const result = qualifyCentralResponseMembers(input);
+  if (result.status !== "ready") return result;
+  return { status: "ready", history: result.history, sourceRef: result.sourceRef };
+}
+
+/** Partial support and delayed review use exactly the same qualified heads.
+ * Ineligible windows retain their original IDs and no readable members. */
+export function qualifyCentralResponseMembers(input: SourceInput): CentralResponseHistorySourceResult &
+  ({ status: "invalid" } | { status: "ready"; members: ReadonlyMap<string, TopicPairedMeasurement> }) {
   const { board, target, measurementPolicy: policy, windows } = input;
 
   if (!isCentralResponseTarget(target) || !Array.isArray(windows) || !windows.every(window => isCentralResponseWindow(window, board.sequence, target))
@@ -142,9 +191,10 @@ export function buildCentralResponseHistoryFromBoard(input: {
   if (active === undefined) return { status: "invalid", reason: "response_measurement_revision_conflict" };
 
   // Walk only the family whose revision graph the canonical resolver validated.
-  const family = rows.filter(row => ["scope", "experimentRef", "experimentVersion", "conditionHash", "utilityUnit"]
-    .every(key => Reflect.get(row, key) === Reflect.get(policy, key)));
+  const family = rows.filter(row => sameCentralResponseSelector(row, policy));
+  const withdrawal = responseWithdrawalLookup(board, target, policy);
   const used = new Set<string>(), history: CentralResponseHistory[] = [];
+  const members = new Map<string, TopicPairedMeasurement>();
   const sourceWindows: readonly CentralResponseWindow[] = windows;
 
   for (const window of sourceWindows) {
@@ -170,6 +220,12 @@ export function buildCentralResponseHistoryFromBoard(input: {
       return { status: "invalid", reason: "response_assignment_postselected" };
     }
 
+    const comparison = window.comparison;
+    if (chains.some((chain, index) => chain.lineage.some(row =>
+      !studyBindingMatches(comparison, window.measurementIds[index]!, row)))) {
+      return { status: "invalid", reason: "response_study_manifest_mismatch" };
+    }
+
     const selected = chains.map(chain => chain.head);
 
     for (const row of selected) {
@@ -178,24 +234,24 @@ export function buildCentralResponseHistoryFromBoard(input: {
       used.add(row.id);
     }
 
-    const complete = selected.every((row): row is Extract<TopicPairedMeasurement, { kind: "measured" }> => row?.kind === "measured");
-    const outcome: CentralResponseHistory["outcome"] = assignment?.status === "pending"
-      ? { kind: "unknown", reason: ASSIGNMENT_PENDING_REASON }
-      : window.comparison.kind === "unqualified"
-        ? { kind: "unknown", reason: window.comparison.reason }
-        : window.boundary !== "complete" ? { kind: "unknown", reason: "response_window_open" }
-          : !complete ? { kind: "unknown", reason: "response_window_feedback_missing" }
-            : { kind: "paired_window", candidateUtility: selected.reduce((sum, row) => sum + row.candidateUtility, 0),
-              baselineUtility: selected.reduce((sum, row) => sum + row.baselineUtility, 0) };
-    const sourceRef = `response-window:${contentHashOf({ window, selected, sequence: board.sequence })}`;
+    const withdrawnAt = withdrawal?.(window, assignment?.status === "confirmed" ? assignment.sourceRefs : [],
+      chains.flatMap(chain => chain.lineageRefs)) ?? 0;
+    const outcome = windowOutcome(window, assignment, selected, withdrawnAt);
+    if (!withdrawnAt && assignment?.status !== "pending" && comparison.kind !== "unqualified") {
+      for (const [index, row] of selected.entries()) {
+        if (row) members.set(window.measurementIds[index]!, row);
+      }
+    }
+    const sourceRef = `response-window:${contentHashOf(withdrawnAt > 0
+      ? { window, withdrawnAt, sequence: board.sequence } : { window, selected, sequence: board.sequence })}`;
 
     history.push({ ...window.opportunity, unitId: window.unitId, sourceRef,
-      sequence: Math.max(window.registeredAtSequence, assignment?.status === "confirmed" ? assignment.sequence : 0,
+      sequence: Math.max(withdrawnAt, window.registeredAtSequence, assignment?.status === "confirmed" ? assignment.sequence : 0,
         ...selected.map(row => row?.sequence ?? 0)),
       // Stable episode order is separate from the latest label's as-of boundary.
       episodeSequence: Math.max(window.registeredAtSequence, ...chains.map(chain => chain.origin?.sequence ?? 0)),
       revisionRef: sourceRef, outcome });
   }
 
-  return { status: "ready", history, sourceRef: `response-history:${contentHashOf({ target, policy, windows, history, sequence: board.sequence })}` };
+  return { status: "ready", members, history, sourceRef: `response-history:${contentHashOf({ target, policy, windows, history, sequence: board.sequence })}` };
 }

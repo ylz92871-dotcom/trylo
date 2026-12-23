@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url";
 import { childEnvironment } from "../mcp-stdio/transport-env.js";
 import type { McpRegistryPort } from "../../ports/mcp-registry.js";
 import { BROKER_IDLE_MS, digest, isAddress, record, type BrokerAddress, type BrokerConfig } from "./broker-contract.js";
-import { brokerRequestError } from "./broker-errors.js";
+import { brokerRequestError, McpBrokerTransportError } from "./broker-errors.js";
 
 const STATUS_TIMEOUT_MS = 500;
+const STARTUP_WAIT_MS = 6500;
 
 export type BrokerClient = {
     readonly key: string;
@@ -48,10 +49,15 @@ async function liveAddress(file: string, key: string): Promise<BrokerAddress | u
         return undefined;
 
     try {
-        await brokerRequest(address, { method: "status" }, AbortSignal.timeout(STATUS_TIMEOUT_MS));
+        // Cold native process launches can occupy the host longer than a
+        // heartbeat observation. Keep observing this owner through startup.
+        await brokerRequest(address, { method: "status" }, AbortSignal.timeout(STARTUP_WAIT_MS));
         return address;
     }
-    catch {
+    catch (error) {
+        // A timeout or reset cannot prove that this host exited. Replacing
+        // its locator would create a second owner for the same tool servers.
+        if (error instanceof McpBrokerTransportError && error.delivery === "unknown") throw error;
         return undefined; /* Discovery may reconnect; a dispatched tool call never retries. */
     }
 }
@@ -182,7 +188,7 @@ export async function connectBroker(input: {
     let address = await liveAddress(file, key);
     if (!address) {
         let acquired = false;
-        const until = now() + 6500;
+        const until = now() + STARTUP_WAIT_MS;
 
         while (!acquired && now() < until) {
             try {

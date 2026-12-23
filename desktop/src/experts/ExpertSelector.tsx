@@ -6,6 +6,7 @@ import type {
 } from '../../../new trylo cli/src/internal/subagent/experts/contracts'
 import type { ExpertLibraryClient } from './client'
 import { EXPERT_ROLE_LABELS } from './presentation'
+import { ExpertObjectIcon } from '../components/tool-library/LibraryObjectIcon'
 import './experts.css'
 
 /** Selection carries stable authority references. The host must resolve them at its next dispatch boundary. */
@@ -99,7 +100,7 @@ export function ExpertSelector({
       )}
       {phase === 'ready' && experts.length === 0 && (
         <p className="expert-library__empty">
-          没有匹配的已保存专家。可调整查询，或在设置中创建专项专家。
+          没有匹配的专家。可调整查询，或在设置中新建专项专家。
         </p>
       )}
       <ul className="expert-selector__list">
@@ -112,10 +113,15 @@ export function ExpertSelector({
             ) ?? false
           return (
             <li key={expert.expertId}>
-              <div>
-                <strong>{expert.configuration.displayName}</strong>
-                <span>{expert.configuration.specialty}</span>
+              <ExpertObjectIcon configuration={expert.configuration} builtin={expert.builtin} />
+              <div className="expert-selector__body">
+                <strong className="expert-selector__title">
+                  {expert.configuration.displayName}
+                  {expert.builtin && <span className="expert-pill expert-pill--builtin">内置</span>}
+                </strong>
+                <span className="expert-selector__specialty">{expert.configuration.specialty}</span>
                 <small>
+                  {expert.builtin ? `${expert.builtin.category} · ` : ''}
                   {EXPERT_ROLE_LABELS[expert.configuration.baseRole]} · v{expert.version} ·{' '}
                   {expert.configuration.situations.join('、')}
                 </small>

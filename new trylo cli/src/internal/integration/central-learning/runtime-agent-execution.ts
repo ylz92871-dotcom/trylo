@@ -1,6 +1,6 @@
 import type { CentralRuntimeExecutionPort, CentralRuntimeMaterial, CentralRuntimeWork, CentralRuntimeWorkResult } from "../../learning/central/runtime/contracts.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
-import { decideCentralLearningWithEvidence } from "../learning-allocation/evidence-decision.js";
+import { decideCentralLearningWithEvidence, type CentralLearningEvidenceResult } from "../learning-allocation/evidence-decision.js";
 import { readCentralPursuitObservations } from "../learning-allocation/pursuit-observations.js";
 import { createLearningAllocationApplication } from "../learning-allocation/application.js";
 import { inspectCentralFundedStage } from "./funded-stage.js";
@@ -14,15 +14,46 @@ import { assertRuntimeAgentActive, prepareRuntimeAgentSource, readRuntimeAgentBo
   type CentralRuntimeAgentExecutionOptions } from "./runtime-agent-execution-prepare.js";
 import type { CentralLearningExecutionPort } from "./contracts.js";
 import type { CentralWorkflowExecution } from "./workflow.js";
+import type { CentralToolExecution } from "./tool-executor.js";
+import { toolEvidenceResult, wrapAgentDispatch } from "./runtime-tool-evidence.js";
 import { isCentralLearningAllowance } from "../../learning/control/coordination-parse.js";
 import { readCentralStageDispatchEvidence } from "./stage-dispatch-evidence.js";
 import { CentralRuntimeBlocked } from "../../learning/central/runtime/errors.js";
+import { CENTRAL_RUNTIME_LIMITS } from "../../learning/central/runtime/validation.js";
+import { consultDeliveries, withDeliveryAdvice } from "./runtime-delivery-advice.js";
 import { runtimeAgentWait } from "./runtime-agent-execution-wait.js";
 
 export type { CentralRuntimeAgentExecutionOptions } from "./runtime-agent-execution-prepare.js";
 
 const unresolved = (reason: string, refs: readonly string[] = []): CentralRuntimeWorkResult => ({
   outcome: "unknown", publicResult: canonicalJson({ reason, goalCompletion: "unknown", economicGain: "unknown" }), resultRefs: refs });
+
+/** Keep the original decision identity. Oversized pursuit advice shares the
+ * recorded next step and references its matching valuation entry. */
+function runtimeNumericalAdvice(body: { readonly decision: CentralLearningEvidenceResult }, sourceRefs: readonly string[]): CentralRuntimeMaterial {
+  const originalText = canonicalJson(body);
+  const material = (text: string): CentralRuntimeMaterial => ({ ref: `runtime-agent-advice:${contentHashOf(body)}`,
+    kind: "numerical_advice", text, sourceRefs });
+  if (originalText.length <= CENTRAL_RUNTIME_LIMITS.textChars) return material(originalText);
+
+  if (body.decision.status === "decided" && body.decision.mode === "stage_objective_pursuit") {
+    const { valuation, nextStep, ...decision } = body.decision;
+    const { nextStep: _duplicate, ...valuationWithoutNextStep } = valuation;
+    let step: object = nextStep;
+    if ("evaluation" in nextStep) {
+      const { evaluation, ...action } = nextStep;
+      const original = canonicalJson(evaluation);
+      const evaluationIndex = valuation.evaluations.findIndex(value => canonicalJson(value) === original);
+      if (evaluationIndex !== -1) step = { ...action, evaluationIndex };
+    }
+
+    const text = canonicalJson({ ...body, representation: "pursuit_valuation_next_step_reuses_decision_next_step",
+      decision: { ...decision, nextStep: step, valuation: valuationWithoutNextStep } });
+    if (text.length <= CENTRAL_RUNTIME_LIMITS.textChars) return material(text);
+  }
+
+  throw new CentralRuntimeBlocked("central_runtime_numerical_advice_capacity", sourceRefs, "preparation");
+}
 
 type Recovery = Awaited<ReturnType<CentralRuntimeExecutionPort["recover"]>>;
 
@@ -32,6 +63,10 @@ function resultAfterDispatch(value: Recovery, reason: string, refs: readonly str
 
 function hasWorkflowProgress(port: CentralLearningExecutionPort): port is CentralLearningExecutionPort & Pick<CentralWorkflowExecution, "readResearch"> {
   return port.domain === "workflow" && "readResearch" in port && typeof port.readResearch === "function";
+}
+
+function hasToolEvidence(port: CentralLearningExecutionPort): port is CentralToolExecution {
+  return port.domain === "tool" && "readEvidenceRequest" in port && typeof port.readEvidenceRequest === "function";
 }
 
 /** The model keeps purpose and chooses the exact issue/operation. Numerical
@@ -85,6 +120,11 @@ export function createCentralRuntimeAgentExecution(options: CentralRuntimeAgentE
 
     if (grant?.claim !== undefined || job?.state === "running" || grant?.reservations.some(row => row.state === "reserved")) return null;
 
+    if (assigned && hasToolEvidence(current.port) && !signal.aborted && options.enabled()) {
+      const request = current.port.readEvidenceRequest(board, current.input);
+      if (request !== undefined) return toolEvidenceResult(request, refs);
+    }
+
     return { outcome: "unknown", resultRefs: refs, ...(wait === undefined ? {} : { wait }), publicResult: canonicalJson({
       reason: "central_runtime_agent_original_receipt_unresolved_no_replay", ...handback, goalCompletion: "unknown", economicGain: "unknown" }) };
   };
@@ -103,14 +143,23 @@ export function createCentralRuntimeAgentExecution(options: CentralRuntimeAgentE
         if (root === undefined) throw new Error("central_runtime_agent_budget_unavailable");
 
         runtimeAgentCeiling(options, board, options.rootAllowance);
+        const deliveries = consultDeliveries(board, options, input.subject);
+        const refs = [root.budgetId, input.subject.questionRef];
+        if (deliveries.length) {
+          // No native quote is available before the receiver is chosen. Offer
+          // actual delivery choices without inventing a grant or a zero value.
+          const text = canonicalJson({ interpretation: "observed_delivery_options_only_no_stage_quote_or_causal_gain",
+            selectedSubject: input.subject, boardSequence: board.sequence, incrementalAllowance: input.allowance });
+          return withDeliveryAdvice({ ref: `runtime-agent-advice:${contentHashOf(text)}`, kind: "numerical_advice", text, sourceRefs: refs }, deliveries);
+        }
+
         const decision = decideCentralLearningWithEvidence({ schemaVersion: 1, board, candidates: [], horizon: 1,
           basis: { scope: options.scope, boardSequence: board.sequence, budgetId: root.budgetId,
             utilityUnit: "qualified_objective_completions", valuationRef: input.subject.questionRef } });
         const body = { interpretation: "no_native_stage_to_price_not_a_stop_judgment_on_the_intent", selectedSubject: input.subject,
           requirement: "Choose a domain receiver for a real native stage before numerical stage consultation", decision };
 
-        return { ref: `runtime-agent-advice:${contentHashOf(body)}`, kind: "numerical_advice", text: canonicalJson(body),
-          sourceRefs: [root.budgetId, input.subject.questionRef] };
+        return runtimeNumericalAdvice(body, refs);
       }
 
       const prepared = await prepareRuntimeAgentSource(options, input.subject, input.allowance, options.rootAllowance, input.signal);
@@ -123,8 +172,8 @@ export function createCentralRuntimeAgentExecution(options: CentralRuntimeAgentE
         interpretation: "optional_original_numerical_advice_not_intent_value_or_authority", decision,
         unavailable: prepared.status === "ready" ? [] : prepared.unavailable };
 
-      return { ref: `runtime-agent-advice:${contentHashOf(body)}`, kind: "numerical_advice", text: canonicalJson(body),
-        sourceRefs: [prepared.basis.budgetId, ...(input.subject.plane === "agent" ? [input.subject.issueId] : [])] };
+      const advice = runtimeNumericalAdvice(body, [prepared.basis.budgetId, ...(input.subject.plane === "agent" ? [input.subject.issueId] : [])]);
+      return withDeliveryAdvice(advice, consultDeliveries(board, options, input.subject));
     },
 
     async prepare(input) {
@@ -169,9 +218,9 @@ export function createCentralRuntimeAgentExecution(options: CentralRuntimeAgentE
       } else if (issue.decision.kind !== "focused_learning") throw new CentralRuntimeBlocked("central_runtime_agent_pa_decision_preserved", [issue.issueId], "preparation");
 
       const prepared = await prepareRuntimeAgentSource(options, subject, input.operation.allowance,
-        input.configuration.allowance, input.signal, true, input.configuration.rootRef);
+        input.configuration.allowance, input.signal, input.configuration.rootRef);
       if (prepared.status !== "ready") throw new CentralRuntimeBlocked(prepared.unavailable[0]?.reason ?? "central_runtime_agent_source_unavailable",
-        prepared.unavailable.flatMap(row => row.sourceRefs), prepared.boundary);
+        prepared.unavailable.flatMap(row => row.sourceRefs), prepared.boundary, prepared.unavailable[0]?.publicDetail);
 
       const operationKey = `central-runtime-intent-operation:${contentHashOf([input.intent.intentId, input.operation.operationId])}:`;
       const planRef = `${operationKey}${contentHashOf({ intent: input.intent, operation: input.operation,
@@ -248,10 +297,7 @@ export function createCentralRuntimeAgentExecution(options: CentralRuntimeAgentE
         }
 
         const recovered = resultAfterDispatch(await recover(work, signal), "central_runtime_agent_original_worker_in_flight", [work.workRef]);
-        const originalStageResult: unknown = JSON.parse(recovered.publicResult);
-
-        return { ...recovered, publicResult: canonicalJson({ originalStageResult,
-          originalDispatch: dispatched, goalCompletion: "unknown", economicGain: "unknown" }) };
+        return wrapAgentDispatch(recovered, dispatched);
       } catch {
         // Dispatch may already have claimed, paid or published. Preserve the
         // original pending/charges and allow read-only recovery, never retry.

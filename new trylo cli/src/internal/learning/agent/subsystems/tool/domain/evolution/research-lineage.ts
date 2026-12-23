@@ -8,6 +8,7 @@ import { decodeToolLearningPlan, decodeToolLearningResult, planVersionId, result
 import { recordOf } from "./parse.js";
 import { decodeToolResearchSupplement, toolResearchSupplementId, type ToolResearchSupplement } from "./research-origin.js";
 import type { ToolEvolutionRequirement } from "./contracts.js";
+import { toolTaskTextRequirements } from "../awareness/task-text.js";
 
 type Lineage = { readonly rootPlan: ToolLearningPlan; readonly rootJobId: string; readonly rootPlanHash: string;
   readonly plans: readonly ToolLearningPlan[]; readonly supplements: readonly ToolResearchSupplement[] };
@@ -18,13 +19,17 @@ export function readToolResearchLineage(state: BoardState, plan: ToolLearningPla
   return read(state, plan, new Set());
 }
 
-/** Planning and construction use the same canonical public materials, including
- * when a committed recipe resumes without another planning request. */
-export function toolResearchRequirements(state: BoardState, plan: ToolLearningPlan): readonly ToolEvolutionRequirement[] | undefined {
-  if (plan.researchOrigin === undefined) return [];
-  return readToolResearchLineage(state, plan)?.supplements.flatMap(row => row.materials.map(material => ({
+/** Planning and construction share the original requirements, including when
+ * a committed recipe resumes without another planning request. */
+export function toolRecordedRequirements(state: BoardState, plan: ToolLearningPlan): readonly ToolEvolutionRequirement[] | undefined {
+  const supplements = plan.researchOrigin === undefined ? [] : readToolResearchLineage(state, plan)?.supplements;
+  if (supplements === undefined) return undefined;
+
+  const research = supplements.flatMap(row => row.materials.map(material => ({
     ref: material.ref, kind: "external_contract" as const,
     text: `Host-supplied controlled task contract; not original user wording, observed output, approval or benefit. contentHash=${material.contentHash}.\n${material.text}` })));
+
+  return [...research, ...toolTaskTextRequirements(plan)];
 }
 
 function read(state: BoardState, plan: ToolLearningPlan, visited: Set<string>): Lineage | undefined {

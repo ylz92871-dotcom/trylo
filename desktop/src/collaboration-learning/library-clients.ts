@@ -96,11 +96,14 @@ async function startRead(
     }
   })
 }
-/** Ordinary library routes retain the real PermissionPort; no UI payload is treated as approval. */
+/** Ordinary library routes retain the real PermissionPort; no UI payload is treated as approval.
+ * `resolveExtraEnv` lets the host hand the library CLI the same tool runtime (profiles,
+ * configured packages, media settings) an ordinary run uses; an unavailable runtime never blocks a read. */
 export function createDesktopLibraryClients(
   runtime: CollaborationLearningRuntime,
   run: Runner = runCliCommand,
   control?: CliCommandControlPort,
+  resolveExtraEnv?: (signal: AbortSignal) => Promise<Readonly<Record<string, string>> | undefined>,
 ) {
   const invoke = async (
     owner: 'tool' | 'expert',
@@ -108,9 +111,22 @@ export function createDesktopLibraryClients(
     signal: AbortSignal,
     commandControl = control,
   ): Promise<unknown> => {
+    let extraEnv: Readonly<Record<string, string>> | undefined
+    if (resolveExtraEnv !== undefined) {
+      try {
+        extraEnv = await resolveExtraEnv(signal)
+      } catch {
+        // The base runtime still answers library reads with the CLI's own tools.
+        extraEnv = undefined
+      }
+    }
+    const env = { ...(runtime.env ?? {}), ...(extraEnv ?? {}) }
+    const read = readOperation(owner, input)
+    if (!read && control?.canStart?.() === false) throw new Error(STOP_UNCONFIRMED)
     const start = () =>
       run({
         ...runtime,
+        ...(Object.keys(env).length > 0 ? { env } : {}),
         args: [
           'library',
           owner,
@@ -124,8 +140,6 @@ export function createDesktopLibraryClients(
         timeoutMs: 300000,
         ...(commandControl ? { control: commandControl } : {}),
       })
-    const read = readOperation(owner, input)
-    if (!read && control?.canStart?.() === false) throw new Error(STOP_UNCONFIRMED)
     const result = await (read ? startRead(control, signal, start) : start())
     if (!result.ok) {
       let failure: unknown

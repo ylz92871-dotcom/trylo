@@ -4,7 +4,7 @@ import { workflowFailure } from "../domain/trace-parse.js";
 import type { WorkflowResearchCheckpoint } from "../runtime/research-state.js";
 import { workflowResearchChain } from "../runtime/research-state.js";
 import type { WorkflowImprovementPublishOwner } from "../runtime/improvement-contracts.js";
-import { latestWorkflowImprovement, workflowCorrectionAllows } from "../runtime/improvement-lineage.js";
+import { latestWorkflowImprovement, workflowCorrectionPolicy } from "../runtime/improvement-lineage.js";
 import { saveWorkflowImprovementRecord, workflowImprovementsFromBoard, workflowImprovementRecordId } from "./improvement-board.js";
 
 /** Checkpoints and their original paid step are joined under the existing writer.
@@ -59,7 +59,7 @@ export async function commitWorkflowResearchCheckpoint(boardRoot: string, checkp
     // A replacement changes claimId under this writer and fences the old result.
     const latest = latestWorkflowImprovement(view.value.versions, source.record.opportunity);
     if (latest?.versionId !== source.record.parentVersionId
-      || !workflowCorrectionAllows(view.value.versions, view.value.opportunities, source.record.opportunity, source.record.parentVersionId)) {
+      || !workflowCorrectionPolicy(view.value).allows(source.record.opportunity, source.record.parentVersionId)) {
       return workflowFailure("workflow_improvement_stale_parent", "A new revision or correction replaced the research lineage");
     }
 

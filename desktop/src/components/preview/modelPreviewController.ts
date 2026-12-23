@@ -64,6 +64,8 @@ export interface ModelPreviewController {
 export interface ModelPreviewProps {
   readonly path: string;
   readonly allowedRoot?: string;
+  /** Hidden sessions keep their rendering bridge but drop local inspection gestures. */
+  readonly interactive?: boolean;
   /** Opaque host fingerprint; a change also reloads scoped companion resources. */
   readonly revision?: ModelPreviewRevision;
   /** Expected main-file SHA-256; ordinary file previews may omit identity pinning. */

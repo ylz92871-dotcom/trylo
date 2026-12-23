@@ -47,6 +47,12 @@ export type MigrationRecord = {
 export type SessionMeta = {
   readonly version: typeof SESSION_META_VERSION;
   readonly displayName?: string;
+  /**
+   * Short title summarized from the first prompt by the auxiliary title layer.
+   * Separate from `displayName`: an explicit rename always wins and is never
+   * overwritten by a generated title.
+   */
+  readonly title?: string;
   readonly archived?: boolean;
   readonly forkedFrom?: ForkProvenance;
   readonly migrations?: ReadonlyArray<MigrationRecord>;
@@ -150,6 +156,11 @@ export function parseSessionMeta(raw: string | undefined): MetaLoadOutcome {
     return { ok: false, code: "meta_corrupt", detail: "displayName must be 1-100 characters" };
   }
 
+  if (parsed.title !== undefined &&
+    (typeof parsed.title !== "string" || parsed.title.trim().length === 0 || parsed.title.length > 100)) {
+    return { ok: false, code: "meta_corrupt", detail: "title must be 1-100 characters" };
+  }
+
   if (parsed.archived !== undefined && typeof parsed.archived !== "boolean") {
     return { ok: false, code: "meta_corrupt", detail: "archived must be a boolean" };
   }
@@ -167,9 +178,12 @@ export function parseSessionMeta(raw: string | undefined): MetaLoadOutcome {
   const withName: SessionMeta = parsed.displayName === undefined
     ? meta
     : { ...meta, displayName: parsed.displayName as string };
-  const withArchived: SessionMeta = parsed.archived === undefined
+  const withTitle: SessionMeta = parsed.title === undefined
     ? withName
-    : { ...withName, archived: parsed.archived as boolean };
+    : { ...withName, title: parsed.title as string };
+  const withArchived: SessionMeta = parsed.archived === undefined
+    ? withTitle
+    : { ...withTitle, archived: parsed.archived as boolean };
   const withFork: SessionMeta = parsed.forkedFrom === undefined
     ? withArchived
     : { ...withArchived, forkedFrom: parsed.forkedFrom as ForkProvenance };

@@ -213,7 +213,8 @@ export default function RemoteWorkbench({
   const contextKey = `${snapshot.device.id}:${snapshot.activeProjectId}:${snapshot.activeSessionId || "pending"}`;
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
-  const ready = !demo && state === "connected";
+  const pairingRequired = !demo && (state === "pairing_required" || client.requiresPairing);
+  const ready = !demo && !pairingRequired && state === "connected";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const mutation = useRef(false);
@@ -307,18 +308,24 @@ export default function RemoteWorkbench({
     snapshot.agent.phase !== "stopped";
   const offlineText = demo
     ? t("尚未连接电脑，当前显示演示内容")
-    : state === "offline"
-      ? t("连接已断开")
-      : state === "reconnecting"
-        ? t("正在恢复连接")
-        : t("正在同步会话");
+    : pairingRequired
+      ? t("配对已失效，请重新连接电脑")
+      : state === "offline"
+        ? t("连接已断开")
+        : state === "reconnecting"
+          ? t("正在恢复连接")
+          : t("正在同步会话");
   const connectionText = demo
     ? t("未配对")
-    : ready
-      ? t("已同步")
-      : state === "offline"
-        ? t("离线")
-        : t("同步中");
+    : pairingRequired
+      ? t("需要重新配对")
+      : ready
+        ? client.eventCursorReset ? t("已重新同步") : t("已同步")
+        : state === "offline"
+          ? t("离线")
+          : state === "reconnecting"
+            ? t("正在恢复连接")
+            : t("同步中");
   useEffect(() => {
     if (
       sheet?.kind === "approval" &&
@@ -417,6 +424,8 @@ export default function RemoteWorkbench({
       await perform(() =>
         client.sendChat(sent.trim(), attachments, {
           surface: session?.surface || "code",
+          projectId: snapshot.activeProjectId,
+          sessionId: snapshot.activeSessionId,
           ...(teamProfileId ? { teamProfileId } : {}),
         }),
       )
@@ -614,9 +623,14 @@ export default function RemoteWorkbench({
                     {offlineText}
                     {!demo && t("，已保留内容和草稿。")}
                   </span>
-                  <button onClick={demo ? onPair : reconnect}>
-                    {t(demo ? "连接电脑" : "重试")}
+                  <button onClick={demo || pairingRequired ? onPair : reconnect}>
+                    {t(demo ? "连接电脑" : pairingRequired ? "重新配对" : "重试")}
                   </button>
+                </div>
+              )}
+              {ready && client.eventCursorReset && (
+                <div className="rw-recovery" role="status">
+                  <span>{t("已重新同步会话，部分实时事件可能已过期")}</span>
                 </div>
               )}
               <div className="rw-viewbar">
@@ -1297,10 +1311,10 @@ export default function RemoteWorkbench({
                     </dl>
                     <button
                       className="rw-settings-row"
-                      onClick={() => reconnect()}
+                      onClick={pairingRequired ? onPair : reconnect}
                     >
                       <Icon name="retry" size={19} />
-                      {t("重新连接")}
+                      {t(pairingRequired ? "重新配对" : "重新连接")}
                       <Icon name="chevron" size={16} />
                     </button>
                     <button className="rw-settings-row" onClick={onPair}>

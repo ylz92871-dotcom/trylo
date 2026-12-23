@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { TEAM_COORDINATOR_NAME } from '../../../domain/team-role-names';
+import { TEAM_ROLE_DUTY } from '../team-profile-types';
 import type { SeatInstance, TeamRun } from '../team-types';
 import { TeamMark } from './TeamMark';
-import { currentTask, memberName, memberProgress, memberState, shortText } from './team-presentation';
+import { memberAssignment, memberName, memberProgress, memberState, shortText } from './team-presentation';
 
 /** Spatial responsibility map. The parent remains the only direction owner. */
 export function TeamGraph({ run, onSelect, onPerson }: { readonly run: TeamRun; readonly onSelect: (id: string) => void; readonly onPerson?: () => void }): ReactElement {
@@ -35,15 +37,21 @@ export function TeamGraph({ run, onSelect, onPerson }: { readonly run: TeamRun; 
             ? `M ${center} 152 C ${center} 170, ${rail} 160, ${rail} 180 V350 C ${rail} 374, ${x} 367, ${x} ${y}`
             : `M ${center} 152 C ${center} ${y - 30}, ${x} ${y - 55}, ${x} ${y}`} />)}
       </svg>
-      <button className="team-map-origin" onClick={onPerson} style={{ left: center }} aria-label="与 Person 协调团队方向">
-        <span className="team-map-origin__mark"><TeamMark role="personal" size={32} /></span><strong>Person</strong><span>统筹目标与分工</span>
+      <button className="team-map-origin" onClick={onPerson} style={{ left: center }} aria-label={`与 ${TEAM_COORDINATOR_NAME} 协调团队方向`}>
+        <span className="team-map-origin__mark"><TeamMark role="personal" size={32} /></span><strong>{TEAM_COORDINATOR_NAME}</strong><span>统筹目标与分工</span>
       </button>
-      {nodes.map(({ seat, x, y }) => <button className={`team-map-member team-map-member--${seat.status}`} key={seat.id}
-        style={{ left: x, top: y }} onClick={() => onSelect(seat.id)} aria-label={`${memberName(seat)} ${memberState(seat)}`} title={currentTask(seat)}>
-        <span className="team-map-member__mark"><TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} size={28} /><i /></span>
-        <strong>{memberName(seat)}</strong><small>{memberState(seat)}</small>
-        <span className="team-map-member__task">{shortText(memberProgress(seat) || currentTask(seat), 72)}</span>
-      </button>)}
+      {nodes.map(({ seat, x, y }) => {
+        const state = memberState(seat);
+        const assignment = memberAssignment(seat);
+        const detail = (memberProgress(seat, run.reports) ?? assignment)?.replace(/\s+/g, ' ');
+        return <button type="button" className={`team-map-member team-map-member--${seat.status}`} key={seat.id}
+          style={{ left: x, top: y }} onClick={() => onSelect(seat.id)} aria-label={`${memberName(seat)} ${state}`}
+          title={assignment ?? detail ?? (seat.seat === 'person' ? TEAM_ROLE_DUTY.person : undefined)}>
+          <span className="team-map-member__mark"><TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} size={28} /><i /></span>
+          <strong>{memberName(seat)}</strong><small>{state}</small>
+          {detail && <span className="team-map-member__task">{shortText(detail, 72)}</span>}
+        </button>;
+      })}
     </div>
   </div>;
 }

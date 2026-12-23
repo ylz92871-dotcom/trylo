@@ -5,6 +5,7 @@ import type { CollaborationDecisionPort, CollaborationPlan, CollaborationResourc
 import { LEARNING_RESPONSE_FAILURE } from "./contracts.js";
 import { preflightCollaborationProposal, type ProposalValidationFeedback } from "./proposal-preflight.js";
 import { recordCollaborationNoChange } from "./no-change-receipt.js";
+import { personalAgentRetrieval } from "./pa-retrieval.js";
 
 export type CollaborationWorkerOptions = CollaborationArtifactOptions & CollaborationExperiencePublicationPorts & {
   readonly model: CollaborationDecisionPort; readonly resources: CollaborationResourcePort;
@@ -52,7 +53,7 @@ export function createCollaborationWorker(options: CollaborationWorkerOptions): 
       ? [dependency.dependencyId, dependency.state.resultRef] : []);
     const knownRefs = new Set([...input.issue.reports.flatMap(r => [r.reportId, ...r.evidenceRefs]),
       ...recovered.sourceRefs, ...readyDependencyRefs, ...(prepared?.resultRefs ?? [])]);
-    const context = await options.context(input.issue.issueId);
+    const { context, pa } = personalAgentRetrieval(input.issue, await options.context(input.issue.issueId));
 
     if (prepared?.resultRefs.length) observations.push({ authorizedDependencies: prepared.resultRefs });
 
@@ -119,7 +120,8 @@ export function createCollaborationWorker(options: CollaborationWorkerOptions): 
       }
 
       const action = decision.action;
-      const admittedProposal = await preflightCollaborationProposal(options, { issueId: input.issue.issueId, action, knownRefs, active });
+      const admittedProposal = await preflightCollaborationProposal(options, { issueId: input.issue.issueId, action, knownRefs, active,
+        ...(pa === undefined ? {} : { pa }) });
       if (admittedProposal.kind === "invalid") {
         const repaired = await repair(admittedProposal.feedback);
         if (repaired.kind === "stop") return repaired.result;

@@ -1,3 +1,4 @@
+import { sessionOnlyInstruction, specifiesOrder, taskOnlyInstruction } from "./instruction-scope.js";
 import { shortId } from "../shared/hash.js";
 import { detectsExplicitGlobal, detectsPermissionLanguage } from "./speech-act.js";
 import { safeUserPolicyInstruction } from "./semantic-eligibility.js";
@@ -27,9 +28,9 @@ type Family = UserPolicyTaskFamily;
 type Behavior = "conclusion_first" | "background_first" | "outline_first" | "draft_first";
 const BEHAVIORS: ReadonlyArray<{ readonly name: Behavior; readonly dimension: PolicyDimension; readonly instruction: string; readonly pattern: RegExp }> = [
   { name: "conclusion_first", dimension: "reporting_information_density", instruction: "先给结论，再展开依据。",
-    pattern: /(?:先|开头)(?:给|说|写|列|交代|放)(?:出)?(?:结论|重点)|结论优先|只要结论|\b(?:lead with|start with|put) (?:the )?(?:conclusion|bottom line)(?: first)?\b/iu },
+    pattern: /(?:先|开头)(?:给|说|写|列|交代|放)(?:出)?(?:结论|重点)|(?:把|将)?(?:结论|重点|判断)(?:放|写|排)(?:在|到)?(?:最前面?|开头|首位|第一段)|结论优先|只要结论|\b(?:lead with|start with|put) (?:the )?(?:conclusion|bottom line)(?: first)?\b/iu },
   { name: "background_first", dimension: "reporting_information_density", instruction: "先交代背景，再给结论与依据。",
-    pattern: /先(?:交代|说|写|给|补|放)(?:一下|必要的?)?背景|背景优先|\b(?:lead with|start with|put) (?:the )?(?:background|context)(?: first)?\b/iu },
+    pattern: /先(?:交代|说|写|给|补|放)(?:一下|必要的?)?背景|(?:把|将)?背景(?:放|写|排)(?:在|到)?(?:最前面?|开头|首位|第一段)|背景优先|\b(?:lead with|start with|put) (?:the )?(?:background|context)(?: first)?\b/iu },
   { name: "outline_first", dimension: "work_artifact_workflow", instruction: "先给提纲或结构，再展开完整产物。",
     pattern: /先(?:给|看|出|写|列)?(?:提纲|大纲|目录|结构)|(?:提纲|结构)优先|\b(?:start with|show me|provide) (?:an? |the )?outline first\b/iu },
   { name: "draft_first", dimension: "work_artifact_workflow", instruction: "先交付一版可读的完整初稿。",
@@ -39,15 +40,18 @@ const BEHAVIORS: ReadonlyArray<{ readonly name: Behavior; readonly dimension: Po
 const OBJECTIVE_OR_HIGH_RISK =
   /(?:事实核查|客观排错|核实真伪|高风险|核心路径|强制验证|合规审计|安全审计|生产事故|权限审查|生产数据库|线上数据迁移|支付或审批)|\b(?:fact[- ]check|incident response|root[- ]cause analysis|mandatory validation|security audit|compliance audit|high risk)\b/iu;
 const SCENE = /在?这个(?:项目|工作区|场景)|项目(?:里|内)|本项目|\b(?:in|for) this (?:project|workspace|scenario)\b/iu;
-const THIS_TURN = /(?:本次|这次|这回|这轮|本轮)(?:只|就|先)|(?:只|仅)(?:限)?(?:本次|这次|这回|这轮)|\b(?:this time|this turn|for this task)\b/iu;
 const DURABLE = /记住|长期|以后|今后|每次|一律|默认|习惯|继续遵守|\b(?:remember|from now on|always|by default|going forward)\b/iu;
 const UNSPECIFIED_PHASE = /暂时|临时|这段时间|这个阶段|这一阶段|(?:到|直至|直到).{1,30}(?:为止|结束|完成)|今日|今天|本周|本月|\b(?:for now|until|during this phase|today|this (?:week|month))\b/iu;
+const LIMIT_WORKSPACE = /(?:仅|只)(?:限于?|在|用于)(?:当前|这个|本)(?:项目|工作区)|\bonly (?:in|for) this (?:workspace|project)\b/iu;
+const LIMIT_FAMILY = /(?:仅|只)(?:用在|用于|适用于|限于)|\bonly (?:for|when)\b/iu;
 const REFERENT = /刚才|那个|那条|原来|之前|这条|这样|这么|\b(?:that|previous|earlier) (?:way|rule|preference|format)\b/iu;
 const REVOKE = /撤回|撤销|不用了|不再用|不要再|别再|别照|恢复原来|\b(?:revoke|drop|stop using|do not use)\b/iu;
 const SCOPED_NEGATION = /(?:不要|别)\s*(?=先|开头|结论优先|背景优先|提纲优先|结构优先)/u;
 const CORRECTION_CLAUSE = /[，,。；;！？?!]|改为|改成|instead/iu;
 const POLICY_TARGET = /^(?:的\s*)?(?:(?:刚才|之前|原来|那条|那个|那种|这条|这个|这种|the\b|previous\b|that\b)\s*)*(?:偏好|写法|做法|章节|顺序|结构|格式|开头|\b(?:preference|format|order|style|layout|outline|way)\b)/iu;
 const BEHAVIOR_NEGATION = /(?:不要(?:再)?|别(?:再)?|不必|不用|禁止|not|never)\s*$/iu;
+const POLITE_QUESTION_TAG = /[，,]\s*(?:好吗|可以吗|行吗|okay|ok)\s*[？?]\s*$/iu;
+const QUESTION_CLAUSE = /是否|是不是|要不要|可不可以|能不能|该不该|还是|怎么样|[吗么呢]\s*$|\b(?:should|could|can|would) (?:we|you|i|it)\b/iu;
 const GLOBAL = /(?:所有|各个|每个)(?:工作区|项目)|跨(?:项目|工作区)|\b(?:all|across) (?:projects|workspaces)\b/iu;
 
 export type ExplicitPolicyChange = {
@@ -99,8 +103,7 @@ function targetsLearnedBehavior(instruction: string, retract: RegExpExecArray, f
   const withoutArticle = following.replace(/^the\s+/iu, "");
   const namedFamily = FAMILIES[family].matches.exec(withoutArticle);
   const target = namedFamily?.index === 0 ? withoutArticle.slice(namedFamily[0].length).trimStart() : following;
-  return POLICY_TARGET.test(target) || applies.some(item => item.pattern.exec(target)?.index === 0)
-    || (referential && /^(?:这样|这么|that way)\s*$/iu.test(target));
+  return POLICY_TARGET.test(target) || applies.some(item => item.pattern.exec(target)?.index === 0);
 }
 
 function negatesLearnedBehavior(text: string, family: Family): boolean {
@@ -121,40 +124,77 @@ function timeLimitOf(text: string, now: number): number | undefined {
   return Number.isSafeInteger(expiry) && expiry > now ? expiry : undefined;
 }
 
-export function explicitPolicyChange(input: {
+type PolicyInput = {
   readonly instruction: string;
   readonly evidence: UserEvidence;
   readonly userId: string;
   readonly workspaceId: string;
   readonly at: number;
-  readonly exposed?: Pick<ExplicitPolicyChange, "family" | "workspaceId">;
-}): ExplicitPolicyChange | undefined {
-  const { instruction, evidence, userId, workspaceId, at, exposed } = input;
-  if (THIS_TURN.test(instruction) || !safeUserPolicyInstruction(instruction) || detectsPermissionLanguage(instruction)
-    || OBJECTIVE_OR_HIGH_RISK.test(instruction) || /[？?]|(?:不要|别|无需|不必)\s*(?:记住|记下|保存)|\b(?:do not|don't) (?:remember|save)\b/iu.test(instruction)) return undefined;
+  readonly exposed?: ExplicitPolicyChange | Pick<ExplicitPolicyChange, "family" | "workspaceId">;
+};
+
+function isReportSubtype(family: Family): boolean {
+  return family === "change_summary" || family === "status_update";
+}
+
+// A narrowing is one append of two existing v1 changes. Both cite the same
+// human evidence. An inferred rule can never supply an explicit behavior.
+function narrowedChanges(input: PolicyInput, instruction: string): readonly ExplicitPolicyChange[] | undefined {
+  const prior = input.exposed;
+  if (prior === undefined || !("behavior" in prior) || prior.behavior === "baseline"
+    || prior.expiresAt !== undefined || prior.userId !== input.userId || !REFERENT.test(instruction)
+    || !/(?:写法|做法|顺序|格式|偏好|规则|习惯|that (?:way|rule|preference))/iu.test(instruction)) return undefined;
+
+  const named = userPolicyTaskFamily(instruction);
+  const local = LIMIT_WORKSPACE.test(instruction);
+  const family = named ?? prior.family;
+  const narrowerFamily = prior.family === "report" && isReportSubtype(family) && LIMIT_FAMILY.test(instruction);
+  if (family !== prior.family && !narrowerFamily) return undefined;
+  if (!narrowerFamily && !(local && prior.workspaceId === undefined)) return undefined;
+
+  const { userId, evidence, at } = input;
+  const target = local ? input.workspaceId : prior.workspaceId;
+  const behavior = requestedBehavior(instruction, family) ?? prior.behavior;
+  return [
+    { ...prior, id: shortId("explicit-user-policy", [userId, evidence.id, prior.family, "baseline"]),
+      evidenceId: evidence.id, behavior: "baseline", at },
+    { id: shortId("explicit-user-policy", [userId, evidence.id, family, behavior]), evidenceId: evidence.id,
+      userId, ...(target === undefined ? {} : { workspaceId: target }), family, behavior, at },
+  ];
+}
+
+export function explicitPolicyChanges(input: PolicyInput): readonly ExplicitPolicyChange[] {
+  const { evidence, userId, workspaceId, at, exposed } = input;
+  const instruction = input.instruction.replace(POLITE_QUESTION_TAG, "");
+  if (taskOnlyInstruction(instruction) || sessionOnlyInstruction(instruction) || !safeUserPolicyInstruction(instruction) || detectsPermissionLanguage(instruction)
+    || OBJECTIVE_OR_HIGH_RISK.test(instruction) || QUESTION_CLAUSE.test(instruction)
+    || /[？?]|(?:不要|别|无需|不必)\s*(?:记住|记下|保存)|\b(?:do not|don't) (?:remember|save)\b/iu.test(instruction)) return [];
 
   const expiry = timeLimitOf(instruction, at);
-  if (expiry === undefined && UNSPECIFIED_PHASE.test(instruction)) return undefined;
+  if (expiry === undefined && UNSPECIFIED_PHASE.test(instruction)) return [];
+  const narrowed = expiry === undefined && !REVOKE.test(instruction) ? narrowedChanges(input, instruction) : undefined;
+  if (narrowed !== undefined) return narrowed;
+
   const scene = SCENE.test(instruction);
   const durable = DURABLE.test(instruction);
   const hasScope = scene || durable || expiry !== undefined;
   const retract = REVOKE.exec(instruction) ?? (hasScope ? SCOPED_NEGATION.exec(instruction) : null);
-  if (!hasScope && retract === null) return undefined;
+  if (!hasScope && retract === null) return [];
 
   const referential = exposed !== undefined && REFERENT.test(instruction);
   const family = userPolicyTaskFamily(instruction) ?? (referential ? exposed.family : undefined);
-  if (family === undefined || (retract !== null && !targetsLearnedBehavior(instruction, retract, family, referential))) return undefined;
+  if (family === undefined || (retract !== null && !targetsLearnedBehavior(instruction, retract, family, referential))) return [];
 
   // Revert/withdraw takes effect on the identified collaboration behavior only.
   const replacement = retract === null ? undefined
     : instruction.slice(retract.index + retract[0].length).split(CORRECTION_CLAUSE).slice(1).join(" ");
   const behavior = retract === null ? requestedBehavior(instruction, family)
     : requestedBehavior(replacement ?? "", family) ?? "baseline";
-  if (behavior === undefined) return undefined;
+  if (behavior === undefined) return [];
 
   const global = GLOBAL.test(instruction) || detectsExplicitGlobal(instruction)
     || (retract !== null && !scene && expiry === undefined && referential && exposed.workspaceId === undefined);
-  return {
+  return [{
     id: shortId("explicit-user-policy", [userId, evidence.id, family, behavior]),
     evidenceId: evidence.id,
     userId,
@@ -163,7 +203,7 @@ export function explicitPolicyChange(input: {
     behavior,
     ...(expiry === undefined ? {} : { expiresAt: expiry }),
     at,
-  };
+  }];
 }
 
 export function explicitPolicyKey(change: ExplicitPolicyChange): string {
@@ -184,9 +224,13 @@ export function resolveExplicitPolicy(input: {
 } {
   const { instruction, userId, workspaceId, at } = input;
   if (OBJECTIVE_OR_HIGH_RISK.test(instruction) || detectsPermissionLanguage(instruction)) return { state: "suppress" };
+  if (taskOnlyInstruction(instruction) || sessionOnlyInstruction(instruction)
+    || LIMIT_WORKSPACE.test(instruction) || LIMIT_FAMILY.test(instruction)) return { state: "suppress" };
   const family = userPolicyTaskFamily(instruction);
   if (family === undefined) return { state: "uncovered" };
-  if (THIS_TURN.test(instruction) || negatesLearnedBehavior(instruction, family)) return { state: "suppress" };
+  const retract = REVOKE.exec(instruction);
+  if (negatesLearnedBehavior(instruction, family) || (retract !== null && targetsLearnedBehavior(instruction, retract, family, false))
+    || (specifiesOrder(instruction) && requestedBehavior(instruction, family) === undefined)) return { state: "suppress" };
 
   const target = [...input.changes].reverse().filter(change => change.userId === userId);
   const choose = (scope: Family, workspace: string | undefined) => {
@@ -204,7 +248,7 @@ export function resolveExplicitPolicy(input: {
   }
 
   const exact = mostSpecific(family);
-  const general = family === "change_summary" || family === "status_update"
+  const general = isReportSubtype(family)
     ? mostSpecific("report") : undefined;
   const change = exact ?? general;
   if (change === undefined) return { state: "uncovered" };
@@ -217,14 +261,18 @@ export function resolveExplicitPolicy(input: {
 /** Structured families allow a paraphrase to match without requiring the old literal to reappear. */
 export function equivalentUserPolicyContext(left: string, right: string): boolean {
   const family = userPolicyTaskFamily(left);
-  return family !== undefined && family === userPolicyTaskFamily(right);
+  if (family === undefined || family !== userPolicyTaskFamily(right)) return false;
+  // "Customer report" carries a condition. A family match must not erase it.
+  return FAMILIES[family].matches.exec(right.trim())?.[0] === right.trim();
 }
 
 export function conflictsWithUserRequest(task: string, policy: string): boolean {
   const family = userPolicyTaskFamily(task);
-  if (family === undefined) return false;
+  if (sessionOnlyInstruction(task) || taskOnlyInstruction(task)) return true;
+  const order = specifiesOrder(task) && specifiesOrder(policy);
+  if (family === undefined) return order;
 
   const requested = requestedBehavior(task, family);
   const learned = requestedBehavior(policy, family);
-  return requested !== undefined && learned !== undefined && requested !== learned;
+  return requested !== undefined && learned !== undefined ? requested !== learned : order;
 }

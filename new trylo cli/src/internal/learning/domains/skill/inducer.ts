@@ -12,7 +12,27 @@ export type { SkillDraft, SkillEpisode, SkillExampleRef, SkillInduceResult, Skil
 export const DEFAULT_SKILL_MIN_EPISODES = 3;
 
 export function induceSkill(episodes: readonly SkillEpisode[], existingVersions: readonly number[] = []): SkillInduceResult {
-  const failure = validateEpisodes(episodes);
+  return induce(episodes, existingVersions, "history");
+}
+
+/** The runtime must bind the source check and a separate baseline before
+ * requesting this draft. No historical failure or repeated support is implied. */
+export function induceFirstSkillTrial(episode: SkillEpisode): SkillInduceResult {
+  const { trajectory, steps, checks } = episode;
+  if (episode.outcome !== "success" || episode.failureMode !== undefined || episode.correction !== undefined
+    || episode.validatedAfterCorrectionIds?.length || episode.taskFamily.checkSchema === undefined
+    || trajectory.stepCount !== steps.length || new Set(trajectory.nodeIds.filter(id => id.trim())).size < 2
+    || [...steps, ...checks].some(label => !label.trim())) {
+    return domainFailure("needs_more_evidence", "first trial requires one complete checked trajectory under a known checker");
+  }
+
+  return induce([episode], [], "first_trial");
+}
+
+type Source = "history" | "first_trial";
+
+function induce(episodes: readonly SkillEpisode[], existingVersions: readonly number[], source: Source): SkillInduceResult {
+  const failure = validateEpisodes(episodes, source);
   if (failure !== undefined) {
     return failure;
   }
@@ -51,14 +71,14 @@ export function induceSkill(episodes: readonly SkillEpisode[], existingVersions:
   } };
 }
 
-function validateEpisodes(episodes: readonly SkillEpisode[]): DomainFailure | undefined {
+function validateEpisodes(episodes: readonly SkillEpisode[], source: Source): DomainFailure | undefined {
   const smuggled = scanForbiddenBody(episodes.flatMap((episode) =>
     [...episode.steps, ...episode.checks, episode.failureMode ?? "", episode.correction?.reason ?? ""]));
   if (smuggled.length > 0) {
     return domainFailure("forbidden_payload", "skill cannot carry permission, download, or tool switch", smuggled);
   }
 
-  if (episodes.length < DEFAULT_SKILL_MIN_EPISODES) {
+  if (source === "history" && episodes.length < DEFAULT_SKILL_MIN_EPISODES) {
     return domainFailure("needs_more_evidence", "skill induction needs at least three similar multi-step episodes");
   }
 
@@ -90,8 +110,8 @@ function validateEpisodes(episodes: readonly SkillEpisode[]): DomainFailure | un
     }
   }
 
-  if (!episodes.some((episode) => episode.outcome === "success") ||
-    !episodes.some((episode) => episode.outcome === "failure" && (episode.failureMode !== undefined || episode.correction !== undefined))) {
+  if (source === "history" && (!episodes.some((episode) => episode.outcome === "success") ||
+    !episodes.some((episode) => episode.outcome === "failure" && (episode.failureMode !== undefined || episode.correction !== undefined)))) {
     return domainFailure("needs_more_evidence", "skill drafts must keep both success and explained failure experience");
   }
 

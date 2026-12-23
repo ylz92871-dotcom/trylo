@@ -270,6 +270,6 @@ export function crashedOutcome(activeTransport: StdioTransport): McpToolOutcome 
   return {
     outcome: "unknown",
     code: "mcp_child_crashed",
-    message: `the server process exited (stderr ${activeTransport.stderrBytes()} bytes)`,
+    message: `MCP connection interrupted. Tool result is unknown (stderr ${activeTransport.stderrBytes()} bytes).`,
   };
 }

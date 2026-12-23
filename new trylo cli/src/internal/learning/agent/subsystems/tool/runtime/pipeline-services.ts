@@ -1,6 +1,6 @@
 import type { ToolEvolutionRequest, ToolEvolutionRequirement } from "../domain/evolution/contracts.js";
 import type { ToolRuntimeDescriptor } from "../../../../../tooling/contract/descriptor.js";
-import type { ToolLearningAllowance, ToolLearningContext } from "../domain/evolution/learning-plan.js";
+import type { ToolEvidenceRequestView, ToolLearningAllowance, ToolLearningContext } from "../domain/evolution/learning-plan.js";
 import type { ToolDiscoverySummary, ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import type { ToolEvolutionOutcome } from "./evolution-runtime.js";
 import type { ToolJobAdmission } from "./evolution-archive.js";
@@ -10,7 +10,9 @@ import type { ToolLibraryInvestigation } from "../domain/evolution/reuse-retriev
 import type { CentralLearningSourceContext } from "../../../../control/source-context.js";
 
 export type ToolPlanningSupplement = Pick<ToolLearningContext, "availableTools" | "requirements"> & {
+  readonly projectEvidenceRequest?: (request: { readonly resultRef: string; readonly neededEvidence: readonly string[] }) => ToolEvidenceRequestView | undefined;
   readonly groundedSamples?: ToolLearningContext["groundedSamples"];
+  readonly observedInputs?: ToolLearningContext["observedInputs"];
 };
 
 export type ToolPipelineServices = {

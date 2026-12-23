@@ -6,6 +6,7 @@
 // field-identical (same pattern as seats / engineering-contract).
 
 import type { ExpertSelection } from '../../../../new trylo cli/src/internal/subagent/experts/browser';
+import { TEAM_COORDINATOR_NAME } from '../../domain/team-role-names';
 
 export type TeamProfileSurface = 'code' | 'work';
 export type TeamProfileOrigin = 'builtin' | 'custom';
@@ -53,24 +54,16 @@ export const OVERLAY_PROMPT_MAX_CHARS = 2000;
 export const MAX_MEMBERS_PER_PROFILE = 6;
 export const MAX_WORKERS_PER_PROFILE = 2;
 
-export const TEAM_ROLE_DISPLAY_NAME: Record<TeamRoleId, string> = {
-  person: '代表你',
-  architect: '架构',
-  worker: '动手',
-  reviewer: '审查',
-  verifier: '验收',
-  'cad-planner': 'CAD 规划',
-  'cad-verifier': 'CAD 验收',
-};
+export { TEAM_ROLE_DISPLAY_NAME } from '../../domain/team-role-names';
 
 export const TEAM_ROLE_DUTY: Record<TeamRoleId, string> = {
-  person: '卡住时问你，不自己改代码',
-  architect: '先定边界，自己不改代码',
-  worker: '真正动手改',
-  reviewer: '独立审，不能被叫过',
-  verifier: '独立验，不能被叫过',
+  person: `核对你的要求和限制，向 ${TEAM_COORDINATOR_NAME} 反馈疑问`,
+  architect: '梳理依赖和风险，拟定实施方案',
+  worker: '执行分配的任务，交付成果并说明改动',
+  reviewer: '独立检查改动，指出问题和风险',
+  verifier: '逐项核对验收条件，记录结果和证据',
   'cad-planner': '冻结施工包，不建模',
-  'cad-verifier': '按断言表独立验收，不能被叫过',
+  'cad-verifier': '按断言表独立核对设计和验收证据',
 };
 
 // ── Tool floors (Appendix A mirror; CLI is authoritative at spawn) ──

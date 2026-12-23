@@ -1,4 +1,9 @@
-import { displayWidth } from "./frame.js";
+import { displayWidth } from "./columns.js";
+
+/** Pasted text, identifiers and file names never own the terminal cursor. */
+export function singleLine(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
+}
 
 /** Clip on terminal columns; every panel uses the same CJK width contract. */
 export function fitText(text: string, columns: number): string {
@@ -21,5 +26,9 @@ export function fitText(text: string, columns: number): string {
 }
 
 export function projectName(path: string): string {
-  return path.replaceAll("\\", "/").replace(/\/$/, "").split("/").at(-1) ?? path;
+  return singleLine(path.replaceAll("\\", "/").replace(/\/$/, "").split("/").at(-1) || path);
+}
+
+export function durationText(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }

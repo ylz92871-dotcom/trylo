@@ -35,6 +35,21 @@ export function persistedConversationRecoveryRun(
   return { runId: first.runId, turnId: first.turnId, ...(settled ? { settled: true as const } : {}) }
 }
 
+/** A finished turn whose durable result already owns the visible outcome.
+ *  Work results persisted before the lifecycle wiring recorded the human turn
+ *  id as `runId`; their settled `turnId` still identifies that turn. */
+export function settledRecoveryRunMatches(
+  expectedRun: PersistedRecoveryRun | undefined,
+  process: RecoverableProcess,
+): boolean {
+  if (!expectedRun?.settled || !isConversationRecoveryIdentity(process.identity)) return false
+  if (process.identity.turnId !== expectedRun.turnId) return false
+  return (
+    process.identity.runId === expectedRun.runId ||
+    expectedRun.runId === expectedRun.turnId
+  )
+}
+
 export type OutputSelection =
   | { readonly kind: 'team'; readonly teamRunId: string }
   | {

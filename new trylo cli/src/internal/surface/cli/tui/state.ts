@@ -1,10 +1,15 @@
 import type { CliStreamEvent } from "../../../protocol/cli-stream.js";
+import type { WorkflowStreamEvent } from "../../../protocol/workflow-stream.js";
+import type { GoalRecord } from "../../../domain/goal.js";
+import { taskActivityAfter, type TaskActivity } from "./task-activity.js";
+import { milestoneLines } from "./event-milestones.js";
+import { terminalCompact, terminalWarning } from "../terminal-event-text.js";
 
 export { MAX_TOOL_OUTPUT_LINES } from "../tool-output.js";
 
 import { DEFAULT_WIDTH } from "./frame.js";
-import { quotedOutput } from "./diff-view.js";
-import { markdownLines } from "./markdown.js";
+import { replyLines } from "./markdown.js";
+import { toolRequestLine, toolResultLines } from "./tool-view.js";
 import { panelLinesFor, waitingAfterResult, type WaitingReason } from "./waiting.js";
 
 /**
@@ -27,6 +32,8 @@ export type TuiTone =
   | "assistant"
   | "reasoning"
   | "tool"
+  | "success"
+  | "danger"
   /** What a tool printed, quoted under its call. Not the model's words. */
   | "output"
   /**
@@ -61,6 +68,13 @@ const KEPT_REASONING_LINES = 2;
 export type TuiLine = {
   readonly tone: TuiTone;
   readonly text: string;
+  readonly startsReply?: true;
+  readonly milestone?: "workflow" | "goal" | "agent" | "notice";
+  readonly preview?: "visible" | "folded";
+  /** Pair only the request and result headers still in the live region. */
+  readonly tool?: { readonly kind: "request"; readonly id: string }
+    | { readonly kind: "result"; readonly id: string; readonly label: string;
+      readonly target: string; readonly summary: string; readonly elapsed: string };
 };
 
 /** Facts fixed when the session opens. Rendered as-is, never invented. */
@@ -89,6 +103,9 @@ export type TuiUsage = {
 
 /** A tool result kept for the `/details` panel. */
 export type ToolResultEntry = {
+  readonly target?: string;
+  readonly outcome?: string;
+  readonly elapsed?: string;
   readonly toolCallId: string;
   readonly name: string;
   readonly status: string;
@@ -109,10 +126,15 @@ type PendingMessage = {
 };
 
 export type TuiState = {
+  readonly taskActivity?: TaskActivity | undefined;
+  readonly workflow?: WorkflowStreamEvent | undefined;
+  readonly goal?: GoalRecord | undefined;
+  readonly fileWorkflow?: { readonly name: string; readonly status: "running" | "failed" | "completed" | "cancelled" | "unknown" } | undefined;
   readonly pendingInputCount?: number;
   readonly facts: TuiFacts;
   /** True between `run_start` and `run_result` of the latest turn. */
   readonly running: boolean;
+  readonly compacting?: boolean;
   readonly lines: ReadonlyArray<TuiLine>;
   /**
    * Tool calls opened by `tool_use` and not yet closed by `tool_result`, with
@@ -131,7 +153,7 @@ export type TuiState = {
    * The open reasoning block: where it started and how many rows it has drawn.
    * Present only while it is open, so a folded block is folded exactly once.
    */
-  readonly reasoning?: { readonly from: number; readonly rows: number } | undefined;
+  readonly reasoning?: { readonly from: number; readonly rows: number; readonly redacted: boolean } | undefined;
   /** Tool results received this session, newest last, for `/details`. */
   readonly toolResults: ReadonlyArray<ToolResultEntry>;
   /** Why the shell is waiting, when an event has said so (WP23.3). */
@@ -181,11 +203,27 @@ export function reduceTuiEvent(
   event: CliStreamEvent,
   columns: number = DEFAULT_WIDTH,
 ): TuiState {
+  const milestones = milestoneLines(state, event);
+  if (milestones.length) state = appendLines(state, milestones);
+  const call = event.type === "tool_result" ? state.toolsInFlight.get(event.toolCallId) : undefined;
+  const taskActivity = taskActivityAfter(state.taskActivity, event, call);
+  const changedTodos = taskActivity?.todos !== state.taskActivity?.todos;
+  if (taskActivity !== state.taskActivity) state = { ...state, taskActivity };
   switch (event.type) {
+    case "goal_state":
+      return { ...state, goal: event.goal };
+    case "workflow_state":
+      return event.sessionId === state.facts.sessionId ? { ...state, workflow: event } : state;
+    case "compact":
+      return appendLines({ ...state, compacting: event.status === "started" }, [{
+        milestone: "notice", tone: event.status === "failed" ? "danger" : "system", text: terminalCompact(event),
+      }]);
     case "run_start":
       return {
         ...state,
         running: true,
+        compacting: false,
+        reasoning: undefined,
         toolsInFlight: new Map<string, ToolCallFact>(),
         pending: undefined,
         lastStatus: undefined,
@@ -203,57 +241,51 @@ export function reduceTuiEvent(
     case "message_end":
       return closeMessage(state, columns);
     case "reasoning_start":
-      return { ...state, reasoning: { from: state.lines.length, rows: 0 } };
-    case "reasoning_delta": {
-      const added = textLines("reasoning", event.text);
-      const open = state.reasoning ?? { from: state.lines.length, rows: 0 };
-      return {
-        ...appendLines(state, added),
-        reasoning: { from: open.from, rows: open.rows + added.length },
-      };
-    }
+      return { ...state, reasoning: { from: state.lines.length, rows: 0, redacted: event.redacted } };
+    case "reasoning_delta":
+      return reasoningDelta(state, event.text);
     case "reasoning_end":
       return foldReasoning(state);
     case "tool_use":
       return withInFlight(
-        appendLines(state, [lineOf("tool", `-> ${event.name}${toolTarget(event.input)}`)]),
+        appendLines(state, [toolRequestLine(event)]),
         event.toolCallId,
         { name: event.name, input: event.input },
       );
     case "tool_result": {
-      const call = state.toolsInFlight.get(event.toolCallId);
       const entry: ToolResultEntry = {
         toolCallId: event.toolCallId,
-        name: call?.name ?? "?",
+        name: call?.name ?? event.name ?? "?",
         status: event.status,
         message: event.message,
         output: event.output,
         truncated: event.truncated,
       };
-      const closed = withoutInFlight(appendLines(state, toolResultLines(event)), event.toolCallId);
-      const panelled = appendLines(closed, panelLinesFor(entry, call));
+      const panel = panelLinesFor(entry, call);
+      const managed = (state.goal && entry.name === "update_goal") || (state.workflow && entry.name === "workflow_record_step");
+      const rows = toolResultLines(event, entry.name, call?.input, panel, Boolean(managed), changedTodos ? taskActivity?.todos : undefined);
+      const header = rows[0]?.tool;
+      const details = header?.kind === "result"
+        ? { ...entry, target: header.target, outcome: header.label, elapsed: header.elapsed } : entry;
+      const closed = withoutInFlight(appendLines(state, rows), event.toolCallId);
 
       return {
-        ...panelled,
-        toolResults: [...state.toolResults, entry],
-        waiting: waitingAfterResult(panelled.waiting, entry, call),
+        ...closed,
+        toolResults: [...state.toolResults, details],
+        waiting: waitingAfterResult(closed.waiting, entry, call),
       };
     }
     case "warning":
-      return appendLines(state, [
-        lineOf(
-          "warning",
-          event.message.length === 0
-            ? `warning ${event.code}`
-            : `warning ${event.code}: ${event.message}`,
-        ),
-      ]);
+      return appendLines(state, [{ milestone: "notice", tone: "warning", text: terminalWarning(event) }]);
     case "usage":
       return { ...state, usage: event.usage };
     case "run_result":
+      state = foldReasoning(state);
       return {
         ...state,
+        ...(state.fileWorkflow?.status === "running" ? { fileWorkflow: { ...state.fileWorkflow, status: event.status } } : {}),
         running: false,
+        compacting: false,
         iterations: event.iterations,
         durationMs: event.durationMs,
         lastStatus: event.status,
@@ -268,72 +300,6 @@ export function reduceTuiEvent(
 }
 
 /**
- * One tool result, as the lines a person sees.
- *
- * The three parts answer the three questions the old rendering left open:
- * did it work, why not, and what came back. The call id is deliberately not
- * shown — it is a machine handle, and on screen two adjacent lines are already
- * paired by being adjacent; the id is still in the journal and in
- * `stream-json` for anyone who needs to trace one.
- *
- * A failure's reason is quoted even though the output is empty for one:
- * `stream-projection.ts` puts the diagnosis in `message` and never in
- * `output`, so a failed call that rendered its `output` alone said "failed"
- * and nothing else, and the person watching had no way to tell whether the
- * command was refused, timed out, or really did fail on its own.
- */
-function toolResultLines(event: Extract<CliStreamEvent, { type: "tool_result" }>): ReadonlyArray<TuiLine> {
-  const suffix = event.truncated ? " (truncated)" : "";
-  const lines = [lineOf("tool", `<- ${event.status}${suffix}`)];
-  return [...lines, ...failureLines(event.message), ...quotedOutput(event.output)];
-}
-
-function toolTarget(input: import("../../../protocol/envelope.js").JsonObject | undefined): string {
-  if (input === undefined) return "";
-  const target = input["path"] ?? input["file_path"] ?? input["command"] ?? input["program"] ?? input["url"];
-  if (typeof target !== "string") return "";
-  const text = target.replace(/\s+/g, " ");
-  return ` · ${text.length > 120 ? `${text.slice(0, 119)}…` : text}`;
-}
-
-/**
- * How much of a failure's reason stays on screen.
- *
- * The reason is quoted in full up to a fold, not flattened to its first line:
- * a failed call's diagnosis is often "hunk 2 did not match" *followed by* the
- * mismatched context, and a person who sees only the headline cannot tell
- * whether to fix the patch, the file, or the request. Full text stays in the
- * journal and in `stream-json`; `/details` always shows all of it.
- */
-const MAX_FAILURE_LINES = 4;
-
-function failureLines(message: string | undefined): ReadonlyArray<TuiLine> {
-  if (message === undefined) {
-    return [];
-  }
-
-  const rows = message
-    .replaceAll("\r\n", "\n")
-    .split("\n")
-    .map((row) => row.trimEnd())
-    .filter((row) => row.trim().length > 0);
-  const shown = rows.slice(0, MAX_FAILURE_LINES);
-  const hidden = rows.length - shown.length;
-
-  return [
-    ...shown.map((row) => lineOf("warning", `   ! ${row}`)),
-    ...(hidden > 0 ? [lineOf("warning", `   ! … ${hidden} more lines (/details for all)`)] : []),
-  ];
-}
-
-/**
- * The tool's own text, indented under its call and folded to a few lines.
- *
- * Indented rather than quoted with a prefix character: the output is already
- * someone else's formatting, and every prefix is one more thing that has to be
- * stripped to paste it somewhere.
- */
-/**
  * Close an open reasoning block, folding it if it grew past the limit.
  *
  * Called unconditionally at `reasoning_end`; when no block is open (`undefined`
@@ -346,25 +312,37 @@ function foldReasoning(state: TuiState): TuiState {
     return { ...state, reasoning: undefined };
   }
 
-  const kept = state.lines.slice(open.from, open.from + KEPT_REASONING_LINES);
   const hidden = open.rows - KEPT_REASONING_LINES;
+  let seen = 0;
+  const kept = state.lines.slice(open.from).flatMap(line => {
+    if (line.tone !== "reasoning" || ++seen <= KEPT_REASONING_LINES) return [line];
+    return seen === KEPT_REASONING_LINES + 1 ? [lineOf("reasoning", `… 已折叠 ${hidden} 行`)] : [];
+  });
 
   return {
     ...state,
     lines: [
       ...state.lines.slice(0, open.from),
       ...kept,
-      lineOf("reasoning", `   … ${hidden} more lines`),
     ],
     reasoning: undefined,
   };
 }
 
+/** Deltas can be one token long. Only real source newlines start another row. */
+function reasoningDelta(state: TuiState, text: string): TuiState {
+  const open = state.reasoning ?? { from: state.lines.length, rows: 0, redacted: false };
+  if (open.redacted || !text) return state;
+  const last = state.lines.at(-1);
+  const merge = open.rows > 0 && last?.tone === "reasoning";
+  const lines = merge ? state.lines.slice(0, -1) : state.lines;
+  const added = textLines("reasoning", (merge ? last.text : "") + text);
+  return { ...state, lines: [...lines, ...added], reasoning: { ...open, rows: open.rows + added.length - Number(merge) } };
+}
+
 function closeMessage(state: TuiState, columns: number): TuiState {
   const text = state.pending?.text ?? "";
-  const flushed =
-    text.length === 0 ? [] : markdownLines(text, columns);
-  return { ...appendLines(state, flushed), pending: undefined };
+  return { ...appendLines(state, replyLines(text, columns)), pending: undefined };
 }
 
 function withInFlight(state: TuiState, id: string, fact: ToolCallFact): TuiState {

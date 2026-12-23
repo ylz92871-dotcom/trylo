@@ -197,3 +197,26 @@ test("permission deny is not user cancel", () => {
   assert.equal(state.toolCalls["call-1"]?.status, "denied");
   assert.notEqual(state.terminalReason, "cancelled");
 });
+
+test("invalid arguments record the request and the refusal as a journal pair", () => {
+  let state = initialState();
+
+  for (const input of [start(), { type: "begin_stream", eventId: eid() } satisfies ReduceInput]) {
+    const result = reduce(state, input);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    state = result.state;
+  }
+
+  const invalid = reduce(state, { type: "tool_arguments_invalid", eventId: eid(), toolCallId: "call-1", name: "echo",
+    message: "invalid_arguments" });
+
+  assert.equal(invalid.ok, true);
+  if (!invalid.ok) return;
+
+  assert.deepEqual(invalid.commands.map(command => command.type === "emit" ? [command.kind, command.payload] : []), [
+    ["tool_use", { toolCallId: "call-1", name: "echo" }],
+    ["tool_result", { toolCallId: "call-1", status: "failed", code: "invalid_arguments", message: "invalid_arguments" }],
+  ]);
+  assert.equal(invalid.state.toolCalls["call-1"]?.status, "failed");
+});

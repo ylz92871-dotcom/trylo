@@ -21,6 +21,11 @@ import { isWorkflowState } from '../domain/workflow-state';
 
 export type ConversationKind = TopLevelMode;
 
+/** How a session's title stopped tracking the first user message:
+ *  `generated` came from the CLI title layer, `manual` was typed by the
+ *  user. Absent means the title is still the first-message fallback. */
+export type ConversationTitleSource = 'generated' | 'manual';
+
 export interface ConversationSession extends TryloSession {
   readonly kind: ConversationKind;
   readonly codeMode?: CodeMode;
@@ -29,6 +34,8 @@ export interface ConversationSession extends TryloSession {
    *  are kept so un-archive restores the exact transcript. The rail
    *  hides archived sessions behind a disclosure (see LeftRail). */
   readonly archivedAt?: number;
+  /** Present once the title is no longer the first-message fallback. */
+  readonly titleSource?: ConversationTitleSource;
 }
 
 /** P2-1 Work Package B: persisted Work attachment metadata. The staged
@@ -284,7 +291,18 @@ function normalizeSession(value: unknown, fallbackId: string): ConversationSessi
     ...(typeof raw.archivedAt === 'number' && Number.isFinite(raw.archivedAt) && raw.archivedAt >= 0
       ? { archivedAt: raw.archivedAt }
       : {}),
+    ...(raw.titleSource === 'generated' || raw.titleSource === 'manual'
+      ? { titleSource: raw.titleSource }
+      : {}),
   };
+}
+
+/** Older histories only stored `title`: a title that differs from the
+ *  first-message fallback can only be a manual rename, and must stay
+ *  protected from later automatic updates. */
+function withLegacyTitleSource(session: ConversationSession, messages: readonly ChatMessage[]): ConversationSession {
+  if (session.titleSource !== undefined) return session;
+  return session.title === sessionTitle(session.kind, messages) ? session : { ...session, titleSource: 'manual' };
 }
 
 /**
@@ -325,16 +343,18 @@ export function normalizeWorkspaceHistory(value: unknown): WorkspaceConversation
     for (const [id, item] of Object.entries(raw.conversations)) {
       if (!item || typeof item !== 'object') continue;
       const record = item as Partial<ConversationRecord>;
-      const session = normalizeSession(record.session, id);
-      if (!session) continue;
+      const normalizedSession = normalizeSession(record.session, id);
+      if (!normalizedSession) continue;
       const results = normalizeConversationResults(record.results);
       const attachments = normalizeWorkAttachments(record.attachments);
       const managedChildren = deserializeManagedChildBindings(record.managedChildren);
       const permissionLevel = parsePermissionLevel(record.permissionLevel);
+      const messages = normalizeMessageIds(omitOptionalCapabilityNotices(dedupeCompactions(migrateToolMessages(safeMessages(record.messages)))));
+      const session = withLegacyTitleSource(normalizedSession, messages);
       conversations[session.id] = {
         session,
         ...(permissionLevel ? { permissionLevel } : {}),
-        messages: normalizeMessageIds(omitOptionalCapabilityNotices(dedupeCompactions(migrateToolMessages(safeMessages(record.messages))))),
+        messages,
         draft: typeof record.draft === 'string' ? record.draft : '',
         // P2-1: legacy top-level `history.artifacts` is ignored — it has no
         // conversation / run attribution and is not migrated (spec §2.5).
@@ -613,15 +633,51 @@ export function renameConversation(
   const record = history.conversations[id];
   if (!record) return history;
   const trimmed = title.trim();
-  if (!trimmed || trimmed === record.session.title) return history;
+  if (!trimmed) return history;
+  if (trimmed === record.session.title && record.session.titleSource === 'manual') return history;
   return {
     ...history,
     conversations: {
       ...history.conversations,
       [id]: {
         ...record,
-        session: { ...record.session, title: trimmed, updatedAt: now },
+        session: { ...record.session, title: trimmed, titleSource: 'manual', updatedAt: now },
       },
+    },
+  };
+}
+
+const GENERATED_TITLE_MAX_CHARS = 60;
+
+function normalizeGeneratedConversationTitle(raw: string): string | undefined {
+  const line = raw.replace(/\r\n?/g, '\n').split('\n').find((part) => part.trim().length > 0);
+  if (line === undefined) return undefined;
+  const title = line.replace(/\s+/g, ' ').trim();
+  if (!title) return undefined;
+  return title.length > GENERATED_TITLE_MAX_CHARS ? `${title.slice(0, GENERATED_TITLE_MAX_CHARS - 1)}…` : title;
+}
+
+/**
+ * Applies a title summarized by the CLI title layer. A manual rename always
+ * wins; the fallback title and a previously generated title are replaceable.
+ * `updatedAt` is untouched so naming never reorders the session rail.
+ */
+export function applyGeneratedConversationTitle(
+  history: WorkspaceConversationHistory,
+  id: string | null,
+  rawTitle: string,
+): WorkspaceConversationHistory {
+  if (!id) return history;
+  const record = history.conversations[id];
+  if (!record || record.session.titleSource === 'manual') return history;
+  const title = normalizeGeneratedConversationTitle(rawTitle);
+  if (title === undefined) return history;
+  if (record.session.title === title && record.session.titleSource === 'generated') return history;
+  return {
+    ...history,
+    conversations: {
+      ...history.conversations,
+      [id]: { ...record, session: { ...record.session, title, titleSource: 'generated' } },
     },
   };
 }
@@ -638,7 +694,11 @@ export function updateConversationMessages(
   const messages = normalizeMessageIds(omitOptionalCapabilityNotices(typeof updater === 'function' ? updater(record.messages) : updater));
   const session: ConversationSession = {
     ...record.session,
-    title: sessionTitle(record.session.kind, messages),
+    // Fallback naming tracks the first user message; a generated or manual
+    // title is sticky and must survive later message updates.
+    title: record.session.titleSource === undefined
+      ? sessionTitle(record.session.kind, messages)
+      : record.session.title,
     updatedAt: now,
     turnCount: turnCount(messages),
   };

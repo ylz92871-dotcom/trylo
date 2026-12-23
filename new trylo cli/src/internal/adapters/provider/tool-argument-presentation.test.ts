@@ -35,6 +35,8 @@ const cases = [
   { name: "native configuration with effective plain model", configured: NATIVE, requested: "plain", scope: "task", native: false },
   { name: "empty request model falls back to native configuration", configured: NATIVE, requested: "", scope: "task", native: true },
   { name: "empty request model falls back to plain configuration", configured: "plain", requested: "", scope: "task", native: false },
+  { name: "declared reasoning on a compatible endpoint preserves native arguments", configured: "fixture", requested: "fixture", scope: "task", native: true,
+    endpoint: "https://offline-estimator.invalid/v1/chat/completions", preserveNativeReasoning: true as const },
   { name: "different endpoint has no native binding", configured: NATIVE, requested: NATIVE, scope: "task", native: false,
     endpoint: "https://offline-estimator.invalid/v1/chat/completions" },
 ];
@@ -42,6 +44,7 @@ const cases = [
 for (const control of cases) test(`prepared Chat selector matches actual serialization: ${control.name}`, async () => {
   let credentialReads = 0, sends = 0, wireArguments: string | undefined;
   const provider = createOpenAiCompatibleProvider({ endpoint: control.endpoint ?? ENDPOINT, model: control.configured,
+    ...(control.preserveNativeReasoning === true ? { preserveNativeReasoning: true as const } : {}),
     get apiKey() { credentialReads++; return "OFFLINE_SYNTHETIC_KEY"; }, fetchImpl: async (_url, init) => {
       sends++;
       const body = JSON.parse(String(init?.body));

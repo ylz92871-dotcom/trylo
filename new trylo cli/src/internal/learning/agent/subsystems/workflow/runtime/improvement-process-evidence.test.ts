@@ -68,3 +68,11 @@ for (const [label, evidenceRefs, checkedStepIds] of [
   if (!result.ok) assert.equal(result.code, "workflow_process_evidence_unbound");
   assert.equal(view.feedback.length, 0);
 }));
+
+test("a complete path cannot skip the required producer of an independently checked step", async () => withImprovementBoard(async boardRoot => {
+  const { result, view } = await applyAssessedFeedback(boardRoot, { kind: "complete", checkerRef: "checker:dependency",
+    evidenceRefs: ["receipt:current"], checkedStepIds: ["scoped-search"], skippedStepIds: ["confirm-owner"] });
+  assert.equal(result.ok, false, "the only source of the confirmed owner was skipped");
+  if (!result.ok) assert.equal(result.code, "workflow_process_evidence_unbound");
+  assert.equal(view.feedback.length, 0);
+}));

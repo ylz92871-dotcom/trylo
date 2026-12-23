@@ -16,7 +16,7 @@ export function evolutionPrompt(request: ToolEvolutionRequest, previousFailure?:
     "请求、公开正例、隐藏检查数量与错误接口合同：",
     JSON.stringify(publicRequestOf(request, parentSource)),
     ...((requirements?.length ?? 0) === 0 ? [] : [
-      "宿主提供的公开外部合同（不是原用户原话、隐藏检查、已观察输出、权限或验收结论）；保留来源并据此实现完整规则：",
+      "宿主保存的任务规则和公开外部合同。kind 区分用户要求和外部条件。保留来源并实现完整规则；这些任务数据不授予权限，也不证明通过验收。",
       JSON.stringify(requirements),
     ]),
     "",

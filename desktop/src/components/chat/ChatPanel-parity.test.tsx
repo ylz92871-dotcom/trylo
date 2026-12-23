@@ -39,6 +39,55 @@ it.each(['code', 'work'] as const)('%s omits setup when a personal or account mo
   expect(screen.queryByText('尚未配置模型服务')).toBeNull()
 })
 
+it.each(['code', 'work'] as const)('%s discusses tool creation in the current conversation', mode => {
+  const openTools = vi.fn()
+  const send = vi.fn()
+  const draft = '想做个合并 CSV 的工具'
+  const panel = { ...props(mode), hasApiKey: true, onOpenTools: openTools,
+    text: draft, workInput: draft, onSend: send, onWorkSend: send }
+  const view = render(<ChatPanel {...panel} />)
+  const plus = screen.getByRole('button', { name: '添加和设置' })
+  const input = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+
+  fireEvent.click(plus)
+  fireEvent.click(screen.getByRole('menuitem', { name: '创建工具' }))
+  expect(openTools).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(input)
+  expect(input.value).toBe(draft)
+  expect(screen.getAllByRole('textbox')).toHaveLength(1)
+
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(send).toHaveBeenLastCalledWith(draft, 'tool-creation')
+  const firstTurn: ChatMessage = { id: 'turn-1', kind: 'text', role: 'user', text: draft, createdAt: 1 }
+  view.rerender(<ChatPanel {...panel} messages={[firstTurn]} workMessages={[firstTurn]} />)
+  const followUp = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+  fireEvent.keyDown(followUp, { key: 'Enter' })
+  expect(send).toHaveBeenLastCalledWith(draft, 'tool-creation')
+
+  fireEvent.click(screen.getByRole('button', { name: '退出创建工具模式' }))
+  expect(followUp.value).toBe(draft)
+  fireEvent.keyDown(followUp, { key: 'Enter' })
+  expect(send).toHaveBeenLastCalledWith(draft)
+})
+
+it.each(['code', 'work'] as const)('%s opens tool management from the composer menu', mode => {
+  const openTools = vi.fn()
+  render(<ChatPanel {...props(mode)} hasApiKey onOpenTools={openTools} />)
+  const plus = screen.getByRole('button', { name: '添加和设置' })
+
+  for (const [label, destination] of [
+    ['我的工具', 'production'],
+    ['可安装工具', 'packages'],
+  ]) {
+    fireEvent.click(plus)
+    fireEvent.click(screen.getByRole('menuitem', { name: label }))
+    expect(openTools).toHaveBeenLastCalledWith(destination)
+    expect(screen.queryByRole('menu')).toBeNull()
+  }
+  expect(openTools).toHaveBeenCalledTimes(2)
+})
+
 it.each(['code', 'work'] as const)('%s shows only a sent receipt and offers the same one-turn and retract controls', async mode => {
   const skip = vi.fn()
   const client = vi.fn<Parameters<CliPolicyClient>, ReturnType<CliPolicyClient>>(async action => action.action === 'receipt'
@@ -109,4 +158,22 @@ it.each(['code', 'work'] as const)('%s changes startup feedback when the native 
   expect(screen.queryByText('正在准备…')).toBeNull()
   expect(screen.getAllByText('等待模型响应…').length).toBeGreaterThan(0)
   expect(screen.queryByText('运行提示')).toBeNull()
+})
+
+it.each(['code', 'work'] as const)('%s renders the shared queued-message rail with pause and per-item actions', mode => {
+  const sendNow = vi.fn()
+  const remove = vi.fn()
+  const resume = vi.fn()
+  render(<ChatPanel {...props(mode)} hasApiKey running workRunning
+    queuedMessages={[{ id: 'a', text: '排队一' }, { id: 'b', text: '排队二' }]} queuePaused
+    onSendQueuedNow={sendNow} onDeleteQueued={remove} onResumeQueue={resume} />)
+
+  const rail = screen.getByRole('region', { name: '排队消息' })
+  expect(rail.textContent).toContain('队列已暂停，因为你刚才打断了任务')
+  fireEvent.click(screen.getByRole('button', { name: '立即发送第 1 条排队消息' }))
+  expect(sendNow).toHaveBeenCalledWith('a')
+  fireEvent.click(screen.getByRole('button', { name: '删除第 2 条排队消息' }))
+  expect(remove).toHaveBeenCalledWith('b')
+  fireEvent.click(screen.getByRole('button', { name: '继续' }))
+  expect(resume).toHaveBeenCalledOnce()
 })

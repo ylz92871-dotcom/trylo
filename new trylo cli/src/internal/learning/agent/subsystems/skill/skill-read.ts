@@ -25,7 +25,7 @@ export function hermesSkillRead(call: { readonly name: string; readonly argument
   catch { return undefined; /* A malformed or truncated native reply cannot prove an instruction load. */ }
 
   if (typeof body !== "object" || body === null || Array.isArray(body) || !("success" in body) || body.success !== true
-    || !("content" in body) || typeof body.content !== "string" || !("name" in body)) return undefined;
+    || !("content" in body) || typeof body.content !== "string" || !body.content.trim() || !("name" in body)) return undefined;
 
   // The native response resolves aliases/frontmatter names; recording the
   // request's identifier would split usage and later feedback attribution.

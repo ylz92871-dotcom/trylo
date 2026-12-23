@@ -14,6 +14,7 @@ import type { RunFailure } from "./run-failure.js";
 import { createArtifactWorker } from "../../adapters/tool-evolution/artifact-worker.js";
 import { planToolLearning } from "../../learning/agent/subsystems/tool/adapters/evolution/index.js";
 import type { createToolLearningFunding } from "../../learning/agent/subsystems/tool/runtime/index.js";
+import { retainUnverifiedToolGeneration, type ManagedToolFundingBinding } from "../../learning/agent/subsystems/tool/runtime/index.js";
 import type { ToolLearningContext } from "../../learning/agent/subsystems/tool/domain/evolution/index.js";
 import type { ToolRuntimeDescriptor } from "../../tooling/contract/descriptor.js";
 import { createToolCompositionRuntime } from "../../learning/agent/subsystems/tool/runtime/index.js";
@@ -38,6 +39,7 @@ export type ToolEvolutionSession = {
 export function openToolEvolutionSession(ctx: CliContext, run: RunCommandOptions, options: {
   readonly boardRoot: string; readonly generationTimeoutMs?: number; readonly mode?: "manual" | "after_turn";
   readonly funding?: ReturnType<typeof createToolLearningFunding>;
+  readonly managedBinding?: ManagedToolFundingBinding;
   readonly frozenModel?: FrozenToolEvolutionModel;
 }): ToolEvolutionSession | RunFailure {
   const { permission, verifier } = toolEvolutionExecution(ctx, run, options.mode);
@@ -77,19 +79,28 @@ export function openToolEvolutionSession(ctx: CliContext, run: RunCommandOptions
     compose: (request, descriptor, signal, admission) => createToolCompositionRuntime({ boardRoot: options.boardRoot, verifier,
       archive: createToolEvolutionArchive(options.boardRoot, { jobAdmission: admission }), now: ctx.now }).compose(request, descriptor, invocationSignal(signal)),
 
-    evolve(request: ToolEvolutionRequest, signal: AbortSignal, initialFeedback?: string, admission?: ToolJobAdmission,
+    async evolve(request: ToolEvolutionRequest, signal: AbortSignal, initialFeedback?: string, admission?: ToolJobAdmission,
       requirements?: readonly ToolEvolutionRequirement[]) {
-    return createToolEvolutionRuntime({ runner, verifier, archive: createToolEvolutionArchive(options.boardRoot,
-      admission === undefined ? {} : { jobAdmission: admission }), now: ctx.now,
-      ...(options.funding === undefined ? {} : { generationAllowance: async () => {
-        const inspected = await options.funding!.inspect();
-        return inspected.ok ? { callsRemaining: inspected.remaining.calls, tokensRemaining: inspected.remaining.tokens,
-          maxPromptChars: inspected.grant.allowance.maxPromptChars } : undefined;
-      } }),
-      ...(options.generationTimeoutMs === undefined ? {} : { timeoutMs: options.generationTimeoutMs }),
-      ...(requirements === undefined ? {} : { requirements }),
-      ...(initialFeedback === undefined ? {} : { initialFeedback }) }).evolve(request, invocationSignal(signal));
-  }, retireWorkers, close: () => {
+      const funding = options.funding;
+      const inspected = admission === undefined || options.managedBinding === undefined ? undefined : await funding?.inspect();
+      const claimId = inspected?.ok ? inspected.grant.claim?.claimId : undefined;
+      const capture = inspected?.ok && claimId !== undefined && admission !== undefined ? {
+        boardRoot: options.boardRoot, admission, grantId: inspected.grant.grantId, claimId,
+        priorReservations: inspected.grant.reservations.map(row => row.reservationId),
+      } : undefined;
+
+      return createToolEvolutionRuntime({ runner, verifier, archive: createToolEvolutionArchive(options.boardRoot,
+        admission === undefined ? {} : { jobAdmission: admission }), now: ctx.now,
+        ...(funding === undefined ? {} : { generationAllowance: async () => {
+          const current = await funding.inspect();
+          return current.ok ? { callsRemaining: current.remaining.calls, tokensRemaining: current.remaining.tokens,
+            maxPromptChars: current.grant.allowance.maxPromptChars } : undefined;
+        } }),
+        ...(capture === undefined ? {} : { retainUnverified: (input, abort) => retainUnverifiedToolGeneration(capture, input, abort) }),
+        ...(options.generationTimeoutMs === undefined ? {} : { timeoutMs: options.generationTimeoutMs }),
+        ...(requirements === undefined ? {} : { requirements }),
+        ...(initialFeedback === undefined ? {} : { initialFeedback }) }).evolve(request, invocationSignal(signal));
+    }, retireWorkers, close: () => {
     if (closed === undefined) {
       sealed = true;
       lifetime.abort("tool_session_closed");

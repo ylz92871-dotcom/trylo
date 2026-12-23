@@ -69,7 +69,7 @@ const RUN_FLAGS: ReadonlyArray<FlagSpec> = [
  * one boolean on the parse state. `defaultHint` is the second half of the
  * refusal shown when someone tries to pass a value.
  */
-type PresenceFlagKey = "allowWrites" | "permissionLedger" | "subagent" | "allowWeb" | "resumeLast" | "workflowLearning" | "checkLearning";
+type PresenceFlagKey = "allowWrites" | "permissionLedger" | "subagent" | "allowWeb" | "resumeLast" | "workflowLearning" | "checkLearning" | "sessionTitle";
 
 const PRESENCE_FLAGS: ReadonlyArray<{
   readonly flag: string;
@@ -94,6 +94,11 @@ const PRESENCE_FLAGS: ReadonlyArray<{
     defaultHint: "the default is no delegate_subagent tool",
   },
   { flag: "allow-web", key: "allowWeb", defaultHint: "the default is no web_fetch tool" },
+  {
+    flag: "session-title",
+    key: "sessionTitle",
+    defaultHint: "the title layer is an explicit opt-in for a newly started session",
+  },
   {
     flag: "last",
     key: "resumeLast",
@@ -124,8 +129,10 @@ export type RunParseState = {
   subagent: boolean;
   /** `--last` 是否出现：续跑最新的未归档会话，而不是点名。 */
   resumeLast: boolean;
-  /** `--allow-web` 是否出现。出现即挂载 `web_fetch`，与 `--subagent` 同形。 */
+  /** `--allow-web` 是否出现。出现即挂 `web_fetch`，与 `--subagent` 同形。 */
   allowWeb: boolean;
+  /** `--session-title` 是否出现：新会话按首条提示生成短标题。 */
+  sessionTitle?: boolean;
   /** The validated `--learning` value, kept apart from `values` so its type is the closed set. */
   learning?: LearningSwitch;
   /** The validated `--compact-summary` value, kept apart from `values` for the same reason. */

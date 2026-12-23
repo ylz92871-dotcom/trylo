@@ -27,7 +27,6 @@ type ManagedSubagentResources = {
   readonly abortController: AbortController;
   timer: TimerHandle | undefined;
   usage: SubagentUsage;
-  readonly tokenBudget: number | undefined;
   readonly timeoutMs: number | undefined;
   readonly timeoutMode: "wall" | "active";
   remainingMs: number | undefined;
@@ -52,7 +51,6 @@ export type SubagentGovernanceOptions = SubagentGovernance & {
 
 export class SubagentGovernanceTracker {
   private readonly maxConcurrency: number;
-  private readonly defaultTokenBudget: number | undefined;
   private readonly defaultTimeoutMs: number | undefined;
   private readonly scheduler: TimerScheduler;
   private readonly now: () => number;
@@ -61,7 +59,6 @@ export class SubagentGovernanceTracker {
 
   constructor(options: SubagentGovernanceOptions = {}) {
     this.maxConcurrency = options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
-    this.defaultTokenBudget = options.tokenBudget;
     this.defaultTimeoutMs = options.timeoutMs;
     this.scheduler = options.scheduler ?? systemTimerScheduler;
     this.now = options.now ?? Date.now;
@@ -85,7 +82,6 @@ export class SubagentGovernanceTracker {
     onTimeout?: () => void,
   ): {
     readonly abortController: AbortController;
-    readonly tokenBudget: number | undefined;
     readonly timeoutMs: number | undefined;
   } {
     if (this.activeCount >= this.maxConcurrency) {
@@ -97,7 +93,6 @@ export class SubagentGovernanceTracker {
 
     this.activeCount += 1;
     const abortController = new AbortController();
-    const tokenBudget = overrides?.tokenBudget ?? this.defaultTokenBudget;
     const timeoutMs = overrides?.timeoutMs ?? this.defaultTimeoutMs;
 
     const entry: ManagedSubagentResources = {
@@ -105,7 +100,6 @@ export class SubagentGovernanceTracker {
       abortController,
       timer: undefined,
       usage: { inputTokens: 0, outputTokens: 0 },
-      tokenBudget,
       timeoutMs,
       timeoutMode: overrides?.timeoutMode ?? "wall",
       remainingMs: timeoutMs,
@@ -117,12 +111,13 @@ export class SubagentGovernanceTracker {
     this.managed.set(subagentId, entry);
     this.arm(entry);
 
-    return { abortController, tokenBudget, timeoutMs };
+    return { abortController, timeoutMs };
   }
 
   /**
-   * Records token usage for a running subagent.
-   * If usage exceeds the allocated tokenBudget, aborts the subagent and throws an error.
+   * Records token usage for a running subagent. Usage is an accounting fact,
+   * never a cap: the subagent keeps running until it finishes, its explicit
+   * deadline fires, or its owner cancels it.
    */
   recordUsage(
     subagentId: string,
@@ -139,15 +134,6 @@ export class SubagentGovernanceTracker {
       outputTokens: entry.usage.outputTokens + Math.max(0, outputTokens),
     };
 
-    const total = entry.usage.inputTokens + entry.usage.outputTokens;
-    if (entry.tokenBudget !== undefined && total > entry.tokenBudget) {
-      entry.abortController.abort("token_budget_exhausted");
-      throw new SubagentGovernanceError(
-        "token_budget_exhausted",
-        `Subagent '${subagentId}' exceeded token budget (${total} > ${entry.tokenBudget})`,
-      );
-    }
-
     return entry.usage;
   }
 
@@ -162,8 +148,6 @@ export class SubagentGovernanceTracker {
     const used = entry.usage.inputTokens + entry.usage.outputTokens;
 
     return { tokensUsed: used, timeoutMode: entry.timeoutMode,
-      ...(entry.tokenBudget === undefined ? {} : { tokenLimit: entry.tokenBudget,
-        tokensRemaining: Math.max(0, entry.tokenBudget - used) }),
       ...(entry.timeoutMs === undefined ? {} : { timeoutMs: entry.timeoutMs,
         timeRemainingMs: this.remaining(entry) }) };
   }

@@ -6,13 +6,17 @@ import { createFileWorkflowImprovementRuntime } from "../../learning/agent/subsy
 import { searchImprovementFixture } from "../../learning/agent/subsystems/workflow/testing/improvement-fixtures.js";
 import { runtimeFixture } from "../../learning/agent/subsystems/workflow/testing/improvement-runtime-fixtures.js";
 import { centralLearningSpent } from "../../learning/control/coordination-contract.js";
+import { centralBudgetProjection } from "../../learning/control/central-budget-state.js";
 import type { CentralLearningContextReader } from "../../learning/control/source-context.js";
 import type { CentralLearningSourceContext } from "../../learning/control/source-context.js";
+import type { CentralLearningIntentDraft } from "../../learning/central/runtime/contracts.js";
 import type { WorkflowImprovementEvidenceSnapshot } from "../../learning/agent/subsystems/workflow/runtime/improvement-contracts.js";
 import { projectWorkflowCentralFeedback } from "../../learning/agent/subsystems/workflow/adapters/central-feedback.js";
 import { canonicalJson } from "../../learning/control/hash.js";
 import { record } from "../../learning/agent/subsystems/workflow/domain/trace-parse.js";
 import { createCentralWorkflowExecution } from "./workflow.js";
+import { createCentralRuntimeAgentExecution } from "./runtime-agent-execution.js";
+import { readRuntimeAgentWork } from "./runtime-agent-execution-frame.js";
 import { DOMAIN_TEST_NOW, DOMAIN_TEST_SCOPE, domainProvider, domainTestSignal, successfulDomainResponse, withDomainBoard } from "./testing/domain-funding.test.js";
 
 const authorization = { schemaVersion: 2 as const, unit: "total_model_tokens" as const,
@@ -103,6 +107,43 @@ test("managed workflow reaches its real model/worker/publication and a later tas
   assert.equal(replayed.status, "terminal", "changing the run budget cannot buy another request for the same saved input");
   assert.equal((await fx.load()).sequence, beforeReprepare.sequence);
   await runtime.close();
+}));
+
+test("an explicit smaller workflow operation narrows an unfrozen grant once and dispatches its quoted offer", async () => withDomainBoard(async fx => {
+  const provider = domainProvider(() => successfulDomainResponse(searchImprovementFixture().proposal));
+  const h = await workflowFixture(fx, provider), before = await fx.load(), root = before.centralLearningBudgets![0]!;
+  const allowance = { ...authorization, maxTokens: 16000 };
+  const rootAllowance = { ...authorization, maxTokens: root.limits.tokens, maxCalls: root.limits.calls, maxSteps: root.limits.steps };
+  const scope = DOMAIN_TEST_SCOPE, authorizationRef = "workflow:exact-runtime-authorization";
+  const adapter = createCentralRuntimeAgentExecution({ boardRoot: fx.boardRoot, scope, ports: [h.execution],
+    control: { async decide() { assert.fail("the original workflow issue is already focused"); } },
+    enabled: () => true, now: () => DOMAIN_TEST_NOW, rootAllowance, authorizationRef });
+  const operation = { kind: "dispatch" as const, operationId: "workflow:bounded-operation", allowance,
+    purpose: "Check the existing workflow opportunity", expectedChange: "Return its proposed improvement",
+    sourceRefs: [h.funded.sourceBindingRef] };
+  const intent: CentralLearningIntentDraft = { intentId: "workflow:bounded-research", subject: { plane: "agent", domain: "workflow", issueId: h.funded.issueId },
+    goal: "Improve workflow source reuse", rationale: "An existing source defines the improvement condition",
+    conditions: [], knowledge: [], residual: [], commitment: { purpose: operation.purpose, assumptions: [], reconsiderWhen: [] },
+    revisionReason: "Choose the smaller bounded source investigation", sourceRefs: operation.sourceRefs, continuation: { kind: "ready", operation } };
+  const legacy = await h.execution.prepare({ issueId: h.funded.issueId, authorizedAllowance: allowance }, domainTestSignal());
+
+  assert.equal(legacy.status, "unavailable");
+  assert.deepEqual(await fx.load(), before);
+  const work = await adapter.prepare({ scope, intent, operation, signal: domainTestSignal(),
+    configuration: { schemaVersion: 1, configurationRef: "workflow:runtime-config", authorizationRef, allowance: rootAllowance } });
+  const bound = await fx.load(), grant = bound.centralLearningGrants![0]!;
+
+  assert.equal(bound.sequence, before.sequence + 1);
+  assert.equal(grant.grantId, h.funded.grantId);
+  assert.deepEqual(grant.allowance, allowance);
+  assert.equal(readRuntimeAgentWork(work, scope).input.offer.reserve.tokens, allowance.maxTokens);
+  assert.equal(centralBudgetProjection(bound, root.budgetId)?.available.tokens, root.limits.tokens - allowance.maxTokens);
+  assert.equal(provider.requests.length, 0);
+
+  const result = await adapter.execute(work, domainTestSignal());
+  assert.equal(result.outcome, "returned", result.publicResult);
+  assert.equal(provider.requests.length, 1);
+  assert.deepEqual(centralLearningSpent((await fx.load()).centralLearningGrants![0]!), { tokens: 1500, calls: 1, steps: 1 });
 }));
 
 test("workflow cancellation retains unknown usage on the same managed grant and never labels a proposal", async () => withDomainBoard(async fx => {

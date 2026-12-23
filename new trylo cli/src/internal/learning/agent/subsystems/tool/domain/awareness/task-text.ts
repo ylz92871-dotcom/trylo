@@ -5,6 +5,22 @@ import { keysAre, recordOf, textOf } from "../evolution/parse.js";
 export type ToolTaskText = { readonly turnId: string; readonly reference: string; readonly contentHash: string;
   readonly originalChars: number; readonly originalBytes: number; readonly text: string; readonly excerptHash: string; readonly partial: boolean };
 
+/** An exact, cited original from the scoped normal-session source owner. */
+export type ToolCentralTaskText = { readonly ref: string; readonly originalRef: string; readonly sessionId: string;
+  readonly journalSequence: number; readonly contentHash: string; readonly text: string };
+
+export function decodeToolCentralTaskText(raw: unknown): ToolCentralTaskText | undefined {
+  if (!recordOf(raw) || !keysAre(raw, ["ref", "originalRef", "sessionId", "journalSequence", "contentHash", "text"])
+    || typeof raw.ref !== "string" || !/^central-source-page:[a-f0-9]{64}$/u.test(raw.ref)
+    || !textOf(raw.sessionId, 160) || typeof raw.journalSequence !== "number" || !Number.isSafeInteger(raw.journalSequence)
+    || raw.journalSequence < 0 || raw.originalRef !== `session-content:${contentHashOf([raw.sessionId, raw.journalSequence])}`
+    || !textOf(raw.text, 4_000) || Buffer.byteLength(raw.text, "utf8") > 8_192
+    || raw.contentHash !== contentHashOf(raw.text)) return undefined;
+
+  return { ref: raw.ref, originalRef: raw.originalRef, sessionId: raw.sessionId,
+    journalSequence: raw.journalSequence, contentHash: raw.contentHash, text: raw.text };
+}
+
 export function captureToolTaskText(turnId: string, text: string): ToolTaskText | undefined {
   if (!textOf(turnId, 160) || typeof text !== "string" || text.trim().length === 0) return undefined;
 
@@ -40,8 +56,15 @@ export function decodeToolTaskText(raw: unknown): ToolTaskText | undefined {
 
 /** A bounded excerpt is an independent textual requirement, not a complete
  * specification or an observed expected value. Never fill omitted constraints. */
-export function toolTaskTextRequirements(plan: { readonly trigger: { readonly runId: string };
-  readonly opportunity?: { readonly task?: ToolTaskText } }): readonly { readonly ref: string; readonly kind: "user_requirement"; readonly text: string }[] {
+export function toolTaskTextRequirements(plan: { readonly trigger: { readonly runId: string; readonly evidenceRefs?: readonly string[] };
+  readonly opportunity?: { readonly task?: ToolTaskText }; readonly centralResearchTask?: ToolCentralTaskText }): readonly
+  { readonly ref: string; readonly kind: "user_requirement"; readonly text: string }[] {
+  const original = decodeToolCentralTaskText(plan.centralResearchTask);
+  if (original !== undefined && plan.trigger.evidenceRefs?.includes(original.ref)) {
+    return [{ ref: original.ref, kind: "user_requirement",
+      text: `Host-bound original user task; source=${original.originalRef}; fullTextHash=${original.contentHash}. `
+        + "Use the stated task rules. Any cases derived from this text are synthesized. The text supplies no observed outcomes or execution authority.\n" + original.text }];
+  }
   const task = decodeToolTaskText(plan.opportunity?.task);
   return task === undefined || task.turnId !== plan.trigger.runId ? [] : [{ ref: task.reference, kind: "user_requirement",
     text: `Host-bound original user task; partial=${task.partial}; fullTextHash=${task.contentHash}; originalChars=${task.originalChars}; originalBytes=${task.originalBytes}. `

@@ -22,6 +22,7 @@ import {
 import {
   matchesOutputSelection,
   selectConversationOutput,
+  settledRecoveryRunMatches,
   type OutputSelection,
   type PersistedRecoveryRun,
 } from './recovery-output-selection'
@@ -236,8 +237,31 @@ export class RecoveredTeamOutput {
         process.conversationId === conversationId &&
         matchesOutputSelection(process, selection),
     )
-    if (candidates.length === 0)
+    if (candidates.length === 0) {
+      // A durably settled turn owns the visible result. Retained-log eviction
+      // is not output loss, so a stale failed connection must not revive it.
+      if (
+        selection.kind === 'conversation' &&
+        selection.expectedRun?.settled &&
+        ![...this.connections.values()].some(
+          (entry) =>
+            entry.process.projectKey === projectKey &&
+            entry.process.conversationId === conversationId &&
+            matchesOutputSelection(entry.process, selection) &&
+            (entry.live || entry.pending.length > 0),
+        )
+      ) {
+        for (const [id, entry] of this.connections)
+          if (
+            entry.process.projectKey === projectKey &&
+            entry.process.conversationId === conversationId &&
+            matchesOutputSelection(entry.process, selection)
+          )
+            this.connections.delete(id)
+        return null
+      }
       return this.readExpired(port, projectKey, conversationId, selection)
+    }
     if (selection.kind === 'team' && candidates.length !== 1)
       throw new Error('同一团队存在多个执行记录，未自动接管。请先停止旧执行。')
     const liveIds = selection.kind === 'conversation'
@@ -254,11 +278,14 @@ export class RecoveredTeamOutput {
     // A finished, matching durable run already owns its visible result. Its
     // bounded raw replay ring can expire without invalidating that result.
     // A live process always retains the ordinary recovery/ownership checks.
-    if (selection.kind === 'conversation' && selection.expectedRun?.settled
-      && isConversationRecoveryIdentity(process.identity)
-      && process.identity.runId === selection.expectedRun.runId
-      && process.identity.turnId === selection.expectedRun.turnId
-      && !liveIds.has(process.id)) return null
+    if (selection.kind === 'conversation'
+      && settledRecoveryRunMatches(selection.expectedRun, process)
+      && !liveIds.has(process.id)) {
+      const settled = this.connections.get(process.id)
+      if (settled && settled.failed && !settled.live && settled.pending.length === 0)
+        this.connections.delete(process.id)
+      return null
+    }
     let entry = this.connections.get(process.id)
     if (!entry) {
       entry = {
@@ -288,14 +315,27 @@ export class RecoveredTeamOutput {
         )
         if (page.version !== 1 || !sameOwner(process, page.process))
           throw new Error('输出归属或版本异常，未接管执行。')
-        if (entry.failed || page.gap || !page.captureComplete) {
+        const exited =
+          page.finished && page.exit?.id === process.id && page.exit.pid === process.pid
+        if (entry.failed || !page.captureComplete) {
           entry.failed = true
-          const exited =
-            page.finished && page.exit?.id === process.id && page.exit.pid === process.pid
           if (exited) entry.live = false
           throw new IncompleteTeamOutputError(exited, entry.cancelled)
         }
         let expected = entry.cursor
+        if (page.gap) {
+          // Long turns outgrow the bounded live ring. Older output is already
+          // persisted in the visible conversation, so continue from the oldest
+          // retained record instead of turning ring eviction into a dead end.
+          // Holes inside the retained page still fail the sequence check below.
+          const first = page.records[0]
+          if (first === undefined || first.sequence < 1) {
+            entry.failed = true
+            if (exited) entry.live = false
+            throw new IncompleteTeamOutputError(exited, entry.cancelled)
+          }
+          expected = first.sequence - 1
+        }
         for (const record of page.records) {
           if (
             record.sequence !== expected + 1 ||

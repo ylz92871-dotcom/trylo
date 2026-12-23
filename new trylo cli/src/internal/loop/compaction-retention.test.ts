@@ -7,6 +7,8 @@ import { runCompactionFor } from "./compaction-gap.js";
 import { createCompactionLedger, journalView, adoptResumedWindow } from "./compact-ledger.js";
 import { promptViewMessages } from "./prompt-view.js";
 import type { TranscriptItem } from "../protocol/transcript.js";
+import { automaticViewTokens } from "./automatic-pressure.js";
+import { forcedRetentionTarget, standardRetentionTarget } from "./compaction-retention.js";
 
 function appendExchange(items: TranscriptItem[], id: string, output: string): void {
   items.push({ kind: "assistant_text", sequence: items.length, blockId: `text-${id}`, text: `Inspect ${id}.` });
@@ -143,6 +145,23 @@ test("partial retention uses canonical ordinals with gaps and preserves repeated
   assert.equal(visible.flatMap(message => message.toolCalls ?? []).filter(call => call.toolCallId === "reused").length, 2);
   assert.equal(visible.filter(message => message.role === "tool" && message.toolCallId === "reused").length, 2);
   assert.deepEqual(visible, promptViewMessages(input));
+});
+
+test("a forced recovery below the standard retention target cuts real history instead of one boundary", async () => {
+  const items: TranscriptItem[] = [{ kind: "user", sequence: 0, text: "Audit the layout." }];
+  for (let index = 0; index < 12; index++) appendExchange(items, `older-${index}`, `OLDER-RESULT-${index}:` + "x".repeat(5_000));
+  const input = inputFor(items);
+  const current = automaticViewTokens(input);
+
+  assert.ok(current <= standardRetentionTarget(40_000), "the view already fits the standard retention target");
+  assert.ok((forcedRetentionTarget(input) ?? Number.POSITIVE_INFINITY) < current, "forced recovery lowers the target below the current view");
+
+  const outcome = await runCompactionFor(input, { force: true });
+  assert.equal(outcome.storedWindow, true);
+  const compact = outcome.events.find(event => event.kind === "compact");
+
+  assert.ok(Number(compact?.payload.droppedEvents ?? 0) >= 15, "forced recovery drops real history rather than the next boundary");
+  assert.ok(Number(compact?.payload.tokensAfter) <= Math.floor(current * 3 / 5));
 });
 
 test("forcing an empty view reports nothing to compact instead of throwing", async () => {

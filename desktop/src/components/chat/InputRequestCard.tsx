@@ -15,7 +15,7 @@
 // same card in place via the mapper.
 
 import { useState, type ReactElement } from 'react';
-import { Check, Minus } from 'lucide-react';
+import { Check, MessageCircleQuestion, Minus } from 'lucide-react';
 import type { InputRequestAnswer, InputRequestQuestion } from '../../host-adapter/input-request';
 import type { InputRequestMessage } from './types';
 
@@ -111,10 +111,10 @@ export function InputRequestCard(
 
   return (
     <div className={`input-request-card${resolved ? ' input-request-card--resolved' : ''}`}>
-      {resolved && <div className="input-request-card__head">
-        {m.status === 'submitted' ? <Check size={14} aria-hidden="true" />
-          : m.status === 'dismissed' ? <Minus size={14} aria-hidden="true" />
-            : null}
+      <div className="input-request-card__head">
+        {m.status === 'submitted' ? <Check size={14} strokeWidth={2} aria-hidden="true" />
+          : m.status === 'dismissed' ? <Minus size={14} strokeWidth={2} aria-hidden="true" />
+            : <MessageCircleQuestion size={14} strokeWidth={1.8} aria-hidden="true" />}
         <span className="input-request-card__title">
           {m.status === 'submitted'
             ? '已回答'
@@ -123,7 +123,10 @@ export function InputRequestCard(
               : '需要你的回答'}
         </span>
         {m.questions.length > 1 ? <span className="input-request-card__state">{m.questions.length} 个问题</span> : null}
-      </div>}
+        {m.questions.length === 1 && m.questions[0]?.header?.trim() ? (
+          <span className="input-request-card__tag">{m.questions[0].header}</span>
+        ) : null}
+      </div>
       {m.status === 'submitted' && m.answers ? (
         <ul className="input-request-card__answers">
           {m.questions.map((q) => {
@@ -149,6 +152,9 @@ export function InputRequestCard(
           <ul className="input-request-card__questions">
             {m.questions.map((q) => (
               <li key={q.id} className="input-request-card__question">
+                {m.questions.length > 1 && q.header?.trim() ? (
+                  <span className="input-request-card__question-header">{q.header}</span>
+                ) : null}
                 <p className="input-request-card__question-text">{q.question}</p>
                 {q.options.length > 0 ? (
                   <div className="input-request-card__options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question}>
@@ -165,6 +171,9 @@ export function InputRequestCard(
                             choose(q, o.label)
                           }
                         />
+                        <span className="input-request-card__indicator" aria-hidden="true">
+                          {q.multiSelect ? <Check size={11} strokeWidth={2.8} /> : null}
+                        </span>
                         <span className="input-request-card__option-label">
                           {o.label}
                         </span>
@@ -193,6 +202,9 @@ export function InputRequestCard(
                           );
                         }}
                       />
+                      <span className="input-request-card__indicator" aria-hidden="true">
+                        {q.multiSelect ? <Check size={11} strokeWidth={2.8} /> : null}
+                      </span>
                       <span className="input-request-card__option-label">
                         其他
                       </span>

@@ -10,11 +10,13 @@
 //     (the status Loader), never the old icon rotation or
 //     a card border pulse.
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { runtimeArtifactsOf, ToolCard } from './ToolCard'
 import type { ToolMessage } from './types'
+
+afterEach(cleanup)
 
 function tool(over: Partial<ToolMessage>): ToolMessage {
   return {
@@ -31,6 +33,15 @@ function tool(over: Partial<ToolMessage>): ToolMessage {
 }
 
 describe('ToolCard disclosure (§11.4)', () => {
+  it('shows the local edit and its output in the shared tool card and event row', () => {
+    const message = tool({ status: 'done', tool: 'mcp__trylo-video__video_edit', input: { output: '短片.mp4' } })
+    const view = render(<ToolCard message={message} />)
+    expect(screen.getByText('剪辑视频')).toBeInTheDocument()
+    view.rerender(<ToolCard message={message} variant="event" />)
+    expect(screen.getByText('剪辑视频')).toBeInTheDocument()
+    expect(screen.getByText('短片.mp4')).toBeInTheDocument()
+  })
+
   it('running tool auto-expands (aria-expanded + visual state)', () => {
     render(<ToolCard message={tool({ status: 'running', tool: 'Read' })} />)
     const head = screen.getByRole('button')
@@ -360,18 +371,18 @@ describe('WCC-P2-02: target facts row (dispatch vs effect)', () => {
       screen.getByRole('button', { name: /mcp__trylo-windows__Click|read a\.ts|已确认/ }),
     )
     expect(screen.getByText(/记事本 · PID 4242 · 前台一致/)).toBeInTheDocument()
-    // The row mixes text nodes and a nested span; match on the row's full
-    // textContent via a function matcher (testing-library only inspects an
-    // element's DIRECT text nodes by default).
-    const row = screen.getByText(
-      (_, element) =>
-        element?.classList.contains('tool__muted') === true &&
-        element.textContent === '已受理 / 已确认生效 · 通道 uia.invoke',
-    )
-    expect(row).toBeInTheDocument()
+    const panel = within(screen.getByRole('listitem', { name: '电脑控制证据' }))
+    const dispatch = panel.getByText('投递').parentElement
+    const effect = panel.getByText('效果').parentElement
+    expect(dispatch).toHaveTextContent('已发出 · 执行器已受理')
+    expect(dispatch).not.toHaveTextContent('已确认生效')
+    expect(effect).toHaveTextContent('已确认生效')
+    expect(effect).not.toHaveTextContent('执行器已受理')
+    expect(panel.getByText('语义后台')).toBeInTheDocument()
+    expect(panel.getByRole('status', { name: '工具执行状态' })).toHaveTextContent('已返回')
   })
 
-  it('hides the raw trylo-target block from the output text', () => {
+  it('hides raw Windows output while presenting safe effect evidence', () => {
     render(
       <ToolCard
         message={tool({
@@ -382,8 +393,11 @@ describe('WCC-P2-02: target facts row (dispatch vs effect)', () => {
       />,
     )
     fireEvent.click(screen.getAllByRole('button')[0]!)
-    expect(screen.queryByText(factsBlock.text)).not.toBeInTheDocument()
-    expect(screen.getByText(/Confirmed action effect on click\./)).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('trylo-target:')
+    expect(document.body).not.toHaveTextContent('Confirmed action effect on click.')
+    const panel = within(screen.getByRole('listitem', { name: '电脑控制证据' }))
+    expect(panel.getByText('已确认生效')).toBeInTheDocument()
+    expect(panel.getByText('运行时已确认效果，详细证据未随结果返回')).toBeInTheDocument()
   })
 
   it('renders no target row for non-windows tools or results without facts', () => {

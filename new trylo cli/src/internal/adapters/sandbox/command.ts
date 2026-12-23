@@ -182,6 +182,14 @@ class CommandScanner {
         return true;
       }
 
+      // In a quoted UNC path, the leading pair is part of the path.
+      if (cursor === this.index + 1 && /^\\\\[^\\/"\r\n]+\\/u.test(this.command.slice(cursor))) {
+        this.push("\\", true);
+        this.push("\\", true);
+        cursor += 2;
+        continue;
+      }
+
       if (char === "\\" && ['"', "\\"].includes(this.command[cursor + 1] ?? "")) {
         this.push(this.command[cursor + 1] ?? "", true);
         cursor += 2;

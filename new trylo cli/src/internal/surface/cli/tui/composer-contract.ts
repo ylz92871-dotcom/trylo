@@ -1,6 +1,9 @@
 import type { ComposerView } from "./composer-view.js";
 import type { Binding } from "./keybindings.js";
 import type { ChoiceRequest } from "./choice.js";
+import type { PromptContext } from "./prompt-layout.js";
+import type { TuiPaint } from "./theme.js";
+import type { ComposerScreen } from "./composer-screen.js";
 
 /**
  * The prompt composer (WP23.2 / C81, L39, L40).
@@ -31,6 +34,8 @@ import type { ChoiceRequest } from "./choice.js";
 export type ComposerIo = {
   readonly write: (text: string) => void;
   readonly columns: () => number;
+  readonly rows?: () => number;
+  readonly paint?: TuiPaint;
 };
 
 /**
@@ -41,6 +46,7 @@ export type ComposerIo = {
  * sends bytes instead of lines.
  */
 export type ComposerKeys = {
+  readonly onResize?: (redraw: () => void) => void;
   readonly start: (onChunk: (chunk: string) => void) => void;
   readonly suspend: () => void;
   readonly resume: () => void;
@@ -51,6 +57,8 @@ export type ComposerKeys = {
 export type ComposerInterrupt = { readonly kind: "none" } | { readonly kind: "clear_input"; readonly note: string };
 
 export type ComposerOptions = {
+  readonly screen?: ComposerScreen;
+  readonly onOrdinaryKey?: () => void;
   readonly io: ComposerIo;
   readonly keys: ComposerKeys;
   readonly platform?: string;
@@ -74,7 +82,7 @@ export type Composer = {
    * Compose one line at the prompt. Resolves with the submitted text (a paste
    * may contain newlines), or `undefined` at end of input.
    */
-  readonly compose: (prompt?: string) => Promise<string | undefined>;
+  readonly compose: (prompt?: string, context?: PromptContext) => Promise<string | undefined>;
   /** Capture mid-run submissions; the painter displays the draft through captureView. */
   readonly beginCapture: (onLine: (line: string) => void) => void;
   readonly endCapture: () => void;

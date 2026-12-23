@@ -18,7 +18,7 @@ export const TOOL_EVOLUTION_MAX_MASTERY_ITEM_CHARS = 500;
 export const TOOL_EVOLUTION_MAX_PREVIOUS_FAILURE_CHARS = 4096;
 
 /** Public host-supplied contract text; separate from hidden checks and diagnostics. */
-export type ToolEvolutionRequirement = { readonly ref: string; readonly kind: "external_contract"; readonly text: string };
+export type ToolEvolutionRequirement = { readonly ref: string; readonly kind: "user_requirement" | "external_contract"; readonly text: string };
 
 export type ToolEvolutionExpected =
   | { readonly kind: "value"; readonly value: JsonValue }

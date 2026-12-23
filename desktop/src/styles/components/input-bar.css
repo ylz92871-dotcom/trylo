@@ -1,6 +1,8 @@
 .input-bar-wrapper { position: relative; flex: 0 0 auto; width: calc(100% - 56px); max-width: var(--conversation-width); margin: 8px auto 14px; }
 .input-bar { position: relative; border: 1px solid var(--composer-border, var(--border)); border-radius: 16px; background: var(--composer-bg, var(--surface-card, var(--bg))); padding: 9px 11px 7px; box-shadow: var(--composer-shadow, 0 3px 12px rgba(25, 25, 24, 0.04)); }
 .input-bar:focus-within { border-color: color-mix(in srgb, var(--mode-accent, var(--brand)) 48%, var(--border-strong)); }
+/* With a queued-message rail attached above, the composer squares its top corners. */
+.input-bar-wrapper[data-has-rail='true'] .input-bar { border-top-left-radius: 0; border-top-right-radius: 0; }
 .input-bar--dragging { outline: 2px dashed var(--link); outline-offset: 4px; background: var(--link-soft); }
 .input-bar__input { display: block; width: 100%; min-height: 26px; max-height: 160px; padding: 0 3px; border: 0; outline: 0; background: transparent; resize: none; font-size: 14px; line-height: 1.6; }
 .input-bar__input::placeholder { color: var(--ink-mute); }
@@ -11,6 +13,21 @@
 .input-bar__mode-anchor { position: relative; }
 .input-bar__mode { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 7px; min-height: 30px; border-radius: 7px; color: var(--fg-muted); }
 .input-bar__mode:hover { background: var(--bg-elevated); }
+.input-bar__tool-creation {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline: 2px;
+  padding: 3px 7px;
+  min-height: 26px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mode-accent, var(--brand)) 10%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.input-bar__tool-creation:hover { background: color-mix(in srgb, var(--mode-accent, var(--brand)) 18%, transparent); }
+.input-bar__tool-creation:focus-visible { outline: 2px solid var(--mode-accent, var(--fg-muted)); outline-offset: 2px; }
 .input-bar__actions-spare { flex: 1; }
 /* Keep the model and run controls together in both composer layouts. */
 .input-bar__trailing { display: flex; align-items: center; justify-content: flex-end; flex: 1 1 160px; min-width: 0; gap: inherit; }
@@ -27,18 +44,28 @@
 .input-bar__actions { padding: 6px 5px 0; gap: 14px; flex-wrap: wrap; color: var(--fg-muted); }
 .input-bar__workspace { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .input-bar__hint { font-size: 10px; color: var(--ink-mute); }
-.input-bar__queued {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  font-size: 11px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.input-bar__queued button { margin-left: 8px; color: var(--link); text-decoration: underline; }
+/* Codex-style queued-message rail: list card attached above the composer.
+ * Shared by Code and Work through QueuedMessageRail. */
+.composer-rail { min-width: 0; border: 1px solid var(--composer-border, var(--border)); border-bottom: 0; border-radius: 16px 16px 0 0; background: color-mix(in srgb, var(--fg) 3.5%, var(--composer-bg, var(--surface-card, var(--bg)))); }
+.composer-rail__scroll { display: flex; flex-direction: column; gap: 1px; max-height: 30dvh; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.composer-rail__list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.composer-rail__row { display: flex; min-width: 0; min-height: 36px; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 8px 3px 12px; font-size: 13px; }
+.composer-rail__heading { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; color: var(--fg-muted); }
+.composer-rail__row--paused .composer-rail__heading { color: var(--fg); }
+.composer-rail__paused-text { min-width: 0; line-height: 20px; }
+.composer-rail__icon { display: inline-flex; width: 16px; height: 16px; flex: 0 0 auto; align-items: center; justify-content: center; color: color-mix(in srgb, var(--fg-muted) 75%, transparent); }
+.composer-rail__preview { display: flex; flex: 1; min-width: 0; align-items: center; border-radius: 4px; outline: none; cursor: default; }
+.composer-rail__preview:focus-visible { outline: 2px solid var(--mode-accent, var(--link)); outline-offset: 1px; }
+.composer-rail__preview-text { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.composer-rail__attachments { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; font-size: 11px; color: var(--ink-mute); }
+.composer-rail__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; }
+.composer-rail__action { display: inline-flex; height: 26px; align-items: center; gap: 4px; padding: 0 8px; border-radius: 8px; color: var(--fg-muted); font-size: 12px; line-height: 1; white-space: nowrap; }
+.composer-rail__action:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
+.composer-rail__icon-button { display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center; border-radius: 8px; color: var(--fg-muted); }
+.composer-rail__icon-button:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--danger); }
+.composer-rail__separator { height: 1px; background: color-mix(in oklab, var(--border) 80%, transparent); }
+.composer-rail__popover { position: fixed; z-index: 80; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-card, var(--bg)); color: var(--fg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-composer--active .composer-rail { border: 0; border-radius: 0; background: transparent; }
 .input-bar__details { flex-wrap: wrap; padding: 9px 4px; }
 .input-bar__cognition-entry { padding: 3px 7px; font-size: 12px; color: var(--fg-muted); }
 .input-bar__cognition-entry:disabled { opacity: .45; cursor: default; }
@@ -55,9 +82,9 @@
 
 
 
-
-
-
+:root[data-platform='macos'] .input-bar__hint {
+  font-variant-numeric: tabular-nums;
+}
 
 :root[data-platform='macos'] :is(.input-bar__stop, .input-bar__send, .input-bar__attach):focus-visible {
   outline: none;

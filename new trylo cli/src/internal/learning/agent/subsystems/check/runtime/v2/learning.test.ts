@@ -109,6 +109,23 @@ test("one internally chosen topic repairs parse failure and false negatives with
     evaluation: { ...report.evaluation, samplesHash: contentHashOf(forged) } }, state.catalog), undefined);
 });
 
+test("daily checking keeps a grounded working version when independent validation has no execution allowance", async t => {
+  const fx = await fixture(t, async () => generated(JSON.stringify(checker())));
+  const result = await learnCheckers(fx.options, { subsystem: "verifier", allowance: { ...QUOTA, modelCalls: 1, executions: 0 } }, SIGNAL);
+
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(result.jobs[0]?.outcome, "generated");
+  assert.equal(result.usage.modelCalls, 1);
+  assert.equal(result.usage.executions, 0);
+  assert.equal(result.jobs[0]?.reason, "working_method_validation_unavailable");
+
+  const state = await readCheckerBoard(fx.options.boardRoot);
+  assert.ok(state.ok);
+  assert.equal(state.catalog.versions.length, 1);
+  assert.equal(state.catalog.versions[0]?.value.evaluation, undefined);
+  assert.equal(state.catalog.generationEvaluations[0]?.evaluation.status, "incomplete");
+});
+
 test("malformed output spends at most three calls and failures retain public output and usage", async t => {
   let calls = 0;
   const fx = await fixture(t, async () => {
@@ -200,7 +217,7 @@ test("real feedback text and source stay linked to the matching requirement with
   assert.equal(prompts[0]?.includes("92317"), false);
 });
 
-test("total model, execution and token spend stays inside the caller allocation", async t => {
+test("spending stays inside the caller allocation and quota exhaustion cannot rehabilitate a refuted method", async t => {
   let calls = 0;
   const fx = await fixture(t, async () => {
     calls += 1;
@@ -217,6 +234,43 @@ test("total model, execution and token spend stays inside the caller allocation"
   assert.ok(state.ok);
   assert.equal(state.catalog.versions.length, 0);
   assert.ok(state.catalog.generationEvaluations.every(item => item.evaluation.status === "incomplete"));
+});
+
+test("a durable counterexample survives a new job and permits an actually changed checker", async t => {
+  const proposed = [checker(true), { ...checker(true), claim: "A renamed claim for the same executable check." }, checker()];
+  const fx = await fixture(t, async () => generated(JSON.stringify(proposed.shift())));
+  const run = (executions: number) => learnCheckers(fx.options, {
+    subsystem: "verifier", allowance: { ...QUOTA, modelCalls: 1, executions },
+  }, SIGNAL);
+  const addExperience = async (total: number) => {
+    const saved = await saveCheckerRecord(fx.options.boardRoot, { schemaVersion: 2, type: "check_experience",
+      id: `experience:later-${total}`, scope: SCOPE, sessionId: "session:next", turnId: `turn:${total}`,
+      requirements: REQUIREMENTS, facts: input(total), priorRuns: [] }, AT);
+
+    assert.ok(saved.ok, JSON.stringify(saved));
+  };
+
+  const rejected = await run(4);
+  assert.ok(rejected.ok, JSON.stringify(rejected));
+  assert.equal(rejected.jobs[0]?.outcome, "rejected");
+  assert.equal(rejected.usage.executions, 4);
+
+  await addExperience(8);
+  const retry = await run(0);
+  assert.ok(retry.ok, JSON.stringify(retry));
+  assert.notEqual(retry.jobs[0]?.jobId, rejected.jobs[0]?.jobId);
+  assert.equal(retry.jobs[0]?.outcome, "rejected", "a missing new execution cannot erase the old exact counterexample");
+  assert.equal(retry.usage.executions, 0);
+
+  await addExperience(9);
+  const fixed = await run(0);
+  assert.ok(fixed.ok, JSON.stringify(fixed));
+  assert.equal(fixed.jobs[0]?.outcome, "generated");
+  const state = await readCheckerBoard(fx.options.boardRoot);
+  assert.ok(state.ok);
+  assert.equal(state.catalog.versions.length, 1);
+  assert.equal(state.catalog.versions[0]?.value.checker.source, checker().source);
+  assert.ok(state.catalog.generationEvaluations.some(item => item.evaluation.cases.some(row => row.outcome.kind === "mismatch")));
 });
 
 test("late cancellation and unknown transport spend stay typed and do not retry blindly", async t => {

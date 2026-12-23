@@ -37,7 +37,6 @@ function positiveInteger(args: JsonObject, key: string): number | undefined {
 }
 
 export function spawnSettings(args: JsonObject): { governance: SubagentGovernance; idleTimeoutMs: number | undefined; allowedTools: ReadonlyArray<string> | undefined } {
-  const tokenBudget = positiveInteger(args, "token_budget");
   const timeoutMs = positiveInteger(args, "timeout_ms");
   const idleTimeoutMs = positiveInteger(args, "idle_timeout_ms");
   const allowedTools = args["allowed_tools"];
@@ -45,8 +44,7 @@ export function spawnSettings(args: JsonObject): { governance: SubagentGovernanc
     throw new SubagentGovernanceError("invalid_arguments", "allowed_tools must be a list of tool names");
   }
 
-  return { governance: { timeoutMode: "active", ...(tokenBudget === undefined ? {} : { tokenBudget }),
-    ...(timeoutMs === undefined ? {} : { timeoutMs }) }, idleTimeoutMs,
+  return { governance: { timeoutMode: "active", ...(timeoutMs === undefined ? {} : { timeoutMs }) }, idleTimeoutMs,
     allowedTools: allowedTools as ReadonlyArray<string> | undefined };
 }
 

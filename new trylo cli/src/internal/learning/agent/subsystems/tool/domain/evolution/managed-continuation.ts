@@ -3,7 +3,7 @@ import { contentHashOf } from "../../../../../control/hash.js";
 import { assetAvailable } from "./asset-availability.js";
 import { toolConstructionNeedsEvidence, toolConstructionHostTimeout } from "./construction-stop.js";
 import { frozenToolRecipeForResult, rejectedReturnedToolGeneration } from "./frozen-construction.js";
-import { decodeToolLearningPlan, decodeToolLearningResult, planVersionId, resultVersionId, toolLearningJobId } from "./pipeline.js";
+import { decodeToolLearningPlan, decodeToolLearningResult, planVersionId, resultVersionId, toolLearningJobId, type ToolLearningResult } from "./pipeline.js";
 import { recordOf } from "./parse.js";
 import { toolLearningFundingClaimBelongsTo, toolLearningFundingIdentity } from "./funding-identity.js";
 import { decodeToolResearchStep } from "./research.js";
@@ -93,7 +93,12 @@ function originalLocalResearchCheckpoint(state: BoardState, checkpoint: NonNulla
   });
 }
 
-function originalDecisionReceipt(state: BoardState, checkpoint: NonNullable<ReturnType<typeof originalCheckpoint>>): boolean {
+/** Read-only decision identity also applies when the job has moved on to its next attempt. */
+export function originalDecisionReceipt(state: BoardState, checkpoint: {
+  readonly job: { readonly jobId: string; readonly scope: string };
+  readonly grant: { readonly grantId: string };
+  readonly result: ToolLearningResult;
+}): boolean {
   const { job, result } = checkpoint;
 
   if (result.decision === undefined || result.decisionVersionId === undefined) return false;

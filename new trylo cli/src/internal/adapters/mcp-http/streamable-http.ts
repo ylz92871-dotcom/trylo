@@ -1,17 +1,23 @@
 import {
+  paramsAsObject,
   type JsonRpcId,
   type JsonRpcIncomingRequest,
   type JsonRpcNotification,
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from "../../mcp/jsonrpc.js";
-import { scanSse } from "./sse.js";
+import { freshSseOpen, scanSse } from "./sse.js";
 import {
   decodeWireMessage,
+  cancelReaderOnAbort,
   deliveryFailureOf,
   httpStatusFailure,
   isResponse,
+  isConnectionFailure,
+  openJsonPost,
+  postFailure,
   postJson,
+  readPostText,
   RemoteRequestError,
   type RemoteTransport,
   type RemoteTransportFailure,
@@ -25,9 +31,8 @@ import {
  * One endpoint. Every message is a POST; the reply is either the POST response
  * body itself (`application/json`) or a per-request `text/event-stream` that
  * carries the response — and possibly server-initiated traffic — alongside it.
- * The body is consumed to its end: a server that keeps the response open past
- * its own bytes has nothing more this client needs, and a session that wants
- * server-initiated streaming is a session this package does not implement.
+ * A per-request stream is released as soon as the matching response arrives.
+ * Server-initiated messages before that response go through the client handler.
  *
  * Failure mapping lives in the code paths below, not in the client: the wire
  * knows whether bytes never left (`unreachable`) or came back wrong
@@ -39,6 +44,9 @@ type StreamableState = {
   readonly spec: RemoteWireSpec;
   readonly incoming: Set<(message: JsonRpcIncomingRequest | JsonRpcNotification) => void>;
   readonly failureListeners: Set<(failure: RemoteTransportFailure) => void>;
+  readonly lifetime: AbortController;
+  sessionId: string | undefined;
+  protocolVersion: string | undefined;
   failure: RemoteTransportFailure | undefined;
 };
 
@@ -55,13 +63,14 @@ export function createStreamableHttpTransport(
     spec,
     incoming: new Set(),
     failureListeners: new Set(),
+    lifetime: new AbortController(),
+    sessionId: undefined,
+    protocolVersion: undefined,
     failure: undefined,
   };
   return {
     request: (message, signal) => requestStreamable(state, message, signal),
-    notify: (message) => {
-      void notifyStreamable(state, message);
-    },
+    notify: (message, signal) => notifyStreamable(state, message, signal),
     respond: (response) => {
       // A server-initiated request refused over streamable HTTP goes back as
       // its own POST; there is no return channel to write into.
@@ -76,7 +85,11 @@ export function createStreamableHttpTransport(
       return () => state.failureListeners.delete(listener);
     },
     failure: () => state.failure,
-    terminate: () => Promise.resolve(),
+    async terminate() {
+      state.lifetime.abort();
+      state.incoming.clear();
+      state.failureListeners.clear();
+    },
   };
 }
 
@@ -103,30 +116,42 @@ async function requestStreamable(
   message: JsonRpcRequest,
   signal?: AbortSignal,
 ): Promise<JsonRpcResponse> {
+  const requestSignal = signal === undefined ? state.lifetime.signal : AbortSignal.any([signal, state.lifetime.signal]);
   try {
-    const posted = await postJson(state.deps, state.spec, message, signal);
-    if (posted.status < 200 || posted.status >= 300) {
-      const failure = httpStatusFailure(posted.status, "POST");
-      reportFailure(state, failure);
-      throw new RemoteRequestError(failure);
+    const response = await openJsonPost(state.deps, sessionWire(state), message, requestSignal);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {
+        // The HTTP status already identifies this failure.
+      });
+      throw new RemoteRequestError(httpStatusFailure(response.status, "POST"));
     }
 
-    if (isEventStream(posted.contentType)) {
-      return await consumeEventText(state, message.id, posted.text);
+    const reply = isEventStream(response.headers.get("content-type") ?? "")
+      ? await consumeEvents(state, message.id, response.body, requestSignal)
+      : decodeWireMessage(await readPostText(response, requestSignal));
+    if (!isResponse(reply) || reply.id !== message.id) {
+      throw new RemoteRequestError({ code: "framing", detail: "MCP response did not match the request id" });
     }
 
-    return decodeWireMessage(posted.text) as JsonRpcResponse;
+    if (message.method === "initialize") {
+      state.sessionId = response.headers.get("mcp-session-id") ?? undefined;
+      const version = "result" in reply ? paramsAsObject(reply.result)?.["protocolVersion"] : undefined;
+      if (typeof version === "string") state.protocolVersion = version;
+    }
+    return reply;
   } catch (error) {
-    if (error instanceof RemoteRequestError && state.failure === undefined) {
+    if (error instanceof RemoteRequestError && !requestSignal.aborted && isConnectionFailure(error.failure)) {
       reportFailure(state, error.failure);
     }
     throw error;
   }
 }
 
-async function notifyStreamable(state: StreamableState, message: JsonRpcNotification): Promise<void> {
+async function notifyStreamable(state: StreamableState, message: JsonRpcNotification, signal?: AbortSignal): Promise<void> {
   try {
-    const posted = await postJson(state.deps, state.spec, message);
+    const lifetime = state.lifetime.signal;
+    const posted = await postJson(state.deps, sessionWire(state), message,
+      signal === undefined ? lifetime : AbortSignal.any([lifetime, signal]));
     if (posted.status < 200 || posted.status >= 300) {
       reportFailure(state, { code: "write_failed", detail: `notification POST returned HTTP ${posted.status}` });
     }
@@ -137,7 +162,7 @@ async function notifyStreamable(state: StreamableState, message: JsonRpcNotifica
 
 async function respondStreamable(state: StreamableState, response: JsonRpcResponse): Promise<void> {
   try {
-    const posted = await postJson(state.deps, state.spec, response);
+    const posted = await postJson(state.deps, sessionWire(state), response, state.lifetime.signal);
     if (posted.status < 200 || posted.status >= 300) {
       reportFailure(state, { code: "write_failed", detail: `response POST returned HTTP ${posted.status}` });
     }
@@ -146,46 +171,67 @@ async function respondStreamable(state: StreamableState, response: JsonRpcRespon
   }
 }
 
+function sessionWire(state: StreamableState): RemoteWireSpec {
+  return {
+    ...state.spec,
+    headers: {
+      ...state.spec.headers,
+      ...(state.sessionId === undefined ? {} : { "mcp-session-id": state.sessionId }),
+      ...(state.protocolVersion === undefined ? {} : { "mcp-protocol-version": state.protocolVersion }),
+    },
+  };
+}
+
 const isEventStream = (contentType: string): boolean => contentType.includes("text/event-stream");
 
 /**
  * Reads one per-request event stream until the response with `id` arrives.
  * Server-initiated traffic seen on the way is dispatched, never swallowed.
  */
-async function consumeEventText(
+async function consumeEvents(
   state: StreamableState,
   id: JsonRpcId,
-  text: string,
+  body: ReadableStream<Uint8Array> | null,
+  signal: AbortSignal,
 ): Promise<JsonRpcResponse> {
-  const { events } = scanSse(text);
+  if (body === null) throw endOfEventStream();
+  const reader = body.getReader();
+  const stopListening = cancelReaderOnAbort(reader, signal);
+  const decoder = new TextDecoder();
+  let rest = "";
+  let open = freshSseOpen;
 
-  for (const message of decodeEventPayloads(state, events)) {
-    if (isResponse(message) && message.id === id) {
-      return message;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) throw endOfEventStream();
+      const scanned = scanSse(rest + decoder.decode(chunk.value, { stream: true }), open);
+      rest = scanned.rest;
+      open = scanned.open;
+
+      for (const event of scanned.events) {
+        const message = decodeWireMessage(event.data);
+        if (isResponse(message)) {
+          if (message.id === id) return message;
+        } else {
+          dispatchIncoming(state, message);
+        }
+      }
+    }
+  } catch (error) {
+    throw error instanceof RemoteRequestError ? error : postFailure(error);
+  } finally {
+    stopListening();
+    try {
+      await reader.cancel();
+    } catch {
+      // An already-failed stream still needs its reader lock released.
+    } finally {
+      reader.releaseLock();
     }
   }
-
-  throw new RemoteRequestError({
-    code: "framing",
-    detail: "event stream ended without a response for this request",
-  });
 }
 
-/** Decodes event payloads and dispatches everything that is not a response. */
-function decodeEventPayloads(
-  state: StreamableState,
-  events: ReadonlyArray<{ readonly event: string; readonly data: string }>,
-): ReadonlyArray<JsonRpcResponse> {
-  const responses: JsonRpcResponse[] = [];
-
-  for (const event of events) {
-    const message = decodeWireMessage(event.data);
-    if (isResponse(message)) {
-      responses.push(message);
-      continue;
-    }
-    dispatchIncoming(state, message);
-  }
-
-  return responses;
+function endOfEventStream(): RemoteRequestError {
+  return new RemoteRequestError({ code: "server_gone", detail: "event stream ended without a response for this request" });
 }

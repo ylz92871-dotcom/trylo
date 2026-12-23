@@ -1,3 +1,5 @@
+import { sessionOnlyInstruction, specifiesOrder, taskOnlyInstruction } from "../../learning/domains/user/instruction-scope.js";
+import { memoryInstructionText } from "./memory-intent.js";
 import type { PolicyDimension } from "../../learning/domains/user/contracts.js";
 import { extractEvidence } from "../../learning/domains/user/evidence.js";
 import { classifyUserSignal } from "../../learning/domains/user/evidence-grounding.js";
@@ -80,9 +82,11 @@ type PendingFeedback = {
 };
 
 type ActiveTurn = {
+  readonly sessionId: string | undefined;
   readonly turnId: string | undefined;
   readonly taskText: string;
-  readonly collection: "enabled" | "disabled";
+  collection: "enabled" | "disabled";
+  override?: "current_instruction";
   sourceState: "available" | "unavailable";
   generation?: string | undefined;
   records: readonly UserLearningRecord[];
@@ -118,13 +122,16 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
       report(written.reason);
       return false;
     }
+    if (written.appended === 0) return false;
     turn.records = [...turn.records, ...records];
     return true;
   }
 
   function begin(event: JournalEvent): ActiveTurn {
-    const collection = deps.ports.collection.capture({ turnId: event.turnId ?? "" }) ? "enabled" : "disabled";
-    const turn: ActiveTurn = { turnId: event.turnId, taskText: strongSignalOf(event)?.text ?? "", collection,
+    const enabled = deps.ports.collection.capture({ turnId: event.turnId ?? "" });
+    const taskText = enabled ? strongSignalOf(event)?.text ?? "" : "";
+    const collection = enabled && !sessionOnlyInstruction(memoryInstructionText(taskText)) ? "enabled" : "disabled";
+    const turn: ActiveTurn = { turnId: event.turnId, sessionId: event.sessionId, taskText, collection,
       sourceState: "unavailable", records: [], frozen: undefined, allowance: { state: "unasked" }, prepared: new Map(), feedback: [], latestFielding: undefined };
 
     if (collection === "disabled") return turn;
@@ -169,10 +176,17 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
   }
 
   function capture(event: JournalEvent): void {
-    if (event.kind === "turn_start") active = begin(event);
+    if (event.kind === "turn_start") {
+      // Replayed starts must not reset an override or flush prepared receipts.
+      if (active !== undefined && event.turnId !== undefined && active.turnId === event.turnId && active.sessionId === event.sessionId) return;
+      active = begin(event);
+    }
 
     const turn = active;
     if (turn === undefined || turn.collection === "disabled") return;
+
+    if (event.turnId !== undefined && event.turnId !== turn.turnId
+      || event.sessionId !== undefined && event.sessionId !== turn.sessionId) return;
 
     const artifact = deps.artifactHost;
     if (artifact !== undefined && turn.sourceState === "available") {
@@ -194,13 +208,24 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
     const signal = strongSignalOf(event);
     if (signal === undefined) return;
 
+    if (signal.signal === "correction" && signal.text !== undefined) {
+      const instruction = memoryInstructionText(signal.text);
+      if (sessionOnlyInstruction(instruction)) {
+        turn.collection = "disabled";
+        return;
+      }
+      // Keep the frozen version for real in-flight receipts. Only later slots yield.
+      if (specifiesOrder(instruction) || taskOnlyInstruction(instruction)) turn.override = "current_instruction";
+    }
+
     const at = deps.now();
     const evidence = evidenceRecord(event, signal, at, deps.workspaceId);
 
-    const explicit = deps.policyMode === "legacy" ? undefined
+    const explicit = deps.policyMode === "legacy" ? []
       : captureExplicitPolicy({ records: turn.records, evidence: evidence[0], latestFielding: turn.latestFielding,
         userId: deps.userId, workspaceId: deps.workspaceId, at });
-    append(turn, [...evidence, signalRecord(event, signal.signal, at), ...(explicit === undefined ? [] : [explicit])]);
+    if (signal.signal === "correction" && explicit.length > 0) turn.override = "current_instruction";
+    if (!append(turn, [...evidence, signalRecord(event, signal.signal, at), ...explicit])) return;
 
     if (turn.latestFielding !== undefined && signal.text !== undefined && (signal.signal === "steer" || signal.signal === "correction")) {
       const source = evidence.find(record => record.record === "evidence");
@@ -237,7 +262,7 @@ export function createUserLearningRuntime(deps: UserLearningRuntimeDeps): UserLe
 
   function policyFor(spentChars: number, request?: { readonly turnId: string; readonly beat: number }): UserPolicyInjection | undefined {
     const turn = active;
-    if (turn === undefined || turn.collection === "disabled" || request !== undefined && request.turnId !== turn.turnId) return undefined;
+    if (turn === undefined || turn.collection === "disabled" || turn.override !== undefined || request !== undefined && request.turnId !== turn.turnId) return undefined;
 
     const allowance = policyAllowance(turn);
     if (allowance.state !== "granted") return undefined;

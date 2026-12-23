@@ -6,7 +6,7 @@ export const FEEDBACK_OUTPUT_BYTES = 64 * 1024;
 
 type Success = Extract<FeedbackExplanationRead, { ok: true }>;
 
-const KINDS = ["missing_qualifying_close", "unresolved_failure_meaning", "revision_target", "revision_reveal"] as const;
+const KINDS = ["missing_qualifying_close", "unresolved_failure_meaning", "pre_execution_refusal_meaning", "revision_target", "revision_reveal"] as const;
 
 function display(value: string, compact: boolean) {
   const shown = compact ? value.slice(0, 48) : value;

@@ -60,10 +60,49 @@ export interface ExpertLibraryClient {
   ): Promise<ExpertRequest>
 }
 
+/** Last validated catalog reads per client, so a remount can paint before refreshing. */
+export type ExpertLibrarySnapshot = {
+  readonly experts?: readonly ExpertVersion[]
+  readonly requests?: readonly ExpertRequest[]
+  readonly expertsUpdatedAt: number
+  readonly requestsUpdatedAt: number
+}
+
+const snapshots = new WeakMap<ExpertLibraryClient, ExpertLibrarySnapshot>()
+
+/** Re-entering a library within this window paints from cache without another CLI round trip. */
+export const EXPERT_LIBRARY_FRESH_MS = 20_000
+
+/** Validated in-session catalog snapshot; never persisted and never trusted without a refresh. */
+export function readExpertLibrarySnapshot(
+  client: ExpertLibraryClient,
+): ExpertLibrarySnapshot | undefined {
+  return snapshots.get(client)
+}
+
+export function isExpertLibrarySnapshotFresh(
+  snapshot: ExpertLibrarySnapshot | undefined,
+  now = Date.now(),
+): boolean {
+  return (
+    snapshot?.experts !== undefined &&
+    snapshot.requests !== undefined &&
+    now - snapshot.expertsUpdatedAt < EXPERT_LIBRARY_FRESH_MS &&
+    now - snapshot.requestsUpdatedAt < EXPERT_LIBRARY_FRESH_MS
+  )
+}
+
 /** This adapter validates transport responses before the UI can report persisted facts. */
 export function createExpertLibraryClient(transport: ExpertClientTransport): ExpertLibraryClient {
   const requests = new Map<string, ExpertRequest>()
   const experts = new Map<string, ExpertVersion>()
+  const snapshot: {
+    experts?: readonly ExpertVersion[]
+    requests?: readonly ExpertRequest[]
+    expertsUpdatedAt: number
+    requestsUpdatedAt: number
+  } = { expertsUpdatedAt: 0, requestsUpdatedAt: 0 }
+  const inflight = new Map<string, Promise<unknown>>()
   const rememberRequest = (value: unknown): ExpertRequest => {
     const parsed = validateRequest(value)
     requests.set(parsed.requestId, structuredClone(parsed))
@@ -89,6 +128,7 @@ export function createExpertLibraryClient(transport: ExpertClientTransport): Exp
     gesture = false,
     presented?: ExpertUserActionEvidence,
   ) => {
+    if (command.operation !== 'query' && command.operation !== 'requests') invalidateSnapshot()
     const value =
       gesture && transport.invokeUserAction
         ? await transport.invokeUserAction(command, signal, presented ?? evidence(command))
@@ -96,21 +136,75 @@ export function createExpertLibraryClient(transport: ExpertClientTransport): Exp
     signal.throwIfAborted()
     return value
   }
-  return {
-    async query(text, signal) {
-      const result = await request({ operation: 'query', text }, signal)
-      if (!Array.isArray(result)) throw new Error('专家列表响应格式无效')
-      return result.map((item) => {
-        const parsed = validateVersion(item)
-        experts.set(parsed.expertId, structuredClone(parsed))
-        if (experts.size > 512) experts.delete(experts.keys().next().value!)
-        return parsed
+  /** Catalog reads may be shared by prefetch and panel mounts; callers keep their own cancellation. */
+  const coalesce = <T>(
+    key: string,
+    load: (signal: AbortSignal) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> => {
+    signal.throwIfAborted()
+    let pending = inflight.get(key) as Promise<T> | undefined
+    if (pending === undefined) {
+      pending = load(new AbortController().signal).finally(() => {
+        if (inflight.get(key) === pending) inflight.delete(key)
       })
+      inflight.set(key, pending)
+    }
+    if (signal.aborted) return Promise.reject(signal.reason)
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      pending!.then(
+        (value) => {
+          signal.removeEventListener('abort', abort)
+          resolve(value)
+        },
+        (cause) => {
+          signal.removeEventListener('abort', abort)
+          reject(cause)
+        },
+      )
+    })
+  }
+  const invalidateSnapshot = () => {
+    snapshot.expertsUpdatedAt = 0
+    snapshot.requestsUpdatedAt = 0
+  }
+  const client: ExpertLibraryClient = {
+    async query(text, signal) {
+      return coalesce(
+        `query:${text}`,
+        async (sharedSignal) => {
+          const result = await request({ operation: 'query', text }, sharedSignal)
+          if (!Array.isArray(result)) throw new Error('专家列表响应格式无效')
+          const parsed = result.map((item) => {
+            const version = validateVersion(item)
+            experts.set(version.expertId, structuredClone(version))
+            if (experts.size > 512) experts.delete(experts.keys().next().value!)
+            return version
+          })
+          if (text === '') {
+            snapshot.experts = parsed.map((item) => structuredClone(item))
+            snapshot.expertsUpdatedAt = Date.now()
+          }
+          return parsed
+        },
+        signal,
+      )
     },
     async requests(signal) {
-      const result = await request({ operation: 'requests' }, signal)
-      if (!Array.isArray(result)) throw new Error('专家请求响应格式无效')
-      return result.map(rememberRequest)
+      return coalesce(
+        'requests',
+        async (sharedSignal) => {
+          const result = await request({ operation: 'requests' }, sharedSignal)
+          if (!Array.isArray(result)) throw new Error('专家请求响应格式无效')
+          const parsed = result.map(rememberRequest)
+          snapshot.requests = parsed.map((item) => structuredClone(item))
+          snapshot.requestsUpdatedAt = Date.now()
+          return parsed
+        },
+        signal,
+      )
     },
     async draftRevision(expertId, signal, presented) {
       return rememberRequest(
@@ -171,4 +265,6 @@ export function createExpertLibraryClient(transport: ExpertClientTransport): Exp
       )
     },
   }
+  snapshots.set(client, snapshot)
+  return client
 }

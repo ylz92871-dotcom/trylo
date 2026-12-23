@@ -8,6 +8,7 @@ import { computeFileChanges } from './file-change';
 import { coalesceToolReplays } from './coalesce-tool-replays';
 import { partitionSideModeTurn, type ReasoningEntry } from './reasoning-turn-projection';
 import { toolEventTargetLabel, toolEventVerb } from './tool-event-presentation';
+import { isSubagentSpawnCall, suppressesOrchestrationReceipt } from './orchestration-tools';
 import type { ChatMessage, SubagentMessage, TextMessage, ThinkingMessage, ToolMessage } from './types';
 
 export type { ReasoningEntry };
@@ -33,17 +34,6 @@ export interface ReasoningStep {
 const COMPACT_THOUGHT_CHAR_LIMIT = 140;
 const COMPACT_THOUGHT_LINE_LIMIT = 3;
 
-const ORCHESTRATION_TOOLS = new Set([
-  'spawn_agent',
-  'send_input',
-  'wait_agent',
-  'close_agent',
-  'resume_agent',
-  'delegate_subagent',
-  'Agent',
-  'Task',
-]);
-
 function compactText(text: string, maxLen: number): string {
   const line = text.trim().replace(/\s+/g, ' ');
   if (!line) return '';
@@ -62,6 +52,10 @@ function formatDuration(durationMs?: number): string {
 }
 
 function singleToolStepTitle(tool: ToolMessage): string {
+  if (isSubagentSpawnCall(tool)) {
+    const task = tool.input?.['taskName'] ?? tool.input?.['description'];
+    return typeof task === 'string' && task.trim() ? `委派 ${compactText(task, 32)}` : '委派子智能体';
+  }
   const description = tool.input?.['description'];
   if (typeof description === 'string' && description.trim() && !/^\s*(?:\{|\[)/.test(description)) {
     return compactText(description, 32);
@@ -86,6 +80,10 @@ function singleToolStepTitle(tool: ToolMessage): string {
 }
 
 function compactToolTarget(tool: ToolMessage): string {
+  if (isSubagentSpawnCall(tool)) {
+    const task = tool.input?.['taskName'];
+    return typeof task === 'string' ? compactText(task, 44) : '';
+  }
   const target = toolEventTargetLabel(tool);
   if (!target) return '';
   const name = tool.tool.split('__').at(-1)?.toLowerCase() ?? '';
@@ -107,6 +105,7 @@ function deriveStepTitle(
     const verbs = new Set(tools.map((tool) => toolEventVerb(tool.tool)));
     if (verbs.size === 1) {
       const onlyVerb = [...verbs][0] ?? '操作';
+      if (onlyVerb === '委派') return `委派 ${tools.length} 个子任务`;
       return `${onlyVerb} ${tools.length} 项`;
     }
     return `${singleToolStepTitle(tools[0]!)} 等 ${tools.length} 项`;
@@ -168,11 +167,15 @@ export function groupEntriesIntoSteps(
       !turnActive && (entry.status === 'running' || entry.status === 'pending')
         ? { ...entry, status: 'interrupted' as const }
         : entry;
+    // A delegation is its own step. Keeping it out of a neighbouring tool
+    // batch is what makes "委派 <任务>" readable instead of another "N 项".
+    if (isSubagentSpawnCall(settledTool)) current = null;
     if (!current) {
       current = { id: settledTool.id, narrations: [], thoughts: [], tools: [] };
       buckets.push(current);
     }
     current.tools.push(settledTool);
+    if (isSubagentSpawnCall(settledTool)) current = null;
   }
 
   return buckets.map((bucket, index) => {
@@ -243,13 +246,7 @@ export function extractReasoningTurns(
     const turnMsgs =
       agents.length === 0
         ? allTurnMsgs
-        : allTurnMsgs.filter(
-            (message) =>
-              message.kind !== 'tool' ||
-              !ORCHESTRATION_TOOLS.has(message.tool) ||
-              message.status === 'error' ||
-              message.status === 'interrupted',
-          );
+        : allTurnMsgs.filter((message) => message.kind !== 'tool' || !suppressesOrchestrationReceipt(message));
     const turnActive = running && turn.turnId === lastTurnId;
     const partition = partitionSideModeTurn(turnMsgs, turnActive);
     if (partition.sideEntries.length === 0) continue;
@@ -324,6 +321,7 @@ function SideToolRow({
               variant="event"
               message={tool}
               workspacePath={workspacePath}
+              onOpenArtifact={onOpenArtifact}
               defaultExpanded
               hideViewedImages
             />

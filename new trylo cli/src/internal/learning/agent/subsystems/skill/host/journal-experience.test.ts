@@ -372,3 +372,23 @@ test("a third-party same-shaped skill_view is visible tool evidence but cannot c
   assert.ok(subsequent);
   assert.equal(report, undefined);
 });
+
+test("an unanswered read in another turn cannot supply the current turn's read or a later hint", async t => {
+  const f = await journalExperienceFixture(t), name = "skill_view";
+  const one = f.turn("old-call");
+  await one.start("Inspect the current procedure.");
+  await one.item({ kind: "tool_call", name, toolCallId: "reused", arguments: { name: "old" } });
+  await one.terminal({ reason: "failed" });
+  const two = f.turn("later-result");
+  await two.start("Use the new source.");
+  await two.item({ kind: "tool_result", name, toolCallId: "reused", outcome: "succeeded", truncated: false,
+    output: JSON.stringify({ success: true, name: "old", content: "wrong task" }) });
+  await two.terminal();
+  const observation = await f.opportunity("later-result");
+  assert.deepEqual(observation?.experience?.loadedSkills, []);
+  const three = f.turn("feedback");
+  await three.start("The format changed.");
+  await three.terminal();
+  const later = await f.opportunity("feedback", observed => assert.deepEqual(observed.priorLoadedSkills, []));
+  assert.deepEqual(later?.experience?.loadedSkills, []);
+});

@@ -8,6 +8,7 @@ import {
   MAX_MEMBERS_PER_PROFILE,
   MAX_WORKERS_PER_PROFILE,
   OVERLAY_PROMPT_MAX_CHARS,
+  TEAM_ROLE_DISPLAY_NAME,
   TEAM_ROLE_IDS,
   type TeamMemberOverlay,
   type TeamMemberSpec,
@@ -58,7 +59,7 @@ export function validateProfile(
   const members = profile.members;
 
   if (members.length === 0) {
-    return { ok: false, errors: ['至少需要 Person 成员'] };
+    return { ok: false, errors: [`至少需要一位${TEAM_ROLE_DISPLAY_NAME.person}`] };
   }
   if (members.length > MAX_MEMBERS_PER_PROFILE) {
     errors.push(`成员最多 ${MAX_MEMBERS_PER_PROFILE} 个`);
@@ -79,21 +80,21 @@ export function validateProfile(
   const counts = countByRole(members);
   // Exactly one person, and it is first.
   if (counts['person'] !== 1) {
-    errors.push('组队必须恰好有一个 Person');
+    errors.push(`组队需要一位${TEAM_ROLE_DISPLAY_NAME.person}`);
   }
   if (members[0]?.baseRole !== 'person') {
-    errors.push('Person 必须排在第一位');
+    errors.push(`${TEAM_ROLE_DISPLAY_NAME.person}必须排在第一位`);
   }
   for (const role of ['architect', 'reviewer', 'verifier'] as const) {
     const n = counts[role] ?? 0;
-    if (n > 1) errors.push(`${role} 最多 1 个`);
+    if (n > 1) errors.push(`${TEAM_ROLE_DISPLAY_NAME[role]}最多 1 位`);
   }
   const workers = counts['worker'] ?? 0;
   if (workers > MAX_WORKERS_PER_PROFILE) {
-    errors.push(`Worker 最多 ${MAX_WORKERS_PER_PROFILE} 个`);
+    errors.push(`${TEAM_ROLE_DISPLAY_NAME.worker}最多 ${MAX_WORKERS_PER_PROFILE} 位`);
   }
   if (workers === 0 && options.allowNoWorker !== true) {
-    errors.push('需要一个 Worker，或改用只审模板');
+    errors.push(`需要一位${TEAM_ROLE_DISPLAY_NAME.worker}，或改用只审模板`);
   }
 
   for (const m of members) {

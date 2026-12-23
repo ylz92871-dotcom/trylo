@@ -13,6 +13,7 @@ import { mergeUsage } from "../ports/provider.js";
 import { classifyBudgetRejection, type BudgetRejection } from "./budget-recovery.js";
 import type { MethodChannel } from "./method-channel.js";
 import { providerEventToInput } from "./provider-input.js";
+import { captureRateLimitRecovery } from "./rate-limit-recovery.js";
 import { transcriptToMessages } from "./transcript-messages.js";
 import {
   applyReasoningBlock,
@@ -54,11 +55,9 @@ export type StreamObservation = {
   readonly sawFinish: boolean;
   readonly sawError: boolean;
   readonly sawUnknown: boolean;
-  /**
-   * The provider's own budget refusal, when this stream carried one
-   * (WP09.3/L06). Absent for every other failure shape.
-   */
+  /** The provider's own budget refusal, when this stream carried one (WP09.3/L06). */
   readonly budgetRejection?: BudgetRejection;
+  readonly rateLimitRecovery?: StreamAccumulator["rateLimitRecovery"];
   /**
    * Whether the stream ever reached `stream_start` — i.e. the model accepted
    * this request. The loop reads exactly this to decide whether a method slot was
@@ -196,6 +195,7 @@ export async function consumeProviderStream(context: StreamContext): Promise<Str
     sawUnknown: acc.sawUnknown,
     sawStreamStart: acc.sawStreamStart,
     ...(acc.budgetRejection === undefined ? {} : { budgetRejection: acc.budgetRejection }),
+    ...(acc.rateLimitRecovery === undefined ? {} : { rateLimitRecovery: acc.rateLimitRecovery }),
   };
 }
 
@@ -356,6 +356,7 @@ function applyEvent(
           acc.budgetRejection = classified;
         }
       }
+      captureRateLimitRecovery(acc, event);
       return;
     case "raw_unknown":
       acc.sawUnknown = true;

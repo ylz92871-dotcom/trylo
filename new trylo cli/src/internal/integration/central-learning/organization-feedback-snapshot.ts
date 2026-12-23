@@ -4,7 +4,7 @@ import { readOrganizationRecords } from "../../learning/central/organization/rec
 import { isOrganizationRecordContentSafe, type CentralOrganizationOptions, type createCentralOrganizationService } from "./organization-service.js";
 import { projectOrganizationDomainFeedback } from "./organization-feedback-sources.js";
 import { buildOrganizationDecisionRelationIndex } from "./organization-feedback-relations.js";
-import { organizationFeedbackQueue, type OrganizationFeedbackSelection } from "./organization-feedback-queue.js";
+import { organizationFeedbackNavigation, organizationFeedbackQueue, type OrganizationFeedbackSelection } from "./organization-feedback-queue.js";
 import { readOrganizationProductionEvidence } from "./organization-feedback-production-evidence.js";
 
 class RefreshStopped extends Error {}
@@ -44,7 +44,8 @@ export function createOrganizationFeedbackSnapshotReader(options: CentralOrganiz
       }
 
       const completed = readCentralRuntimeCompletedIndex(loaded.state.rewardV2Facts ?? [], options.scope, loaded.state.sequence);
-      const wantedReferences = new Set([...(input.decisionRefs ?? []), ...(input.issueRefs ?? []), ...(input.sourceRefs ?? [])]);
+      const navigation = organizationFeedbackNavigation(loaded.state, options.scope, options.workspaceId, input);
+      const wantedReferences = new Set([...(input.decisionRefs ?? []), ...(input.issueRefs ?? []), ...(input.sourceRefs ?? []), ...navigation.recovered]);
 
       for (const decision of view.decisions) if (wantedReferences.has(decision.value.decisionRef)) {
         for (const ref of decision.value.stageRefs) wantedReferences.add(ref);
@@ -52,7 +53,7 @@ export function createOrganizationFeedbackSnapshotReader(options: CentralOrganiz
 
       const productions = await readOrganizationProductionEvidence(loaded.state, { boardRoot: options.boardRoot,
         scope: options.scope, workspaceId: options.workspaceId, check, wantedReferences }, completed);
-      const queue = organizationFeedbackQueue({ board: loaded.state, view, selection: input,
+      const queue = organizationFeedbackQueue({ board: loaded.state, view, selection: input, navigation,
         workspaceId: options.workspaceId,
         relations: buildOrganizationDecisionRelationIndex(loaded.state, view, { completed, productions }), project, check,
         ...(options.secrets === undefined ? {} : { secrets: options.secrets }) });

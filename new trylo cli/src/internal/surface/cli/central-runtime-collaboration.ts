@@ -2,12 +2,12 @@ import path from "node:path";
 import { createWorkspaceSandbox } from "../../adapters/sandbox/index.js";
 import { createCentralCollaborationExecution } from "../../integration/central-learning/collaboration.js";
 import type { CentralLearningExecutionPort } from "../../integration/central-learning/contracts.js";
-import { collaborationSourceCondition } from "../../learning/agent/subsystems/collaboration/control/index.js";
 import type { CentralLearningContextReader } from "../../learning/control/source-context.js";
 import { createPermissionGrantCache } from "../../loop/permission-grants.js";
 import type { ProviderPort } from "../../ports/provider.js";
 import type { ToolPort } from "../../ports/tools.js";
 import { createPersonalAgentRuntime, type PersonalAgentRuntime } from "./collaboration-personal-agent-wiring.js";
+import { readHistoricalCollaborationTeam } from "./collaboration-source-team.js";
 import type { CliContext } from "./context.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { createDenyAllPermission } from "./permission.js";
@@ -55,6 +55,8 @@ export function createCentralRuntimeCollaboration(options: CentralRuntimeCollabo
     turnId: ctx.newId("central-collaboration-runtime"), now: ctx.now,
     newOwnerId: () => ctx.newId("central-collaboration-owner"),
     warn: reason => ctx.stderr(`warning: ${reason}\n`),
+    historicalSourceTeam: issue => readHistoricalCollaborationTeam({ scope: options.scope, readFile: ctx.readFile,
+      ...(ctx.realPath === undefined ? {} : { realPath: ctx.realPath }) }, issue),
     provider: options.provider, learningProvider: options.provider, model: options.model,
     ...(options.maxOutputTokens === undefined ? {} : { learningMaxOutputTokens: options.maxOutputTokens }),
     tools, workspaceTools: tools, toolSelectionCeiling: [],
@@ -64,9 +66,7 @@ export function createCentralRuntimeCollaboration(options: CentralRuntimeCollabo
   const port = createCentralCollaborationExecution({
     boardRoot: options.boardRoot, scope: options.scope, enabled, control: runtime.control,
     admitSource: runtime.admitLearningSource,
-    // Historical reports survive their task. No current team is mounted here,
-    // so the original projection keeps its structure and purpose unknown.
-    sourceCondition: issue => collaborationSourceCondition(issue), modelRef: options.modelRef,
+    sourceCondition: runtime.sourceCondition, modelRef: options.modelRef,
     ...(options.contextForIssue === undefined ? {} : { contextForIssue: options.contextForIssue }),
   });
 

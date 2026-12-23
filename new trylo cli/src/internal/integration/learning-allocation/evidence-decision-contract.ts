@@ -4,6 +4,7 @@ import type { CentralDecisionResult } from "../../learning/control/decision/deci
 import type { LearningAllocationBasis } from "../../learning/control/allocation-contract.js";
 import type { CentralTimingTarget, CentralTimingFee } from "../../learning/control/decision/timing-contract.js";
 import type { CentralResponseDiscoveryBinding, CentralResponseDiscoveryResult } from "./response-discovery.js";
+import type { CentralResponseEvidence } from "./response-evidence.js";
 import type { CentralResponseContextBinding } from "./response-context.js";
 import type { CentralEconomicNegativeEvidence, CentralConditionalResponseDiagnostic } from "./economic-evidence.js";
 
@@ -38,8 +39,9 @@ type ValuedDecision = Extract<CentralDecisionResult, { status: "decided" }>;
 
 type PursuitDecision = Extract<CentralPursuitResult, { status: "decided" }>;
 
-export type CentralLearningEvidenceResult = { readonly status: "rejected"; readonly reason: string }
-  | CentralLearningDispatchDecision & { readonly mode: "economic_response"; readonly valuation: ValuedDecision;
+type Rejection = { readonly status: "rejected"; readonly reason: string };
+
+type Selection = CentralLearningDispatchDecision & { readonly mode: "economic_response"; readonly valuation: ValuedDecision;
       readonly discovery: Extract<CentralResponseDiscoveryResult, { status: "ready" }>; readonly sourceRefs: readonly string[];
       readonly conditionalResponses: readonly CentralConditionalResponseDiagnostic[] }
   | CentralLearningDispatchDecision & { readonly mode: "stage_objective_pursuit"; readonly valuation: PursuitDecision;
@@ -49,3 +51,6 @@ export type CentralLearningEvidenceResult = { readonly status: "rejected"; reado
 
 export type CentralEconomicCandidateInput = { readonly original: CentralPursuitCandidate;
   readonly binding: CentralEconomicStageBinding | undefined };
+
+export type CentralLearningSelection = Rejection | Selection;
+export type CentralLearningEvidenceResult = Rejection | Selection & { readonly responseEvidence: readonly CentralResponseEvidence[] };

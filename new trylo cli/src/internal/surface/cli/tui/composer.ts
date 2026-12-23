@@ -9,6 +9,8 @@ import { createActionDispatch } from "./composer-actions.js";
 import { createChoice } from "./choice.js";
 import { createCommandMenu } from "./composer-commands.js";
 import { createComposerScreen } from "./composer-screen.js";
+import { choiceLayout, promptLayout, submittedRows, type PromptContext } from "./prompt-layout.js";
+import { noPaint } from "./theme.js";
 import { applyComposerKey } from "./composer-key.js";
 import { type ComposerOptions, type Composer } from "./composer-contract.js";
 export type { ComposerIo, ComposerKeys, ComposerInterrupt, ComposerOptions, Composer } from "./composer-contract.js";
@@ -23,6 +25,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const buf = createComposerBuffer();
 
   let prompt = "";
+  let context: PromptContext | undefined;
+  const paint = io.paint ?? noPaint;
+  const size = () => ({ columns: io.columns(), rows: io.rows?.() ?? 24 });
   /** The prompt's own waiter, when one is composing. */
   let composing: ((line: string | undefined) => void) | undefined;
   let onCaptureLine: ((line: string) => void) | undefined;
@@ -30,7 +35,7 @@ export function createComposer(options: ComposerOptions): Composer {
   let stopped = false;
   let loans = 0;
   let cancelFlush: (() => void) | undefined;
-  const screen = createComposerScreen(io);
+  const screen = options.screen ?? createComposerScreen(io);
   const commandMenu = createCommandMenu();
   let panel: { readonly model: ReturnType<typeof createChoice>; readonly resolve: (id: string | undefined) => void } | undefined;
   const schedule = options.schedule ?? scheduleFlush;
@@ -47,8 +52,8 @@ export function createComposer(options: ComposerOptions): Composer {
     }
 
     if (panel !== undefined) {
-      const rows = panel.model.rows(io.columns());
-      screen.draw(rows, rows.length - 1, 0);
+      const layout = choiceLayout(panel.model, size(), paint, screen.isEmpty());
+      screen.draw(layout.rows, layout.cursorRow, layout.cursorColumn);
       return;
     }
 
@@ -58,9 +63,12 @@ export function createComposer(options: ComposerOptions): Composer {
     }
 
     const view: ComposerView = { text: buf.text(), cursor: buf.cursor(), prompt, footer: hist.footer() };
-    const composed = renderComposer(view, io.columns());
-
-    screen.draw([...composed.rows, ...commandMenu.rows(buf.text(), io.columns())], composed.cursorRow, composed.cursorColumn);
+    const composed = context === undefined
+      ? renderComposer(view, io.columns())
+      : promptLayout(view, context, size(), paint, commandMenu);
+    const extra = context === undefined ? commandMenu.rows(buf.text(), io.columns()) : [];
+    screen.draw([...composed.rows, ...extra], composed.cursorRow, composed.cursorColumn,
+      context?.kind === "conversation" ? 0 : undefined);
   };
 
   const hist = createComposerHistory({
@@ -82,7 +90,18 @@ export function createComposer(options: ComposerOptions): Composer {
     // so echo what is there before sending it — a submission that appears on
     // screen only as its answer would be a submission nobody saw.
     commandMenu.hide(buf.text());
-    draw();
+    // During a turn the painter owns the caret, including the follow-up field.
+    // Clearing or resetting it here would start the next frame halfway down the old one.
+    if (live()) {
+      if (context === undefined) {
+        draw();
+        io.write("\r\n");
+        screen.reset();
+      } else {
+        screen.clear();
+        screen.commit(submittedRows(buf.text(), io.columns(), paint));
+      }
+    }
     const expanded = buf.expandPlaceholders(buf.text()).replace(/\n$/, "");
 
     buf.clear();
@@ -93,9 +112,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
     composing = undefined;
 
-    if (resolve !== undefined || onCaptureLine === undefined) io.write("\r\n");
-
-    screen.reset();
+    context = undefined;
 
     if (resolve !== undefined) {
       resolve(expanded);
@@ -123,6 +140,7 @@ export function createComposer(options: ComposerOptions): Composer {
     now,
   });
 
+  keys.onResize?.(draw);
   keys.start((chunk) => {
     if (stopped || loans > 0) {
       return;
@@ -134,6 +152,8 @@ export function createComposer(options: ComposerOptions): Composer {
     cancelFlush = undefined;
 
     for (const event of decoder.push(chunk)) {
+      if (event.kind !== "ctrl" || event.name !== "c" || panel !== undefined) options.onOrdinaryKey?.();
+
       if (panel !== undefined) {
         const step = panel.model.key(event);
         if (step.kind === "done") {
@@ -217,7 +237,8 @@ export function createComposer(options: ComposerOptions): Composer {
     const action = options.onInterrupt?.() ?? { kind: "none" as const };
     if (action.kind === "clear_input") {
       buf.clear();
-      io.write(`\r\n${action.note}\n`);
+      screen.clear();
+      screen.commit(`${action.note}\n`);
       draw();
     }
   };
@@ -229,7 +250,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
 
     const edited = await borrowTerminalDuring(async () => {
-      io.write("\r\n");
+      if (live()) screen.clear();
       return edit(buf.expandPlaceholders(buf.text()));
     });
     if (edited !== undefined) {
@@ -242,7 +263,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   return {
     captureView: () => onCaptureLine === undefined ? undefined : {
-      text: buf.text(), cursor: buf.cursor(), prompt: "追加 › ", footer: "Enter 追加到本轮 · 未及时送达的消息会进入下一轮",
+      text: buf.text(), cursor: buf.cursor(), prompt: "追加 › ", footer: hist.footer(),
     },
 
     choose(request) {
@@ -257,8 +278,9 @@ export function createComposer(options: ComposerOptions): Composer {
       });
     },
 
-    compose(nextPrompt) {
+    compose(nextPrompt, nextContext) {
       prompt = nextPrompt ?? "";
+      context = nextContext;
 
       if (eof) {
         return Promise.resolve(undefined);
@@ -332,6 +354,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (event.name === "d") {
       if (buf.text().length === 0) {
         eof = true;
+        if (live()) screen.clear();
         endCompose(undefined);
       }
       return true;

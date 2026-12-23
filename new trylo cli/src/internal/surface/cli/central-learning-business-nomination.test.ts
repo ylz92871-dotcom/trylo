@@ -20,6 +20,7 @@ import { methodBoardRoot } from "./learning-sink.js";
 const unavailable = () => new CentralLearningNominationUnavailable("tool", "tool_learning_source_unavailable");
 const isUnavailable = (error: unknown) => error instanceof CentralLearningNominationUnavailable
   && error.domain === "tool" && error.reason === "tool_learning_source_unavailable";
+const businessSource = { sessionId: "business-nomination", turnId: "business-turn" };
 
 async function fixture(t: TestContext, options: { readonly independent?: boolean; readonly failure?: () => Error;
   readonly signal?: AbortSignal; readonly onlyIssueId?: string } = {}) {
@@ -102,7 +103,7 @@ test("normal independent hooks and actual PA request preparation leave global no
   assert.equal(h.requests.length, 1);
   const terminal = JSON.stringify(result.state);
 
-  await h.runtime.afterTask(signal);
+  await h.runtime.afterTask(businessSource, signal);
   assert.equal(JSON.stringify(result.state), terminal);
   assert.equal(h.inspections(), 1, "the real PA wrapper must inspect the current persisted resources");
   await h.runtime.beforeInspect();
@@ -116,7 +117,7 @@ test("explicit learning hooks retain typed nomination failures and onlyIssue kee
 
   await assert.rejects(explicit.runtime.beforeInspect(), isUnavailable);
   await assert.rejects(explicit.runtime.beforeTask(explicit.provider, signal), isUnavailable);
-  await assert.rejects(explicit.runtime.afterTask(signal), isUnavailable);
+  await assert.rejects(explicit.runtime.afterTask(businessSource, signal), isUnavailable);
   assert.equal(explicit.nominations(), 3);
   assert.equal(explicit.requests.length, 0);
   assert.equal(explicit.warnings.some(text => text.includes("central_learning_nomination_unavailable")), false);
@@ -124,7 +125,7 @@ test("explicit learning hooks retain typed nomination failures and onlyIssue kee
 
   await selected.runtime.beforeInspect();
   await selected.runtime.beforeTask(selected.provider, signal);
-  await selected.runtime.afterTask(signal);
+  await selected.runtime.afterTask(businessSource, signal);
   assert.equal(selected.nominations(), 0, "the explicit onlyIssue controller already excludes all unrelated source nomination");
 });
 

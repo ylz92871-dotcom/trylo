@@ -15,21 +15,18 @@ import { openRegistryHarness, issueAgentMethodReceipt } from "../../../../../int
 export const productionTestTime = "2026-10-31T00:00:00.000Z";
 
 /** TEST ONLY shape fixtures: these records prove wiring, never native production verification. */
-export async function seedToolProduction(t: TestContext) {
-  const base = testScratchPath("tool-production-tests");
-  await mkdir(base, { recursive: true });
-  const root = await mkdtemp(path.join(base, "case-"));
-  assert.equal(path.dirname(root), base);
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const harness = await openRegistryHarness();
-  t.after(harness.close);
+export async function seedToolProduction(t: TestContext, inventory?: { readonly root: string;
+  readonly harness: Awaited<ReturnType<typeof openRegistryHarness>>; readonly identity: string },
+  inputSchema: ToolEvolutionArtifact["candidate"]["inputSchema"] = { type: "number" }) {
+  const { root, harness } = inventory ?? await createProductionFixtureStores(t);
+  const identity = inventory?.identity ?? "double";
   const request: ToolEvolutionArtifact["request"] = { schemaVersion: 1, requestId: "test-training", scope: "test", capability: "double", operation: "create", evidence: [
     { sampleId: "s1", role: "source", input: 2, expected: { kind: "value", value: 4 } },
     { sampleId: "s2", role: "source", input: 3, expected: { kind: "value", value: 6 } },
     { sampleId: "v", role: "variation", input: 4, expected: { kind: "value", value: 8 } },
     { sampleId: "n", role: "counterexample", input: null, expected: { kind: "error", code: "invalid_input" } },
   ] };
-  const candidate: ToolEvolutionArtifact["candidate"] = { identity: "double", description: "TEST ONLY double", source: "module.exports = input => input * 2;", inputSchema: { type: "number" }, mastery: { whenToUse: ["Double a number"], preconditions: [], pitfalls: [] } };
+  const candidate: ToolEvolutionArtifact["candidate"] = { identity, description: "TEST ONLY double", source: "module.exports = input => input * 2;", inputSchema, mastery: { whenToUse: ["Double a number"], preconditions: [], pitfalls: [] } };
   const artifact: ToolEvolutionArtifact = { schemaVersion: 1, candidate, request, generatedAt: productionTestTime,
     verification: { verdict: "pass", candidateHash: contentHashOf(candidate), samplesHash: contentHashOf(request.evidence),
       checks: request.evidence.map(row => ({ sampleId: row.sampleId, role: row.role, outcome: "passed", detail: "TEST ONLY" })) } };
@@ -40,7 +37,8 @@ export async function seedToolProduction(t: TestContext) {
   assert.ok(created.ok);
   const saved = await saveToolProductionPlan(root, created.plan, productionTestTime);
   assert.ok(saved.ok);
-  const record: ValidationRecord = { validationId: "test-only-checks", packageVersionId: created.versionId, actor: "verifier", verdict: "pass",
+  const record: ValidationRecord = { validationId: inventory === undefined ? "test-only-checks" : `test-only-checks:${identity}`,
+    packageVersionId: created.versionId, actor: "verifier", verdict: "pass",
     stages: VALIDATION_STAGE_ORDER.map(stage => ({ stage, passed: true, detail: "TEST ONLY contract wiring" })) };
   const selection = { boardRoot: root, versionId: created.versionId, workspaceId: created.plan.workspaceId, authority: { verify: harness.registry.verify } };
   const issue = (overrides: Parameters<typeof issueAgentMethodReceipt>[2] = {}) => issueAgentMethodReceipt(harness, record,
@@ -53,4 +51,15 @@ export async function seedToolProduction(t: TestContext) {
   };
 
   return { root, harness, origin, plan: created.plan, record, selection, issue, admit };
+}
+
+async function createProductionFixtureStores(t: TestContext) {
+  const base = testScratchPath("tool-production-tests");
+  await mkdir(base, { recursive: true });
+  const root = await mkdtemp(path.join(base, "case-"));
+  assert.equal(path.dirname(root), base);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const harness = await openRegistryHarness();
+  t.after(harness.close);
+  return { root, harness };
 }

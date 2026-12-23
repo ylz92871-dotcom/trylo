@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import contextvars
+import hashlib
 import importlib.util
 import json
 import os
@@ -23,6 +24,38 @@ from view_transport import require_view_max_bytes, view_reply_fits
 
 
 _REVISION_ACTIONS = frozenset({"create", "edit", "patch", "write_file", "remove_file"})
+
+
+def _revision_path(action: str, args: dict[str, Any]) -> Path:
+    # edit always rewrites the main document. Path also folds ./ and Windows case.
+    return Path("SKILL.md" if action == "edit" else args.get("file_path") or "SKILL.md")
+
+
+def _revision_collision(action: str, args: dict[str, Any], pending: dict[str, Any]) -> str | None:
+    """Compare the native mutation, ignoring unrelated optional MCP fields."""
+    prior = pending.get("action")
+    if not isinstance(prior, str) or prior not in _REVISION_ACTIONS or prior == "create":
+        return None
+    if _revision_path(prior, pending) != _revision_path(action, args):
+        return None
+    if action == prior == "patch":
+        # Separate anchors on the same file are independently approvable.
+        if args["old_string"] != pending.get("old_string"):
+            return None
+        duplicate = (args["new_string"] == pending.get("new_string")
+                     and args.get("replace_all", False) == pending.get("replace_all", False))
+    else:
+        # A whole-file replacement or removal competes with any patch on it.
+        duplicate = action == prior and (
+            action == "remove_file"
+            or action == "edit" and args["content"] == pending.get("content")
+            or action == "write_file" and args["file_content"] == pending.get("file_content")
+        )
+    return "HERMES_REVIEW_DUPLICATE_PENDING" if duplicate else "HERMES_REVIEW_CONFLICT_PENDING"
+
+
+def _digest(content: str) -> bytes:
+    return hashlib.sha256(content.encode("utf-8")).digest()
 
 
 class ReviewTools:
@@ -50,6 +83,7 @@ class ReviewTools:
                           if mode == "implicit" or review_origin == "central_research" else "assistant_tool")
         self._context.run(native._reset_background_review_read_marks)
         self._created_pending: set[str] = set()
+        self._reviewed: dict[Path, bytes] = {}
 
     def view(self, name: str, file_path: str | None = None) -> str:
         # Upstream marks the path while reading. Retain that mark only when
@@ -75,7 +109,20 @@ class ReviewTools:
                 "HERMES_REVIEW_VIEW_TOO_LARGE: full skill content exceeds the review tool limit; "
                 "the target has not been admitted as read"
             )
+        if not parsed.get("is_binary"):
+            self._remember_view(name, file_path, parsed)
         return result
+
+    def _remember_view(self, name: str, file_path: str | None, reply: dict[str, Any]) -> None:
+        # Bind only the text actually returned, never a later filesystem read.
+        directory = reply.get("skill_dir")
+        if file_path:
+            skill = self._native._find_skill(name)
+            directory = skill["path"] if skill else None
+        if directory:
+            target = Path(directory) / (file_path or "SKILL.md")
+            if self._context.run(self._native._background_review_has_read, target):
+                self._reviewed[target.resolve()] = _digest(reply["content"])
 
     def manage(self, action: str, name: str, **kwargs: Any) -> str:
         if action not in _REVISION_ACTIONS:
@@ -89,14 +136,12 @@ class ReviewTools:
         guard = self._native._background_review_preflight(action, name)
         if guard is not None:
             return json.dumps(guard, ensure_ascii=False)
-        if action == "create":
-            guard = self._pending_create_guard(name)
-            if guard is not None:
-                return json.dumps(guard, ensure_ascii=False)
         error = self._validate_proposal(action, name, kwargs)
         if error is not None:
             return self._server.err(error)
         guard = self._read_guard(action, name, kwargs.get("file_path"))
+        if guard is None:
+            guard = self._pending_guard(action, name, kwargs)
         if guard is not None:
             return json.dumps(guard, ensure_ascii=False)
         # Called by legacy skill_propose after its fail-closed approval check.
@@ -119,9 +164,8 @@ class ReviewTools:
             self._created_pending.add(name)
         return result
 
-    def _pending_create_guard(self, name: str) -> dict[str, Any] | None:
-        # This prevents sequential reviews from re-proposing the same unapproved
-        # create. Native read-then-stage is not a cross-process atomic name lock.
+    def _pending_guard(self, action: str, name: str, args: dict[str, Any]) -> dict[str, Any] | None:
+        # Native read-then-stage prevents sequential duplication, not cross-process races.
         try:
             pending = self._server._wa.list_pending("skills")
         except Exception:
@@ -130,10 +174,18 @@ class ReviewTools:
             return {"success": False, "code": "HERMES_REVIEW_PENDING_UNAVAILABLE", "error": "Native skill proposals did not return a list"}
         for item in pending:
             payload = item.get("payload") if isinstance(item, dict) else None
-            if isinstance(payload, dict) and payload.get("action") == "create" and payload.get("name") == name:
+            if not isinstance(payload, dict) or payload.get("name") != name:
+                continue
+            if action == "create" and payload.get("action") == "create":
                 return {"success": False, "code": "HERMES_REVIEW_CREATE_PENDING",
                     "error": "A create proposal for this skill is awaiting approval; resolve it before proposing another create",
                     "existingPendingId": item.get("id")}
+            if action != "create":
+                collision = _revision_collision(action, args, payload)
+                if collision:
+                    return {"success": False, "code": collision, "existingPendingId": item.get("id"),
+                        "error": "This target already has an identical or conflicting pending revision. "
+                                 "Leave it for review and continue with independent changes."}
         return None
 
     def _validate_proposal(self, action: str, name: str, args: dict[str, Any]) -> str | None:
@@ -143,8 +195,8 @@ class ReviewTools:
         if error:
             return error
         existing = native._find_skill(name)
-        if action == "create" and (existing or name in self._created_pending):
-            return "A skill or a create proposal with this name already exists; revise the existing skill."
+        if action == "create" and existing:
+            return "A skill with this name already exists; revise the existing skill."
         if action != "create" and not existing:
             if action != "write_file" or name not in self._created_pending:
                 return "Skill does not exist. Approve its create proposal before patching or removing files."
@@ -203,9 +255,21 @@ class ReviewTools:
                 return {"success": False, "error": error}
             assert target is not None
             label = file_path
-        if action == "write_file" and not target.exists():
+        reviewed = self._reviewed.get(target.resolve())
+        if action == "write_file" and not target.exists() and reviewed is None:
             return None
-        return self._native._background_review_read_before_write_guard(name, target, action, label)
+        guard = self._native._background_review_read_before_write_guard(name, target, action, label)
+        if guard is not None or not self._native._background_review_has_read(target):
+            # Foreground /learn retains its original user-directed semantics.
+            return guard
+        try:
+            if reviewed == _digest(target.read_text(encoding="utf-8")):
+                return None
+        except (OSError, UnicodeError):
+            return {"success": False, "code": "HERMES_REVIEW_TARGET_UNAVAILABLE",
+                    "error": "The reviewed file is no longer readable. Check the target before proposing a revision."}
+        return {"success": False, "code": "HERMES_REVIEW_TARGET_CHANGED", "_read_before_write_required": True,
+                "error": "The target changed after the review read. Use skill_view on the current file and reconsider this revision."}
 
 
 def install_learning_guards(server: ModuleType, mode: str = "implicit", max_view_bytes: int | None = None,

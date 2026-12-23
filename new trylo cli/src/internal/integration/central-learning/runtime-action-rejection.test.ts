@@ -118,6 +118,23 @@ test("unknown, correction, foreign or unproven compiler failures never become an
     async lookupMaterial() { throw new Error("original_archive_io_unconfirmed"); } }), /original_archive_io_unconfirmed/);
 });
 
+test("a judgment grounding refusal needs its durable operation and reported charge, without invented diagnostic fields", async () => {
+  const reason = "central_judgment_context_not_business_grounding";
+  const refusal = (body: Record<string, unknown>) => ({ ...body, reason });
+  const archived = fixture({ archived: true, versioned: true, body: refusal });
+  const selected = await readCentralActionRejection(archived.input);
+
+  assert.equal(selected?.reason, reason);
+  assert.equal(selected?.reservationId, archived.reservationId);
+  assert.deepEqual(archived.reads, [{ ref: archived.block.ref, factRef: archived.first.id }]);
+  assert.equal(Object.hasOwn(selected!, "semanticRejection"), false);
+
+  const unproven = [fixture({ body: refusal, usage: { kind: "unknown", reason: "No original charge was confirmed" } }),
+    fixture({ body: refusal, ownerId: "budget:unrelated" }), fixture({ body: body => ({ ...refusal(body), semanticRejection: {
+      schemaVersion: 1, field: "/checkpoint", expected: ["checkpoint"], actual: "unknown", cause: "checkpoint_missing" } }) })];
+  for (const f of unproven) assert.equal(await readCentralActionRejection(f.input), undefined);
+});
+
 test("a compacted correction fence does not hide an older unused original rejection", async () => {
   const older = fixture({ operationId: "thought:older-unused", body: body => ({ ...body,
     reason: "central_derived_intent_citation_unread_or_not_unique" }) });

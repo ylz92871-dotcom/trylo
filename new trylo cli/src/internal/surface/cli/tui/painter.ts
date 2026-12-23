@@ -1,8 +1,10 @@
 import { displayWidth, renderTurnBody } from "./frame.js";
-import { renderComposer } from "./composer-view.js";
-import type { TuiIo } from "./io.js";
+import { promptLayout } from "./prompt-layout.js";
+import { createComposerScreen } from "./composer-screen.js";
+import { bodyGeometry, type TuiIo } from "./io.js";
 import type { TuiState } from "./state.js";
 import { noPaint, stripAnsi, type TuiPaint } from "./theme.js";
+import { railWidth, withProgressRail } from "./work-progress.js";
 import { fitText } from "./text.js";
 
 /**
@@ -58,38 +60,75 @@ export function createPainter(io: TuiIo, before: number, paint: TuiPaint = noPai
   // screen nobody assumes has hung.
   let tick = 0;
 
-  const draw = (state: TuiState, withStatus: boolean): void => {
-    tick += 1;
-    const width = io.size().columns;
-    const input = withStatus ? io.captureView?.() : undefined;
-    const inputRows = input === undefined ? [] : renderComposer(input, width).rows.slice(-5);
-    const room = Math.max(3, io.size().rows - inputRows.length - 3);
+  const screen = io.screen ?? createComposerScreen({
+    write: io.write, columns: () => io.size().columns, rows: () => io.size().rows,
+  });
 
+  const clear = (): void => {
+    if (io.captureView !== undefined) {
+      screen.clear();
+      return;
+    }
+
+    const { columns, rows } = io.size();
     if (painted > 0) {
-      painted = previousRows.reduce((count, row) => count + Math.max(1, Math.ceil(displayWidth(stripAnsi(row)) / Math.max(1, width))), 0);
-      io.write(`\x1b[${painted}A`);
+      painted = previousRows.reduce((count, row) => count + Math.max(1, Math.ceil(displayWidth(stripAnsi(row)) / Math.max(1, columns))), 0);
+      io.write("\x1b[" + Math.min(painted, Math.max(1, rows - 1)) + "A");
     }
 
     io.write("\x1b[J");
-    // Completed text can enter native scrollback. Open reasoning may still be
-    // folded, and a streaming message may be reformatted, so neither is committed.
-    const stableEnd = state.reasoning?.from ?? state.lines.length;
-    const stable = renderTurnBody({ ...state, lines: state.lines.slice(0, stableEnd), pending: undefined }, from, width, false, paint, tick);
-    if (withStatus && stable.length > 0 && stable.split("\n").length > room) {
-      io.write(`${stable}\n`);
+    previousRows = [];
+    painted = 0;
+  };
+
+  const draw = (state: TuiState, withStatus: boolean): void => {
+    tick += 1;
+    const size = io.size();
+    const input = withStatus ? io.captureView?.() : undefined;
+    const rail = input ? railWidth(state, size) : 0;
+    const prompt = input === undefined ? undefined : promptLayout(
+      input, { kind: "capture", state, tick, rail: rail > 0 }, { columns: size.columns, rows: Math.min(8, Math.ceil(size.rows / 2)) }, paint,
+    );
+    const room = Math.max(1, size.rows - (prompt?.rows.length ?? 0) - 2);
+    const { width, indent } = bodyGeometry(io, rail);
+    const content = (source: TuiState, bar: boolean) => {
+      const body = renderTurnBody(source, from, width, bar, paint, tick, io.captureView ? "conversation" : "inline");
+      return body === "" ? [] : body.split("\n").map(row => indent + row);
+    };
+
+    // Never leave a spinner in scrollback. A parallel tool may finish after a long reply.
+    let stableEnd = state.reasoning?.from ?? state.lines.length;
+    if (state.toolsInFlight.size) {
+      for (let i = state.lines.length - 1; i >= from; i -= 1) {
+        const tool = state.lines[i]?.tool;
+        if (tool?.kind === "request" && state.toolsInFlight.has(tool.id)) stableEnd = Math.min(stableEnd, i);
+      }
+    }
+    const stable = withStatus ? content({
+      ...state, lines: state.lines.slice(0, stableEnd), pending: undefined,
+    }, false) : [];
+    if (stable.length > room) {
+      clear();
+      io.write(stable.join("\n") + "\n");
       from = stableEnd;
     }
 
-    const turnBody = renderTurnBody(state, from, width, withStatus, paint, tick);
-    const rows = turnBody.split("\n");
+    const rows = content(state, withStatus && !prompt);
     const visible = withStatus && rows.length > room
-      ? [fitText("… 正在生成，完成后保留完整内容", width - 1), ...rows.slice(-(room - 1))]
+      ? [fitText("… 正在生成，完成后保留完整内容", width - 1), ...rows.slice(1 - room)].slice(-room)
       : rows;
-    const body = [...visible, ...inputRows].join("\n");
 
-    io.write(`${body}\n`);
-    painted = withStatus ? body.split("\n").length : 0;
-    previousRows = withStatus ? body.split("\n") : [];
+    if (prompt !== undefined) {
+      const displayed = withProgressRail(visible, state, size, room, paint);
+      const body = displayed.length > 0 ? [...displayed, ""] : [];
+      screen.draw([...body, ...prompt.rows], body.length + prompt.cursorRow, prompt.cursorColumn, body.length);
+      return;
+    }
+
+    clear();
+    io.write(visible.join("\n") + (io.screen && !withStatus ? "\n\n" : "\n"));
+    painted = withStatus ? visible.length : 0;
+    previousRows = withStatus ? visible : [];
   };
 
   return {
@@ -138,6 +177,7 @@ export function createPainter(io: TuiIo, before: number, paint: TuiPaint = noPai
     },
 
     pause() {
+      if (!paused && !closed && latest !== undefined) clear();
       paused = true;
       pending = false;
     },

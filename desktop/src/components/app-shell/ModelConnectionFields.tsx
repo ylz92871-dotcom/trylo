@@ -3,6 +3,8 @@ import { Eye, EyeOff } from 'lucide-react'
 import type { TryloSettings } from '../../settings/settings-store'
 import type { TestConnectionResult } from '../../host-adapter/test-connection'
 import { ReasoningEffortField } from './ReasoningEffortField'
+import { withModelReasoningEffort } from '../../settings/model-reasoning'
+import { contextModelKey } from '../../settings/context-window'
 
 export interface ModelConnectionFieldsProps {
   form: TryloSettings
@@ -54,7 +56,16 @@ export function ModelConnectionFields({
             />
           </label>
         </div>
-        <ReasoningEffortField form={form} onChange={value => onChange('reasoningEffort', value)} />
+        <ReasoningEffortField form={form} onChange={value => {
+          const identity = { ...form, poolModel: '' }
+          if (form.modelReasoningPreferences?.[contextModelKey(identity)] === undefined) {
+            onChange('reasoningEffort', value)
+            return
+          }
+          onChange('modelReasoningPreferences', withModelReasoningEffort(
+            form.modelReasoningPreferences, identity, value,
+          ))
+        }} />
       <div className="settings-modal__field">
         <label className="settings-modal__label" htmlFor="primary-api-host">服务地址</label>
           <input

@@ -2,16 +2,25 @@ import { createBoardReader } from "../../../../../adapters/learning-store/file-e
 import { decodeToolTaskFeedbackArtifact } from "../domain/evolution/task-feedback.js";
 import { enqueueToolLearningPlan, planForJob } from "./pipeline-queue.js";
 import { assetAvailable } from "./pipeline-assets.js";
-import { recordToolTaskFeedback } from "./tool-task-feedback.js";
+import { isToolFeedbackAsset, recordToolTaskDelivery, recordToolTaskFeedback, withdrawnToolFeedback, type ToolTaskDelivery } from "./tool-task-feedback.js";
 import type { BoardState } from "../../../../control/state.js";
 import type { ToolLearningPlan } from "../domain/evolution/pipeline.js";
 import { toolLearningParentFromBoard } from "./learning-parent.js";
 import { feedbackHandoffFromBoard, saveToolFeedbackHandoff } from "./feedback-handoff.js";
 import { selectToolFeedbackInquiry, toolFeedbackChangeKind } from "./feedback-inquiry.js";
+import { checkedToolDeliveries } from "./feedback-delivery.js";
 import type { ToolTaskFeedback } from "../domain/evolution/task-feedback.js";
 
 export async function recordAndScheduleToolTaskFeedback(boardRoot: string, raw: unknown, issuedAt: string) {
-  const saved = await recordToolTaskFeedback(boardRoot, raw, issuedAt);
+  return scheduleRecordedFeedback(boardRoot, await recordToolTaskFeedback(boardRoot, raw, issuedAt));
+}
+
+/** Same durable handoff as explicit feedback, without dispatch or additional execution authority. */
+export async function recordAndScheduleToolTaskDelivery(boardRoot: string, input: ToolTaskDelivery, issuedAt: string) {
+  return scheduleRecordedFeedback(boardRoot, await recordToolTaskDelivery(boardRoot, input, issuedAt));
+}
+
+async function scheduleRecordedFeedback(boardRoot: string, saved: Awaited<ReturnType<typeof recordToolTaskFeedback>>) {
   if (!saved.ok) return saved;
   // Separate commits let replay repair a lost handoff without running an external action twice.
   return { ...saved, learning: await scheduleToolTaskFeedback(boardRoot, saved.feedbackVersionId) };
@@ -54,16 +63,18 @@ export async function scheduleToolTaskFeedback(boardRoot: string, feedbackVersio
   return queued.state === "queued" ? { kind: "queued", jobId: queued.jobId } : { kind: "not_requested", reason: "already_scheduled" };
 }
 
-function planForFeedback(state: BoardState, feedbackVersionId: string, scope?: string): FeedbackLearningHandoff | {
+function planForFeedback(state: BoardState, feedbackVersionId: string, scope?: string, resolved = checkedToolDeliveries(state)): FeedbackLearningHandoff | {
   readonly kind: "plan"; readonly plan: ToolLearningPlan; readonly situation: string; readonly feedback: ToolTaskFeedback;
 } {
   const asset = state.assets.find(item => item.versionId === feedbackVersionId);
+  if (asset && withdrawnToolFeedback(state, asset)) return { kind: "not_requested", reason: "no_attributed_change" };
+
   const artifact = asset === undefined ? undefined : decodeToolTaskFeedbackArtifact(asset.content);
   if (asset === undefined || artifact === undefined || !assetAvailable(state, asset)) return { kind: "unavailable", code: "invalid_tool_feedback_asset" };
 
   const feedback = artifact.feedback;
   const change = toolFeedbackChangeKind(feedback);
-  if (change === undefined) return { kind: "not_requested", reason: "no_attributed_change" };
+  if (change === undefined || resolved(feedback)) return { kind: "not_requested", reason: "no_attributed_change" };
 
   const selected = toolLearningParentFromBoard(state, feedback.versionId);
   const parent = selected.ok ? selected.parent : undefined;
@@ -89,7 +100,8 @@ function pendingFeedbackJob(state: BoardState, next: ToolLearningPlan, situation
 
     const feedbackId = plan.trigger.proposalKey.slice("task-feedback:".length);
     const asset = state.assets.find(item => item.versionId === feedbackId);
-    const feedback = asset === undefined ? undefined : decodeToolTaskFeedbackArtifact(asset.content);
+    if (asset === undefined || withdrawnToolFeedback(state, asset)) continue;
+    const feedback = decodeToolTaskFeedbackArtifact(asset.content);
     if (feedback?.feedback.situation === situation && feedback.feedback.versionId === sourceVersionId) return job.jobId;
   }
   return undefined;
@@ -107,16 +119,16 @@ export async function resumeToolFeedbackLearning(boardRoot: string, scope: strin
   const loaded = await createBoardReader(boardRoot).load();
   if (!loaded.ok) return { ok: false as const, code: loaded.reason, message: loaded.detail };
 
-  const assets = loaded.state.assets.filter(asset => asset.kind === "workflow" && typeof asset.content === "object" && asset.content !== null
-    && "type" in asset.content && asset.content.type === "tool_task_feedback");
+  const assets = loaded.state.assets.filter(isToolFeedbackAsset);
   if (assets.length > 4096) return { ok: false as const, code: "tool_feedback_capacity", message: "feedback recovery requires bounded archive maintenance" };
 
   const jobIds = new Set<string>();
+  const resolved = checkedToolDeliveries(loaded.state);
   const failures: { readonly feedbackVersionId: string; readonly code: string }[] = [];
   let enqueues = 0;
 
   for (const asset of assets) {
-    const selected = planForFeedback(loaded.state, asset.versionId, scope);
+    const selected = planForFeedback(loaded.state, asset.versionId, scope, resolved);
     if (selected.kind === "unavailable") {
       failures.push({ feedbackVersionId: asset.versionId, code: selected.code });
       continue;

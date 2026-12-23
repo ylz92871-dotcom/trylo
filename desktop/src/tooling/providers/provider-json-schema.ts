@@ -6,6 +6,10 @@
 export interface JsonSchemaLike {
   readonly type: 'object' | 'string' | 'number' | 'boolean' | 'array'
   readonly properties?: Readonly<Record<string, JsonSchemaLike>>
+  readonly additionalProperties?: boolean
+  readonly pattern?: string
+  readonly maxLength?: number
+  readonly minLength?: number
   readonly required?: readonly string[]
   readonly enum?: readonly string[]
   readonly items?: JsonSchemaLike
@@ -29,13 +33,18 @@ export function validateAgainstSchema(
     const record = value as Record<string, unknown>
     const violations: SchemaViolation[] = []
     for (const key of schema.required ?? []) {
-      if (!(key in record)) {
+      if (!Object.hasOwn(record, key)) {
         violations.push({ path: `${path}.${key}`, problem: 'missing required property' })
       }
     }
     for (const [key, subSchema] of Object.entries(schema.properties ?? {})) {
-      if (key in record) {
+      if (Object.hasOwn(record, key)) {
         violations.push(...validateAgainstSchema(subSchema, record[key], `${path}.${key}`))
+      }
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(record)) {
+        if (!Object.hasOwn(schema.properties ?? {}, key)) violations.push({ path, problem: 'unexpected property' })
       }
     }
     return violations
@@ -61,6 +70,11 @@ export function validateAgainstSchema(
   if (schema.type === 'string') {
     if (typeof value !== 'string') {
       return [{ path, problem: `expected string, got ${typeof value}` }]
+    }
+    if ((schema.minLength !== undefined && value.length < schema.minLength) ||
+        (schema.maxLength !== undefined && value.length > schema.maxLength) ||
+        (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value))) {
+      return [{ path, problem: 'string does not match the required format' }]
     }
     if (schema.enum && !schema.enum.includes(value)) {
       return [{ path, problem: `value not in enum: ${schema.enum.join(', ')}` }]

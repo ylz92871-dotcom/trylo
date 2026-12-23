@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 720" width="1920" height="720">
+  <!--
+    Single-rod double-acting hydraulic cylinder, longitudinal section.
+    Real millimetres at 4 user units per mm:
+      bore D100 (r=50mm -> 200u, y 160..560), barrel wall 10mm (40u),
+      rod D56 (r=28mm -> 112u, y 248..472), piston 30mm (120u) thick,
+      gland 35mm (140u) long, two 4mm piston seal grooves (16u deep).
+    Axis at y=360. Every part is one named layer group.
+  -->
+  <g id="barrel" data-label="缸筒 D100x10" fill="#33566B" stroke="#0B1F2A" stroke-width="2">
+    <path d="M240,120 L1560,120 L1560,600 L240,600 Z M360,560 L360,160 L1560,160 L1560,560 Z"/>
+    <path d="M700,120 L700,94 L784,94 L784,120 Z"/>
+    <path d="M720,94 L720,120" fill="none" stroke="#0B1F2A" stroke-width="1.2"/>
+  </g>
+  <g id="piston" data-label="活塞 D100x30" fill="#4E7F96" stroke="#0B1F2A" stroke-width="2">
+    <path d="M1240,160 L1252,160 L1252,176 L1292,176 L1292,160 L1308,160 L1308,176 L1348,176 L1348,160 L1360,160 L1360,560 L1348,560 L1348,544 L1308,544 L1308,560 L1292,560 L1292,544 L1252,544 L1252,560 L1240,560 Z"/>
+  </g>
+  <g id="rod" data-label="活塞杆 D56" fill="#B9C7CF" stroke="#0B1F2A" stroke-width="2">
+    <path d="M1360,248 L1726,248 L1770,292 L1770,428 L1726,472 L1360,472 Z"/>
+    <path d="M1700,248 L1700,472" fill="none" stroke="#7E93A0" stroke-width="1.5"/>
+    <path d="M1726,248 L1726,472" fill="none" stroke="#7E93A0" stroke-width="1.5"/>
+  </g>
+  <g id="gland" data-label="导向套 Gland" fill="#6B8FA3" stroke="#0B1F2A" stroke-width="2">
+    <path d="M1560,120 L1700,120 L1700,600 L1560,600 Z M1700,476 L1700,244 L1560,244 L1560,476 Z"/>
+  </g>
+  <g id="seal" data-label="密封件 Seals 4mm" fill="#E0A33A" stroke="#7A4E12" stroke-width="1.4">
+    <path d="M1252,156 L1348,156 L1348,176 L1252,176 Z"/>
+    <path d="M1252,544 L1348,544 L1348,564 L1252,564 Z"/>
+  </g>
+</svg>

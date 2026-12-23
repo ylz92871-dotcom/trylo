@@ -20,11 +20,13 @@ export function buildSoftwareApprovalPreview({
   readonly input: Readonly<Record<string, unknown>>
 }): ApprovalPreview {
   const name = toolName.split('__').pop()
+  const closing = name === 'software_close' || (name === 'software_input' && input.key === 'Alt+F4')
   const launch = name === 'software_open' && typeof input.path === 'string'
   return {
     kind: launch ? 'command' : 'desktop',
     title:
-      name === 'software_close' ? '关闭软件工作区（未保存的内容会丢失）' : '操作后台软件工作区',
+      name === 'software_close' ? '关闭软件工作区（未保存的内容会丢失）'
+        : closing ? '关闭后台软件窗口' : '操作后台软件工作区',
     actionLabel: name,
     reason: '操作仅发生在本对话的后台软件中。',
     ...(launch
@@ -39,6 +41,9 @@ export function buildSoftwareApprovalPreview({
             .map((value) => JSON.stringify(value))
             .join(' '),
         }
+      : {}),
+    ...(name === 'software_input' && typeof input.pattern === 'string'
+      ? { target: `${input.pattern} (${String(input.controlId ?? '')})` }
       : {}),
     ...(name === 'software_input' && typeof input.text === 'string'
       ? { textChars: input.text.length }
@@ -60,19 +65,21 @@ export const softwareWorkspaceClassifier: PackageRiskClassifier = {
           ? 'deny'
           : 'prompt'
     const reasonCode = read ? 'software_workspace_observation' : `software_workspace_${behavior}`
-    const risk = read ? 'read' : 'workspace-write'
+    const closing = name === 'software_close' || (name === 'software_input' && context.input.key === 'Alt+F4')
+    const automaticRisk = read ? 'read' : 'workspace-write'
+    const approvalRisk = closing ? 'destructive' : 'sensitive'
     const audit = {
       at: context.at,
       profileId: context.profileId,
       packageId: context.packageId,
       toolName: context.toolName,
       behavior,
-      risk,
+      risk: behavior === 'prompt' ? approvalRisk : automaticRisk,
       reasonCode,
       inputDigest: inputDigestOf(context.input),
       pathZones: [],
     } as const
-    if (behavior === 'auto_allow') return { behavior, risk, reasonCode, audit }
+    if (behavior === 'auto_allow') return { behavior, risk: automaticRisk, reasonCode, audit }
     if (behavior === 'deny')
       return {
         behavior,
@@ -82,9 +89,9 @@ export const softwareWorkspaceClassifier: PackageRiskClassifier = {
       }
     return {
       behavior,
-      risk: name === 'software_close' ? 'destructive' : 'sensitive',
+      risk: approvalRisk,
       reasonCode,
-      audit: { ...audit, risk: name === 'software_close' ? 'destructive' : 'sensitive' },
+      audit,
       preview: buildSoftwareApprovalPreview(context),
     }
   },

@@ -1,3 +1,4 @@
+import { sessionOnlyInstruction, taskOnlyInstruction } from "./instruction-scope.js";
 import { shortId } from "../shared/hash.js";
 import {
   routeForClass,
@@ -60,7 +61,8 @@ export function classifyEligibility(input: EligibilityInput): EligibilityDecisio
     createdAt: now,
   });
 
-  if (SESSION_MARK.test(text) && !PERSIST_MARK.test(text)) {
+  if (sessionOnlyInstruction(input.evidence.rawText) || taskOnlyInstruction(input.evidence.rawText)
+    || (SESSION_MARK.test(text) && !PERSIST_MARK.test(text))) {
     return decide("session_instruction", "该信号明确限制在当前任务或本次协作中。");
   }
 

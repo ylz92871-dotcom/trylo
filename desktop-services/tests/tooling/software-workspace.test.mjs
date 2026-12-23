@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createSoftwareWorkspace } from '../../src/tooling/software-workspace-service.mjs';
 
 const scope = { projectRoot: process.cwd(), conversationId: 'workspace-contract' };
-function harness({ dialog = false, observed, input } = {}) {
+function harness({ dialog = false, observed, input, rpc } = {}) {
   const commands = [], events = [];
   let complete;
   const service = createSoftwareWorkspace({ storageRoot: process.cwd(), platform: 'win32',
@@ -14,7 +14,7 @@ function harness({ dialog = false, observed, input } = {}) {
         commands.push({ operation, params });
         if (operation === 'status') return observed ?? { applications: [{ id: '1', name: 'CAD', running: true }], windows: dialog ? [{ id: 'dialog', dialog: true }] : [] };
         if (operation === 'discover') return { applications: [] };
-        if (operation === 'rpc') return new Promise(resolve => { complete = resolve; });
+        if (operation === 'rpc') return rpc ? rpc(params) : new Promise(resolve => { complete = resolve; });
         if (operation === 'input' && input) return input();
         return { ok: true };
       }, async stop() { commands.push({ operation: 'stop' }); },
@@ -104,4 +104,50 @@ test('scope tokens, origin checks, validation and closed sessions cannot execute
   assert.equal(h.commands.length, 0);
   await h.service.dispose();
   await assert.rejects(h.service.command({ ...scope, operation: 'status' }), /closed/);
+});
+
+test('extended pointer, shortcut and semantic input preserve the native lease and reject malformed actions', async t => {
+  const h = harness();
+  t.after(() => h.service.dispose());
+  const send = input => h.service.command({ ...scope, operation: 'input', input: { windowId: '1', ...input } });
+  await h.service.command({ ...scope, operation: 'control', input: { heldByUser: true } });
+  for (const action of [
+    { kind: 'doubleClick', x: 2, y: 3, button: 'middle', modifiers: ['Ctrl', 'Shift'] },
+    { kind: 'hover', x: 2, y: 3 },
+    { kind: 'key', key: 'Ctrl+Shift+S' },
+    { kind: 'key', key: 'F24' },
+    { kind: 'semantic', controlId: 'uia:1', pattern: 'setValue', text: 'new value' },
+  ]) await send(action);
+  for (const action of [
+    { kind: 'click', x: 2, y: 3, modifiers: 'Ctrl' },
+    { kind: 'key', key: 'Ctrl+Ctrl+S' },
+    { kind: 'semantic', controlId: '123', pattern: 'invoke' },
+    { kind: 'semantic', controlId: 'uia:1', pattern: 'setValue' },
+    { kind: 'wheel', x: 3, y: 4, delta: 65536 },
+  ]) await assert.rejects(send(action), /software_/);
+  assert.equal(h.commands.filter(item => item.operation === 'input').length, 5);
+});
+
+test('the workspace admits pinned CAD surfaces and refuses an unbound ProgID before native startup', async t => {
+  const h = harness({ rpc: () => ({ result: {} }) });
+  t.after(() => h.service.dispose());
+  const server = { command: 'runtime', args: [], env: {} };
+  for (const packageId of ['blender-mcp', 'freecad-mcp', 'kicad-mcp', 'jlceda-mcp']) {
+    const { gate } = await h.service.configure({ ...scope, packageId, server });
+    const rejected = await fetch(`${gate}/api`, { method: 'POST', body: JSON.stringify({
+      packageId, clientId: 'drift', message: { method: 'tools/call', params: { name: 'unshipped_tool' } },
+    }) });
+    assert.equal(rejected.status, 409);
+    assert.match((await rejected.json()).error, /unknown_api_tool/);
+  }
+  for (const name of ['CAD_PROGID', 'cad_progid']) {
+    const { gate } = await h.service.configure({ ...scope, packageId: 'autocad-mcp',
+      server: { ...server, env: { [name]: 'OtherCad.Application' } } });
+    const unsupportedCad = await fetch(`${gate}/api`, { method: 'POST', body: JSON.stringify({
+      packageId: 'autocad-mcp', clientId: name.replace('_', '-'), message: { method: 'initialize', id: 1 },
+    }) });
+    assert.equal(unsupportedCad.status, 409);
+    assert.match((await unsupportedCad.json()).error, /unsupported_cad_progid/);
+  }
+  assert.deepEqual(h.commands, []);
 });

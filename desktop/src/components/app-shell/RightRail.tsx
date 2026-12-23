@@ -11,7 +11,7 @@
 // behaviour (lazy loading, refresh, error states) is unchanged.
 
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
-import { Maximize2, X } from 'lucide-react';
+import { ArrowLeft, Maximize2, Minimize2, X } from 'lucide-react';
 import type { FilePath } from '../../host-adapter/types';
 import { useLiquidIndicator } from '../../utils/use-liquid-indicator';
 import { WorkspaceTree } from './WorkspaceTree';
@@ -28,8 +28,11 @@ export interface RightRailProps {
   readonly review?: RightRailReview;
   readonly maxWidth?: number;
   readonly preview?: ReactNode;
+  /** Cover the current file without discarding its editor or change baseline. */
+  readonly inspection?: { content: ReactNode; onReturn: () => void };
   readonly previewKey?: string | null;
   readonly onExpandPreview?: () => void;
+  readonly expandedPreview?: boolean;
   /** Whether the panel is visible. When false, render nothing. */
   readonly open: boolean;
   /** The workspace root whose files are shown. */
@@ -50,6 +53,28 @@ export function RightRail(props: RightRailProps): ReactElement | null {
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const activeTab = props.review?.open ? 'review' : tab;
+
+  // The control that opened the rail owns focus again when it closes. Capture
+  // only a live element outside the panel: navigation inside the rail (tabs,
+  // file picks, preview swaps) must never replace the outside trigger.
+  const captureOpener = (): void => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && active.isConnected
+      && !panelRef.current?.contains(active)) openerRef.current = active;
+  };
+  const restoreOpener = (): void => {
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener?.isConnected) opener.focus();
+  };
+  // AppShell keeps `open` true for the rail's whole mounted life and removes
+  // the slot after its exit transition, so an explicit close and an unmount
+  // both have to return focus; an open -> false prop alone never fires there.
+  const closeRail = (): void => {
+    props.onClose();
+    restoreOpener();
+  };
+
   useLiquidIndicator({
     containerRef: tabsRef,
     indicatorRef: tabIndicatorRef,
@@ -58,7 +83,7 @@ export function RightRail(props: RightRailProps): ReactElement | null {
   });
   useEffect(() => {
     if (props.previewKey && props.previewKey !== previousPreview.current) {
-      previewFromReview.current = props.review?.open ? props.review.id : null;
+      if (props.review?.open) previewFromReview.current = props.review.id;
       if (panelRef.current?.querySelector('.right-rail__review')?.contains(document.activeElement)) {
         panelRef.current.querySelector<HTMLButtonElement>('#result-preview-tab')?.focus();
       }
@@ -71,20 +96,38 @@ export function RightRail(props: RightRailProps): ReactElement | null {
     previousPreview.current = props.previewKey;
   }, [props.previewKey, props.review, props.open]);
   useEffect(() => {
+    if (props.open) captureOpener();
+    else restoreOpener();
     if (props.open && props.review?.open) {
       const active = document.activeElement;
       if (active instanceof HTMLElement && !panelRef.current?.contains(active)) {
         if (active !== document.body) openerRef.current = active;
         closeRef.current?.focus();
       }
-    } else if (!props.open && openerRef.current) {
-      if (openerRef.current.isConnected) openerRef.current.focus();
-      openerRef.current = null;
     }
   }, [props.open, props.review?.open]);
+  // A new preview target opened from outside the rail (tool launcher, result
+  // card, file tree click from another surface) replaces the opener even while
+  // the panel stays mounted; inside-rail navigation leaves it untouched.
+  const hasInspection = Boolean(props.inspection);
+  useEffect(() => {
+    if (props.open) captureOpener();
+  }, [props.open, props.previewKey, hasInspection]);
+  useEffect(() => () => {
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (!opener?.isConnected) return;
+    const active = document.activeElement;
+    // A top-bar toggle or another surface may already own focus; recover only
+    // when focus is still inside this panel or has already fallen to <body>.
+    if (active instanceof HTMLElement && active !== document.body && active.isConnected
+      && !panelRef.current?.contains(active)) return;
+    opener.focus();
+  }, []);
   if (!props.open) return null;
 
   const selectTab = (next: 'review' | 'preview' | 'files'): void => {
+    if (props.expandedPreview && next !== 'preview') props.onExpandPreview?.();
     if (next !== 'review') setTab(next);
     props.review?.onOpenChange(next === 'review');
   };
@@ -99,14 +142,21 @@ export function RightRail(props: RightRailProps): ReactElement | null {
     tabs[next]?.click();
   };
 
+  const expandLabel = props.expandedPreview === undefined ? '放大文件预览' : props.expandedPreview ? '恢复侧栏' : '放大预览';
   return (
     <aside ref={panelRef} className={`right-rail${props.review ? ' right-rail--reviewable' : ''}`} aria-label="结果侧栏" data-view={activeTab}
       style={props.maxWidth !== undefined ? { maxWidth: props.maxWidth, '--rail-content-max': `${props.maxWidth}px` } as CSSProperties : undefined}
       onKeyDown={event => {
+        if (event.key === 'Escape' && props.expandedPreview) {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onExpandPreview?.();
+          return;
+        }
         if (event.key === 'Escape' && activeTab === 'review') {
           event.preventDefault();
           event.stopPropagation();
-          props.onClose();
+          closeRail();
         }
       }}>
       <div className="right-rail__header">
@@ -116,12 +166,22 @@ export function RightRail(props: RightRailProps): ReactElement | null {
         <button id="result-files-tab" type="button" role="tab" data-liquid-key="files" tabIndex={activeTab === 'files' ? 0 : -1} aria-selected={activeTab === 'files'} aria-controls="result-files" onClick={() => selectTab('files')}>文件</button>
         <span ref={tabIndicatorRef} className="right-rail__tab-indicator" aria-hidden="true" />
       </div>
-        {props.onExpandPreview && activeTab === 'preview' && <button type="button" className="right-rail__close" aria-label="放大文件预览" title="放大文件预览" onClick={props.onExpandPreview}><Maximize2 size={15} /></button>}
+        {props.inspection && props.preview && activeTab === 'preview' && (
+          <button type="button" className="right-rail__close" aria-label="返回上个预览" title="返回上个预览" onClick={() => {
+            props.inspection?.onReturn();
+            tabsRef.current?.querySelector<HTMLButtonElement>('#result-preview-tab')?.focus();
+          }}>
+            <ArrowLeft size={15} aria-hidden="true" />
+          </button>
+        )}
+        {props.onExpandPreview && activeTab === 'preview' && <button type="button" className="right-rail__close" aria-label={expandLabel} title={expandLabel} onClick={props.onExpandPreview}>
+          {props.expandedPreview ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </button>}
         <button
           ref={closeRef}
           type="button"
           className="right-rail__close"
-          onClick={props.onClose}
+          onClick={closeRail}
           title="收起面板"
           aria-label="收起面板"
         >
@@ -131,9 +191,12 @@ export function RightRail(props: RightRailProps): ReactElement | null {
       {props.review && <div id={props.review.id} className="right-rail__body right-rail__review" role="tabpanel" aria-labelledby={`${props.review.id}-tab`} hidden={activeTab !== 'review'}>
         {props.review.content}
       </div>}
-      <div id="result-preview" className="right-rail__body right-rail__preview" role="tabpanel" aria-labelledby="result-preview-tab" hidden={activeTab !== 'preview'}>
+      <div id={props.inspection ? undefined : 'result-preview'} className="right-rail__body right-rail__preview" role="tabpanel" aria-labelledby="result-preview-tab" hidden={activeTab !== 'preview' || !!props.inspection}>
         {props.preview ?? <div className="right-rail__empty">选择文件或对话中的结果，在这里查看。</div>}
       </div>
+      {props.inspection && <div id="result-preview" className="right-rail__body right-rail__preview" role="tabpanel" aria-labelledby="result-preview-tab" hidden={activeTab !== 'preview'}>
+        {props.inspection.content}
+      </div>}
       <div id="result-files" className="right-rail__body" role="tabpanel" aria-labelledby="result-files-tab" hidden={activeTab !== 'files'}>
         {props.root ? <WorkspaceTree root={props.root} onSelect={(path, kind) => {
           if (kind === 'file') selectTab('preview');

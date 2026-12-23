@@ -53,6 +53,7 @@ type LearningSlotRequest = {
   readonly beat: number;
   readonly toolNames: readonly string[];
   readonly availableChars?: number;
+  readonly feedbackOnly?: true;
 };
 
 /**

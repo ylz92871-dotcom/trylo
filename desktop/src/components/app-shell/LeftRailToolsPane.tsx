@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { ChevronDown, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import catalog from '../../tooling/tool-catalog.generated.json';
+import { DESIGN_ID, DESIGN_INFO } from '../../tooling/physical-design';
+import { SimulationLauncher } from '../physical-design/SimulationLauncher';
 import {
   derivePackageView,
   UI_STATE_LABEL,
@@ -50,6 +52,7 @@ const WINDOWS_ONLY_PACKAGE_IDS = new Set([
 ]);
 
 const PACKAGE_INFO: Readonly<Record<string, { group: string; description: string }>> = {
+  [DESIGN_ID]: DESIGN_INFO,
   officecli: { group: '办公文档', description: '创建、编辑与校验 Word、Excel、PowerPoint 文档。' },
   playwright: { group: '浏览器', description: '网页导航、内容读取、表单交互与截图。' },
   'chrome-devtools': { group: '浏览器', description: '浏览器调试、网络请求检查与性能分析。' },
@@ -345,7 +348,7 @@ export function LeftRailToolsPane(props: LeftRailToolsPaneProps): ReactElement {
                   const actionState = platform?.actions[item.id];
                   const view = connected && pkg ? derivePackageView(pkg, actionState) : null;
                   const checking = Boolean(connected && platform?.loading && !actionState);
-                  const core = ['officecli', 'playwright', 'windows-mcp', 'chrome-devtools'].includes(item.id);
+                  const core = ['officecli', 'playwright', 'windows-mcp', 'chrome-devtools', DESIGN_ID].includes(item.id);
                   const stale = Boolean(connected && core && platform?.needsServiceReload);
                   const notInstalled = view?.uiState === 'unusable' && pkg?.state === 'not-installed' && !pkg.builtIn;
                   const statusText = checking
@@ -386,7 +389,7 @@ export function LeftRailToolsPane(props: LeftRailToolsPaneProps): ReactElement {
                             : null;
                   const info = PACKAGE_INFO[item.id];
                   const tools = connected && pkg ? pkg.expectedTools : item.expectedTools;
-                  const activeSelection = selectedPackages?.includes(item.id);
+                  const activeSelection = item.id === DESIGN_ID ? connected && pkg?.available && !stale : selectedPackages?.includes(item.id);
 
                   return (
                     <li key={item.id} className="left-rail__tool-card">
@@ -399,6 +402,7 @@ export function LeftRailToolsPane(props: LeftRailToolsPaneProps): ReactElement {
                       <p className="left-rail__tool-desc">
                         {info?.description ?? '由工具服务提供的扩展工具包。'}
                       </p>
+                      {item.id === DESIGN_ID && <SimulationLauncher platform={platform} />}
                       <div className="left-rail__tool-foot">
                         <span className="left-rail__tool-group">
                           {info?.group ?? '其他工具'}

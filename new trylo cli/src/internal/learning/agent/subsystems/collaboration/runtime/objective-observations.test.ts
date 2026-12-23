@@ -14,6 +14,85 @@ const round = (patch: Partial<CollaborationRound> = {}): CollaborationRound => (
   assignment: "Produce the inventory handoff.", dependencies: ["task:source"], ...patch,
 });
 
+type InspectedRound = {
+  identity: { memberId: string; executionId: string };
+  role: string; configurationFingerprint?: string;
+  phase: string; status?: string; errorCode?: string;
+  dependencies: string[]; dependencyCount: number; omittedDependencyRefs: number;
+  delivery?: CollaborationRound["delivery"] | "omitted";
+};
+
+test("PA inspection preserves actual prerequisites, submission coordinates and configuration changes across recovery", () => {
+  const sensor = createCollaborationObjectiveObservations(options);
+  const configuration = { configurationRef: "private-config", configurationVersion: "v1", experienceVersionIds: [],
+    identity: { expertId: "private-owner", version: 1, experienceKey: "private-key" } };
+  const delivery = { submissionId: "sub-1", parentToolCallId: "input-1" };
+  const original = round({ role: "reviewer", configuration, delivery, dependencies: ["task:source", "task:producer"] });
+  const latest = () => sensor.inspectionView().rounds[0] as InspectedRound;
+
+  sensor.roundPrepared(original);
+  sensor.roundDispatched(original, "request:one");
+  const first = latest();
+  assert.equal(first.role, "reviewer");
+  assert.deepEqual(first.dependencies, ["task:source", "task:producer"]);
+  assert.equal(first.dependencyCount, 2);
+  assert.equal(first.omittedDependencyRefs, 0);
+  assert.deepEqual(first.delivery, delivery);
+  assert.match(first.configurationFingerprint!, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(sensor.snapshot()), /private-/);
+  first.dependencies.push("forged");
+  delivery.submissionId = "mutated";
+  assert.equal(JSON.stringify(latest()).includes("forged"), false);
+  assert.deepEqual(latest().delivery, { submissionId: "sub-1", parentToolCallId: "input-1" });
+
+  sensor.roundEnded(original, "cancelled");
+  assert.equal(latest().status, "cancelled");
+  const resumed = round({ role: original.role, configuration, executionId: "execution:resumed", round: 2, dependencies: [] });
+  sensor.roundPrepared(resumed);
+  sensor.roundEnded(original, "failed", "late");
+  assert.equal(latest().configurationFingerprint, first.configurationFingerprint);
+  assert.equal(latest().status, undefined);
+  assert.equal(latest().delivery, undefined);
+  assert.equal(latest().dependencyCount, 0);
+  sensor.roundPrepared({ ...resumed, executionId: "execution:new", configuration: { ...configuration, configurationVersion: "v2" } });
+  assert.notEqual(latest().configurationFingerprint, first.configurationFingerprint);
+  assert.equal(latest().identity.executionId, "execution:new");
+});
+
+test("partial failure and missing delivery references stay visible after recent-fact eviction without claiming acceptance", () => {
+  const sensor = createCollaborationObjectiveObservations({ ...options, maxFacts: 1 });
+  const failed = round({ dependencies: ["long:" + "x".repeat(600), "task:source"],
+    delivery: { submissionId: "over:" + "x".repeat(600), parentToolCallId: "do-not-split" } });
+  const other = round({ memberId: "peer", executionId: "execution:peer", taskId: "task:peer" });
+  sensor.roundPrepared(failed);
+  sensor.roundEnded(failed, "failed", "input_missing");
+  sensor.roundPrepared(other);
+  sensor.roundCompleted(other);
+  const rows = sensor.inspectionView().rounds as InspectedRound[];
+  const failedRow = rows.find(item => item.identity.memberId === failed.memberId)!;
+  assert.equal(failedRow.status, "failed");
+  assert.equal(failedRow.errorCode, "input_missing");
+  assert.deepEqual(failedRow.dependencies, ["task:source"]);
+  assert.equal(failedRow.omittedDependencyRefs, 1);
+  assert.equal(failedRow.delivery, "omitted");
+  assert.doesNotMatch(JSON.stringify(rows), /long:|over:|do-not-split/);
+  assert.equal(rows.find(item => item.identity.memberId === other.memberId)?.phase, "completed");
+  assert.doesNotMatch(JSON.stringify(rows), /passed|verified/);
+});
+
+test("a wide prerequisite list retains its total and whole refs within the inspection byte budget", () => {
+  const sensor = createCollaborationObjectiveObservations(options);
+  const dependencies = Array.from({ length: 16 }, (_, index) => `task:${index}:${"项".repeat(300)}`);
+  sensor.roundPrepared(round({ dependencies }));
+  const view = sensor.inspectionView(2048);
+  assert.ok(new TextEncoder().encode(JSON.stringify(view)).length <= 2048);
+  const current = view.rounds[0] as InspectedRound;
+  assert.equal(current.dependencyCount, dependencies.length);
+  assert.equal(current.dependencies.length + current.omittedDependencyRefs, dependencies.length);
+  assert.ok(current.dependencies.every(item => dependencies.includes(item)));
+  assert.ok(current.omittedDependencyRefs > 0);
+});
+
 test("tool observation metadata stays whole within 512 characters and invalid result status still closes its real pending call", () => {
   const sensor = createCollaborationObjectiveObservations(options), boundary = "i".repeat(512), overlong = "x".repeat(513);
 

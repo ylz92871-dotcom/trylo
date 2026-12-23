@@ -68,8 +68,15 @@ function terminalKeys(): CliContext["keys"] {
     process.stdin.setRawMode(false);
   };
   let onChunk: (chunk: string) => void = () => {};
+  let resize: (() => void) | undefined;
 
   return {
+    onResize: redraw => {
+      if (resize) process.stderr.off("resize", resize);
+      resize = redraw;
+      process.stderr.on("resize", redraw);
+    },
+
     start: (handler) => {
       onChunk = handler;
       attach(true);
@@ -80,6 +87,8 @@ function terminalKeys(): CliContext["keys"] {
 
     stop: () => {
       detach();
+      if (resize) process.stderr.off("resize", resize);
+      resize = undefined;
       process.stdin.pause();
     },
   };
@@ -235,7 +244,9 @@ export function createProcessContext(): ProcessContext {
     return readline;
   };
   const context: ProcessContext = {
-    libraryHosts: input => import("../../internal/surface/cli/library-host-wiring.js").then(module => module.openCliLibraryHosts(context, input)),
+    libraryHosts: input => (input.readOnlyExpert === true
+      ? import("../../internal/surface/cli/library-catalog-wiring.js").then(module => module.openCliExpertCatalogHosts(context, input))
+      : import("../../internal/surface/cli/library-host-wiring.js").then(module => module.openCliLibraryHosts(context, input))),
     toolProduction,
     env: process.env,
     homeDir: homedir(),
@@ -247,6 +258,8 @@ export function createProcessContext(): ProcessContext {
     // which platform it is on must not read `process` for it anywhere else.
     platform: process.platform,
     stdinIsTty: process.stdin.isTTY === true,
+    stdoutIsTty: process.stdout.isTTY === true,
+    stderrIsTty: process.stderr.isTTY === true,
     readFile: safeReadFile,
     isDirectory: safeIsDirectory,
 
@@ -285,11 +298,11 @@ export function createProcessContext(): ProcessContext {
     // Read on demand, not once: a person resizes a window and the next frame
     // is laid out in the new width, with no event to subscribe to and no state
     // to keep in sync.
-    ...(process.stdout.isTTY === true
+    ...(process.stderr.isTTY === true
       ? {
           terminalSize: () => ({
-            columns: process.stdout.columns ?? FALLBACK_COLUMNS,
-            rows: process.stdout.rows ?? FALLBACK_ROWS,
+            columns: process.stderr.columns ?? FALLBACK_COLUMNS,
+            rows: process.stderr.rows ?? FALLBACK_ROWS,
           }),
         }
       : {}),

@@ -35,7 +35,8 @@ export type CentralStagePreparation =
       /** Actual current selector/condition/baseline, when the source owner can
        * identify them. The Board registry supplies the numerical protocol. */
       readonly responseContext?: CentralResponseContext }
-  | { readonly status: "unavailable" | "waiting" | "terminal"; readonly reason: string; readonly sourceRefs: readonly string[] };
+  | { readonly status: "unavailable" | "waiting" | "terminal"; readonly reason: string; readonly sourceRefs: readonly string[];
+      readonly publicDetail?: string };
 
 export type CentralStagePreparationInput = { readonly issueId: string;
   /** Cumulative original managed-grant ceiling, never copied from a quote. */

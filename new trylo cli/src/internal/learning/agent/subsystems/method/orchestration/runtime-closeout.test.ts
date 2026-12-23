@@ -85,6 +85,33 @@ test("same-gun adoption before settlement stays valid and permits fresh trace on
   assert.equal(h.view().facts.filter(item => item.kind === "execution").length, 1);
 });
 
+test("a later first successful declared read survives preparation and failure without tracing every repeat", async () => {
+  for (const first of ["list_files", "failed_read"]) {
+    const h = harness(), method = h.runtime();
+    const view = h.view();
+    h.set({ ...view, variants: view.variants.map(item => ({
+      ...item, card: { ...item.card, appliesWhen: { tools: ["read_file"] } },
+    })) });
+    await h.field(method);
+    await method.decide(adopt);
+    await h.field(method, CONTEXT, 2, 20);
+    const toolNames = [first === "list_files" ? first : "read_file"];
+    await method.observeBeat!({ turnId: CONTEXT.taskId, beat: 2, toolNames,
+      executionSpan: { firstSequence: 21, lastSequence: 22, toolNames },
+      failures: first === "failed_read" ? [{ tool: "read_file", code: "ENOENT", fingerprint: "attempt" }] : [],
+      succeededTools: first === "list_files" ? toolNames : [] });
+    for (const beat of [3, 4]) {
+      const boundary = beat * 10;
+      await h.field(method, CONTEXT, beat, boundary);
+      await method.observeBeat!(report({ firstSequence: boundary + 1, lastSequence: boundary + 2, toolNames: ["read_file"] }, beat));
+    }
+    const traces = h.view().facts.flatMap(item => item.kind === "execution" ? [item.trace] : []);
+    assert.deepEqual(traces.map(item => item.beat), [2, 3]);
+    assert.deepEqual(traces[1]?.succeededTools, ["read_file"]);
+    assert.equal(h.view().observations.length, 0);
+  }
+});
+
 test("context round trips and cancelled control tools never become method execution traces", async () => {
   const h = harness(), method = h.runtime();
   await h.field(method);

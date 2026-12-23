@@ -12,7 +12,7 @@ import { retainFrozenStage } from "../../../../../integration/central-learning/s
 import { emptyUsage, type ProviderPort } from "../../../../../ports/provider.js";
 import { acceptCentralMethodResearch } from "./central-research-intake.js";
 import { createCentralMethodResearchExecution } from "./central-research-execution.js";
-import { readCentralMethodResearchMaterial, readMethodResearch } from "./central-research-records.js";
+import { readCentralMethodResearchMaterial, readMethodResearch, rejectedMethodResearchField } from "./central-research-records.js";
 import { publishCentralMethodResearchCandidate, readCentralMethodResearchCandidates } from "./central-research-candidate.js";
 import { createExperienceStore } from "./experience-store.js";
 import { createMethodBoardWriter } from "./board-writer.js";
@@ -27,9 +27,19 @@ import { selectCentralResearchEpisode } from "../../../../../integration/central
 import { readCentralMethodResearchContinuation } from "./central-research-continuation.js";
 import { readCentralMethodResearchStageProduction, createCentralMethodResearchProductionReader } from "./central-research-production.js";
 import { contentHashOf } from "../../../../control/hash.js";
+import { checkResearchTransfer } from "../testing/research-transfer-fixture.js";
 
 const scope = "workspace:method-research", at = "2026-11-05T01:00:00.000Z";
 const allowance = { schemaVersion: 2 as const, unit: "total_model_tokens" as const, maxTokens: 24000, maxCalls: 3, maxSteps: 3, maxPromptChars: 12000 };
+
+test("read-only trial declarations preserve old candidates and refuse write tools", () => {
+  const finding = { kind: "candidate", statement: "Inspect a declared schema", conditions: "Schema is available",
+    sourceRefs: ["source:original"], residual: [], candidate: { hint: "Read the declared schema",
+      scope: { description: "Tasks with a schema", predicate: { all: [{ feature: "format", value: "json" }], exclude: [] } } } };
+
+  assert.equal(rejectedMethodResearchField(finding), undefined);
+  assert.equal(rejectedMethodResearchField({ ...finding, candidate: { ...finding.candidate, readOnlyTools: ["edit_file"] } }), "candidate.readOnlyTools");
+});
 const operation = { kind: "dispatch" as const, operationId: "op:method-research", purpose: "Compare reusable method prerequisites",
   expectedChange: "A conditional method candidate", sourceRefs: ["source:solved-business"], allowance,
   destination: { plane: "agent" as const, domain: "prompt" as const } };
@@ -194,7 +204,7 @@ test("new method research reaches a native funded candidate and source trial wit
 
     const finding = { kind: calls === 1 ? "finding" : "candidate", statement: calls === 1 ? "Schema inspection is conditional" : "Inspect declared schemas before editing structured payloads",
       conditions: "A task declares a schema", sourceRefs: request.sourceRefs, residual: ["Transfer to implicit schemas remains unknown"],
-      ...(calls === 1 ? {} : { candidate: { hint: "Inspect the declared schema before editing structured payloads.", scope: { description: "Tasks that declare a JSON schema",
+      ...(calls === 1 ? {} : { candidate: { hint: "Read the declared schema to understand its constraints.", readOnlyTools: ["read_file"], scope: { description: "Tasks that declare a JSON schema",
         predicate: { all: [{ feature: "format", value: "json" }], exclude: [] } } } }) };
 
     yield { type: "stream_start", providerId: "scripted", model: "scripted-method", warnings: [] };
@@ -372,20 +382,25 @@ test("new method research reaches a native funded candidate and source trial wit
   assert.equal(matureReview(view, hypothesis), undefined);
   const runtime = createExperienceRuntime({ store, emit: () => {}, correct: async () => {}, revise: async () => {} });
 
-  assert.ok((await runtime.catalog()).includes("sourceTrialRequired"));
-  const task = { taskId: "real:next-task", opportunityId: "schema-edit", situation: "Edit a JSON file under a declared schema", features: { format: "json" } };
+  const task = { taskId: "real:next-task", opportunityId: "schema-edit", situation: "Edit a JSON file under a declared schema",
+    features: { format: "json", schemaRole: "binding", artifact: "invoice" } };
 
   assert.equal((await runtime.context(task)).length, 0);
+  await runtime.slot(task.taskId, [METHOD_CONTEXT_TOOL]);
+  assert.equal((await runtime.context(task)).length, 0, "no suggestion without the required read tool");
+  await runtime.slot(task.taskId, [METHOD_CONTEXT_TOOL, "read_file"]);
+  assert.equal((await runtime.context({ ...task, features: {} })).length, 0, "no trial before the current facts match");
   const tools = createExperienceTools({ runtime, taskId: task.taskId });
   const trial = await tools.execute({ toolCallId: "tool:trial", name: METHOD_CONTEXT_TOOL,
-    arguments: { operation: "context", situation: task.situation, opportunityId: task.opportunityId, features: task.features,
-      trial: { versionId: candidate.versionId, scopeId: candidate.scopeId } } }, signal);
+    arguments: { operation: "context", situation: task.situation, opportunityId: task.opportunityId, features: task.features } }, signal);
 
   assert.ok(trial.outcome === "result");
   assert.ok(trial.output.includes(candidate.versionId));
   assert.ok(trial.output.includes('"stable":false'));
-  const delivery = await runtime.slot(task.taskId);
+  assert.ok(trial.output.includes('"proactiveReadTrial":true'));
+  const delivery = await runtime.slot(task.taskId, [METHOD_CONTEXT_TOOL, "read_file"]);
   assert.ok(delivery);
+  assert.match(delivery.message.content, /本次只读试用，未验证/);
   const receipt = delivery.receipts.find(row => row.versionId === candidate.versionId);
   assert.ok(receipt?.binding);
   const writer = createMethodBoardWriter(root), exposureId = "exposure:research-trial";
@@ -399,7 +414,7 @@ test("new method research reaches a native funded candidate and source trial wit
       reason: "Apply the disclosed source method in this matching task" } }, signal);
 
   assert.equal(adopted.outcome, "result");
-  const second = await runtime.slot(task.taskId, undefined, undefined, undefined, 10);
+  const second = await runtime.slot(task.taskId, [METHOD_CONTEXT_TOOL, "read_file"], undefined, undefined, 10);
   assert.ok(second);
   const secondReceipt = second.receipts.find(row => row.versionId === candidate.versionId);
   assert.ok(secondReceipt?.binding);
@@ -411,8 +426,9 @@ test("new method research reaches a native funded candidate and source trial wit
   await runtime.observeBeat?.({ turnId: task.taskId, beat: 2, failures: [], succeededTools: ["read_file"], toolNames: ["read_file"],
     executionSpan: { firstSequence: 11, lastSequence: 12, toolNames: ["read_file"] } });
   assert.ok((await writer.recordFeedback({ writeId: "feedback:research-trial", exposureId: actualUse, versionId: candidate.versionId,
-    turnId: task.taskId, helped: true, context: task, observedAt: at })).ok);
-  const third = await runtime.slot(task.taskId, undefined, undefined, undefined, 20);
+    turnId: task.taskId, helped: true, context: task, observedAt: at,
+    application: { practice: "Read invoice schema", result: "Found missing required currency" } })).ok);
+  const third = await runtime.slot(task.taskId, [METHOD_CONTEXT_TOOL, "read_file"], undefined, undefined, 20);
   assert.ok(third);
   const thirdReceipt = third.receipts.find(row => row.versionId === candidate.versionId);
   assert.ok(thirdReceipt?.binding);
@@ -451,6 +467,8 @@ test("new method research reaches a native funded candidate and source trial wit
 
   await publishCentralMethodResearchCandidate({ ...options, now: () => Date.parse(at) + 1000 }, publication, signal);
   assert.equal((await load()).sequence, beforeReplay);
+  await t.test("transfer and revise the published source using observed read trials", async () =>
+    checkResearchTransfer(root, candidate, nativeAsset.createdFromProposalId!, at));
   assert.equal(calls, 2);
   const evicted = await withBoardWriter(root, store => store.apply({ type: "set_method_retention", commandId: "test:evict-source", issuedAt: at,
     record: { versionId: candidate.versionId, layer: "working", retention: "evicted", recordedAt: at } }));

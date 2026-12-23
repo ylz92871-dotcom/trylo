@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Image as ImageIcon, X } from 'lucide-react'
 import type { ToolMessage } from './types'
+import { VideoEditResult } from './VideoEditResult'
 import type { BinaryRef, ToolResultContent } from '../../tooling/tool-result-content'
 import { useGeneratedMediaUrl } from '../../tooling/use-generated-media-url'
 import { animateCollapseToSource, animateExpandFromSource } from '../../utils/shared-element-expand'
@@ -69,8 +70,13 @@ function GeneratedImage({ reference, workspacePath }: { readonly reference: Bina
 
 /** The result disclosure remains available independently of execution details.
  * BinaryRef remains the only persisted image owner; this is a projection. */
-export function GeneratedMediaPreview({ message, workspacePath }: { readonly message: ToolMessage; readonly workspacePath?: string }): JSX.Element | null {
+export function GeneratedMediaPreview({ message, workspacePath, onOpenArtifact }: {
+  readonly message: ToolMessage
+  readonly workspacePath?: string
+  readonly onOpenArtifact?: (path: string) => void
+}): JSX.Element | null {
   const [expanded, setExpanded] = useState(false)
+  if (message.tool === 'mcp__trylo-video__video_edit' || message.tool === 'video_get_result') return <VideoEditResult message={message} onOpenArtifact={onOpenArtifact} />
   if (!isImageGenerationTool(message)) return null
   const images = generatedImagesOf(message)
   if (!images.length) return message.status === 'running' || message.status === 'pending'

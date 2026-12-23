@@ -13,8 +13,12 @@ import { dispatchToolPort } from "../../subagent/dispatch-tool-port.js";
 import type { ProviderPort } from "../../ports/provider.js";
 import { decision, type PermissionAction, type PermissionPort } from "../../ports/permission.js";
 import type { ToolPort } from "../../ports/tools.js";
+import { createToolCentralLearning, readToolLearningStatus } from "../../learning/agent/subsystems/tool/runtime/index.js";
+import { workspaceIdentity } from "./workspace-identity.js";
+import { createBoardToolLearning } from "../../tooling/library/host/index.js";
+import { decodeLibraryResult, isCapabilityResponse } from "../../tooling/library/wire.js";
 
-function fixture(approved = true, ceiling?: readonly string[]) {
+function fixture(approved = true, ceiling?: readonly string[], onToolRequestQueued?: (requestId: string) => Promise<void>) {
   const base = testScratchPath("collaboration-tool-configuration");
   mkdirSync(base, { recursive: true });
   const scope = mkdtempSync(path.join(base, "case-")), profile = path.join(scope, "profile"), actions: PermissionAction[] = [];
@@ -39,12 +43,49 @@ function fixture(approved = true, ceiling?: readonly string[]) {
   const capabilities = createCollaborationCapabilities({ scope, taskId: "task", homeRoot: profile, boardRoot: path.join(profile, "learning/board"),
     tools, workspaceTools: tools, catalogTools: tools, provider, model: "no-provider-contract", permission,
     sandbox: createWorkspaceSandbox({ workspaceRoot: scope }), grants: createPermissionGrantCache(), experience: { load: async () => "" },
-    now: () => "2026-11-03T12:00:00.000Z", ...(ceiling === undefined ? {} : { toolSelectionCeiling: ceiling }) });
+    now: () => "2026-11-03T12:00:00.000Z", ...(ceiling === undefined ? {} : { toolSelectionCeiling: ceiling }),
+    ...(onToolRequestQueued === undefined ? {} : { onToolRequestQueued }) });
 
   return { scope, profile, tools, permission, capabilities, actions, config: path.join(scope, ".trylo/config.json"),
     changeBinding() { description = "binding-v2"; }, deny() { denied = true; }, calls: () => rawCalls,
     close() { rmSync(scope, { recursive: true, force: true }); } };
 }
+
+test("approved library creation enters the workspace's native tool queue and remains readable by its owner", async t => {
+  const notified: string[] = [];
+  const h = fixture(true, undefined, async requestId => { notified.push(requestId); });
+  t.after(h.close);
+  const context = { memberId: "personal_agent", scope: h.scope };
+  const boardRoot = path.join(h.profile, "learning/board");
+  const workspaceId = workspaceIdentity(h.scope);
+  const capability = "Create a reusable tool to normalize CSV column names";
+  const demand = { requestKey: "create-normalizer", taskId: "tool-library-settings", capability };
+  const submitted = decodeLibraryResult(await h.capabilities.executeTool(context.memberId, { operation: "request", demand },
+    new AbortController().signal), isCapabilityResponse);
+  assert.ok(submitted.ok && submitted.value.kind === "request");
+  assert.equal(h.actions[0]?.name, "tool_library_acquire");
+  assert.deepEqual(notified, [submitted.value.request.requestId]);
+
+  const status = await readToolLearningStatus(boardRoot, workspaceId);
+  assert.ok(status.ok);
+  assert.deepEqual(status.jobs.map(job => ({ id: job.jobId, state: job.state })), [
+    { id: submitted.value.request.requestId, state: "queued" },
+  ]);
+  const current = await h.capabilities.toolLibrary.getRequest(context, submitted.value.request.requestId);
+  assert.deepEqual(current, { ok: true, value: submitted.value.request });
+
+  const legacy = createBoardToolLearning({ boardRoot, permission: () => h.permission, now: () => Date.parse("2026-11-03T12:00:00.000Z") });
+  const oldRequest = await legacy.request(context, { ...demand, requestKey: "legacy-normalizer" }, new AbortController().signal);
+  assert.ok(oldRequest.ok);
+  assert.deepEqual(await h.capabilities.toolLibrary.getRequest(context, oldRequest.value.requestId), oldRequest);
+
+  const central = createToolCentralLearning({ boardRoot, scope: workspaceId, centralScope: h.scope,
+    authorized: () => true, modelRef: "no-provider-contract", mode: "after_turn", now: () => Date.parse("2026-11-03T12:00:00.000Z"),
+    run: async () => { throw new Error("Source nomination does not run a provider"); } });
+  const nomination = await central.nominateResult(new AbortController().signal);
+  assert.ok(nomination.ok);
+  assert.equal(nomination.issueIds.length, 1);
+});
 
 test("PA configure requires exact original Permission and saves the original settings without hiding the recovery catalog", async () => {
   const blocked = fixture(false);

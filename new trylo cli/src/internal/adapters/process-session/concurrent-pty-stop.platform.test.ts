@@ -5,8 +5,9 @@ import { test } from "node:test";
 import { createPtySessionRegistry } from "./pty-session.js";
 import { resolvePtyHelper } from "./pty-loader.js";
 import { PTY_OP } from "./pty-protocol.js";
+import { defaultTreeKillDeps } from "./process-tree.js";
 
-test("concurrent terminal stops send one kill frame and share the confirmed exit", { timeout: 10000 }, async t => {
+test("concurrent terminal stops reap one process tree and share the confirmed exit", { timeout: 10000 }, async t => {
   const helper = resolvePtyHelper({ override: process.env.TRYLO_PTY_HELPER });
   if (!helper.ok) {
     t.skip(helper.message);
@@ -14,7 +15,12 @@ test("concurrent terminal stops send one kill frame and share the confirmed exit
   }
 
   let kills = 0;
-  const registry = createPtySessionRegistry({ helper, spawnHelper: helperPath => {
+  let treeWalks = 0;
+  const treeKill = defaultTreeKillDeps();
+  const registry = createPtySessionRegistry({ helper, treeKill: { ...treeKill, run(file, args) {
+    treeWalks++;
+    return treeKill.run(file, args);
+  } }, spawnHelper: helperPath => {
     const child = spawn(helperPath, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const input = new PassThrough();
     input.on("data", (chunk: Buffer) => { if (chunk[0] === PTY_OP.kill) kills += 1; });
@@ -39,5 +45,5 @@ test("concurrent terminal stops send one kill frame and share the confirmed exit
   const results = await Promise.all([registry.stop(started.id), registry.stop(started.id)]);
 
   assert.ok(results.every(result => result.ok && result.end.kind === "exited"), JSON.stringify({ kills, results }));
-  assert.equal(kills, 1, "separate cancellation paths cannot duplicate a native terminal kill");
+  assert.equal(treeWalks + kills, 1, "separate cancellation paths must share one termination");
 });

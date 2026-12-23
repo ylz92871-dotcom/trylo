@@ -2,13 +2,13 @@ import { createBoardReader } from "../../../../../adapters/learning-store/file-e
 import { candidateToolName } from "../domain/evolution/use.js";
 import { candidateFromBoard } from "./evolution-reader.js";
 import { createFileRefinementStore } from "./overlay-file.js";
-import { taskFeedbackFromBoard } from "./tool-task-feedback.js";
+import { taskFeedbackForWorkspace, type ToolFeedbackEntry } from "./tool-task-feedback.js";
 import { decodeToolProductionPlan } from "../domain/evolution/production-plan.js";
 import { contentHashOf } from "../../../../control/hash.js";
-import type { ToolFeedbackEntry } from "./tool-task-feedback.js";
+import { effectiveAssessments } from "../domain/evolution/assessment-evidence.js";
 
 /** Returned calls are not successful trajectories; an identified task outcome must corroborate them. */
-export async function readToolDecisionHistory(boardRoot: string, ledgerRoot: string, tool: string | undefined) {
+export async function readToolDecisionHistory(boardRoot: string, ledgerRoot: string, tool: string | undefined, workspaceId?: string) {
   const refinementAttemptedFor = createFileRefinementStore(ledgerRoot).all().filter(entry => typeof entry.tool === "string"
     && typeof entry.refinedAt === "string" && Array.isArray(entry.evidenceRefs) && entry.evidenceRefs.length > 0).map(entry => entry.tool);
 
@@ -31,7 +31,7 @@ export async function readToolDecisionHistory(boardRoot: string, ledgerRoot: str
   const entries: ToolFeedbackEntry[] = [];
 
   for (const versionId of matchedVersions) {
-    const feedback = taskFeedbackFromBoard(loaded.state, versionId);
+    const feedback = taskFeedbackForWorkspace(loaded.state, versionId, workspaceId);
     if (!feedback.ok) throw new Error(`tool_history_unavailable:${feedback.code}`);
     entries.push(...feedback.entries);
   }
@@ -40,11 +40,10 @@ export async function readToolDecisionHistory(boardRoot: string, ledgerRoot: str
   // leaving a permanent success in the escalation heuristic.
   const order = new Map(loaded.state.assets.map((asset, index) => [asset.versionId, index]));
 
-  entries.sort((left, right) => order.get(left.feedbackVersionId)! - order.get(right.feedbackVersionId)!);
+  const effective = effectiveAssessments(entries.map(entry => ({ ...entry, order: order.get(entry.feedbackVersionId)! })));
   const assessments = new Map<string, { readonly solved: boolean; readonly returned: boolean }>();
 
-  for (const { feedback: record } of entries) {
-    if (record.source !== "user" && record.source !== "verifier") continue;
+  for (const { feedback: record } of effective) {
     const uses = (loaded.state.toolUses ?? []).filter(use => record.useIds.includes(use.useId));
     assessments.set(JSON.stringify([record.sessionId, record.taskId]), {
       solved: record.outcome === "solved", returned: uses.some(use => use.execution === "returned") });

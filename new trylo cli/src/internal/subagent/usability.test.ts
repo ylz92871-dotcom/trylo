@@ -65,22 +65,23 @@ function value(result: ToolOutcome): JsonObject {
 
 function report(result: ToolOutcome, id: string): JsonObject { return (value(result)["results"] as JsonObject)[id] as JsonObject; }
 
-test("spawn budgets are explicit, validated before admission, and visible with live usage", async t => {
+test("spawn limits are explicit, validated before admission, and usage is visible without a token cap", async t => {
   const h = harness();
   t.after(h.cleanup);
-  const invalid = await h.call("spawn_agent", { message: "go", token_budget: -1 });
+  const invalid = await h.call("spawn_agent", { message: "go", timeout_ms: 0 });
 
   assert.equal(invalid.outcome, "error");
   assert.equal(h.runtime.getActiveInstances().length, 0);
+  // A legacy client may still send token_budget; it no longer caps the task.
   const spawned = value(await h.call("spawn_agent", { message: "go", token_budget: 1200, timeout_ms: 100, idle_timeout_ms: 1000 }));
   const id = String(spawned["agent_id"]);
 
   await flush();
   const budget = report(await h.call("wait_agent", { targets: [id], timeout_ms: 0 }), id)["budget"] as JsonObject;
 
-  assert.equal(budget["token_limit"], 1200);
+  assert.equal(budget["token_limit"], undefined);
   assert.equal(budget["tokens_used"], 30);
-  assert.equal(budget["tokens_remaining"], 1170);
+  assert.equal(budget["tokens_remaining"], undefined);
   assert.equal(budget["timeout_mode"], "active");
   h.timer.advance(200);
   await flush();
@@ -179,10 +180,10 @@ test("idle cleanup completes successfully and a later input continues the same t
   assert.equal(h.requests.length, 2);
 });
 
-test("automatic continuation retains cumulative budget and explicit close prevents reopening", async t => {
+test("automatic continuation accumulates usage and explicit close prevents reopening", async t => {
   const h = harness();
   t.after(h.cleanup);
-  const id = String(value(await h.call("spawn_agent", { message: "go", token_budget: 100, idle_timeout_ms: 50 }))["agent_id"]);
+  const id = String(value(await h.call("spawn_agent", { message: "go", idle_timeout_ms: 50 }))["agent_id"]);
 
   await flush();
   h.timer.advance(51);
@@ -191,9 +192,9 @@ test("automatic continuation retains cumulative budget and explicit close preven
   await flush();
   const budget = report(await h.call("wait_agent", { targets: [id], timeout_ms: 0 }), id)["budget"] as JsonObject;
 
-  assert.equal(budget["token_limit"], 100);
+  assert.equal(budget["token_limit"], undefined);
   assert.equal(budget["tokens_used"], 60);
-  assert.equal(budget["tokens_remaining"], 40);
+  assert.equal(budget["tokens_remaining"], undefined);
   h.timer.advance(51);
   await flush();
   await h.call("close_agent", { target: id });
@@ -208,7 +209,7 @@ test("malformed settings and unknown input modes have no execution side effects"
   t.after(h.cleanup);
 
   for (const args of [{ timeout_ms: 0 }, { timeout_ms: 1.5 }, { idle_timeout_ms: -1 },
-    { token_budget: 0 }, { allowed_tools: "read_file" }, { allowed_tools: [false] }]) {
+    { allowed_tools: "read_file" }, { allowed_tools: [false] }]) {
     const result = await h.call("spawn_agent", { message: "go", ...args });
     assert.equal(result.outcome === "error" ? result.code : "", "invalid_arguments");
   }
@@ -290,7 +291,7 @@ test("retired usage is charged before recovery even when reported after cancella
     release();
     await h.cleanup();
   });
-  const id = String(value(await h.call("spawn_agent", { message: "go", token_budget: 100 }))["agent_id"]);
+  const id = String(value(await h.call("spawn_agent", { message: "go" }))["agent_id"]);
 
   await flush();
   await h.call("send_input", { target: id, message: "more" });
@@ -304,7 +305,7 @@ test("retired usage is charged before recovery even when reported after cancella
   const budget = report(await h.call("wait_agent", { targets: [id], timeout_ms: 0 }), id)["budget"] as JsonObject;
 
   assert.equal(budget["tokens_used"], 100);
-  assert.equal(budget["tokens_remaining"], 0);
+  assert.equal(budget["tokens_remaining"], undefined);
 });
 
 test("collecting a failed terminal with release_on_ready cannot silently resume it", async t => {

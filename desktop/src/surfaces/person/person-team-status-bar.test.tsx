@@ -41,15 +41,15 @@ describe('surfaces/person/PersonTeamStatusBar (Foundation spec §10.7)', () => {
       ],
     });
     render(<PersonTeamStatusBar run={run} onOpenTeam={() => {}} />);
-    expect(screen.getByText(/动手 运行中 · 改 Login.tsx/)).toBeTruthy();
-    expect(screen.getByText(/团队进行中/).textContent).not.toContain('代表你');
+    expect(screen.getByText(/实施工程师 运行中 · 改 Login.tsx/)).toBeTruthy();
+    expect(screen.getByText(/团队进行中/).textContent).not.toContain('需求分析师');
   });
 
   it('one line: 团队进行中 · <active member> <status> · <summary>', () => {
     render(
       <PersonTeamStatusBar run={FIXTURE_TEAM_RUN} onOpenTeam={() => {}} />,
     );
-    const line = screen.getByText(/团队进行中 · 动手 运行中 · 正在实现/);
+    const line = screen.getByText(/团队进行中 · 实施工程师 运行中 · 正在实现/);
     // No icon/pill chrome; the only affordance is the 查看 button.
     expect(line.querySelector('svg')).toBeNull();
     expect(screen.getByRole('button', { name: '查看' })).toBeTruthy();

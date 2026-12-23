@@ -8,7 +8,8 @@ import { projectWorkflowImprovementEvidence } from "../../../learning/agent/subs
 import { skillTaskReport } from "../../../learning/agent/subsystems/skill/index.js";
 import type { LearningIssue, LearningIssueReport } from "../../../learning/control/coordination-contract.js";
 import { emptyBoardState, type BoardState } from "../../../learning/control/state.js";
-import { readSessionContent, sessionSourceAddressesForIssue, sessionTaskAddress } from "./session.js";
+import type { SessionRecordView } from "../../../ports/session.js";
+import { readSessionContent, sessionContentAddress, sessionSourceAddressesForIssue, sessionTaskAddress } from "./session.js";
 import { sessionSourceAddressCatalogForIssue, readIssueSessionSourceCatalog } from "./session-issue-address.js";
 import { retrieveContentPacket } from "../../../learning/central/content/material-source.js";
 
@@ -116,4 +117,47 @@ test("method source task catalog remains owner-scoped and bounded even when one 
   assert.ok(exact?.ok);
   assert.ok(exact.value.text.includes("scope:target"));
   assert.ok(!exact.value.text.includes("scope:foreign"));
+});
+
+test("archived skill retrieval keeps the actual source when the original turn has hundreds of matched coordinates", async () => {
+  const original = "Use the latest completed local receipt, while pending receipts leave the result open.";
+  const output = "The earliest result is still available by its exact archived address.";
+  const present = (sessionId: string, turnId: string, roleText: string): SessionRecordView => ({ tornTail: false, records: [
+    { formatVersion: "1", sequence: 0, type: "session_start", sessionId, at, payload: {
+      fingerprint: { schemaVersion: "1", providerId: "contract", model: "contract", toolCatalogHash: "catalog", workspaceId: "workspace:a" } } },
+    { formatVersion: "1", sequence: 1, type: "transcript_item", sessionId, turnId, at, payload: { kind: "user", sequence: 0, text: roleText } },
+  ] });
+  const input = present("current-session", "current-turn", "Learn the reusable verified procedure.");
+  const base = present("saved-session", "previous-turn", "The prior turn belongs to the same session.");
+  const eventCount = 205;
+  const archived: SessionRecordView = { ...base, records: [...base.records,
+    { formatVersion: "1", sequence: 2, type: "transcript_item", sessionId: "saved-session", turnId: "saved-turn", at,
+      payload: { kind: "user", sequence: 0, text: original } },
+    ...Array.from({ length: eventCount }, (_, index) => ({ formatVersion: "1", sequence: index + 3, type: "envelope" as const,
+      sessionId: "saved-session", turnId: "saved-turn", at, payload: { envelope: { protocolVersion: "0.0", eventId: `tool-result-${index}`,
+        sequence: index, timestamp: at, sessionId: "saved-session", turnId: "saved-turn", attemptId: "original-attempt",
+        producerId: "loop", producerSequence: index, kind: "tool_result", payload: { toolCallId: `tool-call-${index}`, status: "succeeded", output } } } })),
+  ] };
+  const signal = new AbortController().signal;
+  const source = await readSessionContent({ session: { async readRecords() { return { ok: true, view: input }; } },
+    sessionId: "current-session", turnId: "current-turn", scope: "repo:a", subsystem: "skill", enabled: () => true, maximumChars: 24000,
+    lookupSession: async id => id === "saved-session" ? { async readRecords() { return { ok: true, view: archived }; } } : undefined,
+    lookupSessionsForTask: async id => id === "saved-turn" ? ["saved-session"] : [] }, signal);
+  assert.ok(source.ok);
+  const target = sessionTaskAddress("saved-turn");
+  const batch = await source.value.source.retrieve({ scope: "repo:a", domain: "skill", boardSequence: 0,
+    issueIds: [], topicIds: [], artifactRefs: [], sourceRefs: [target] }, signal);
+  assert.ok(batch.ok, JSON.stringify(batch));
+  assert.ok(batch.value.requirements.some(req => req.requirement === original));
+  const association = batch.value.records.find(row => row.ref.startsWith("session-content-association:"));
+  assert.ok(association);
+  const [mapping] = JSON.parse(association.text).mappings;
+  assert.equal(mapping.ref, target);
+  assert.ok(mapping.omittedLocators > 0);
+  assert.equal(mapping.locators.length + mapping.omittedLocators, eventCount + 1);
+  assert.ok(!mapping.locators.some((row: { eventId?: string }) => row.eventId === "tool-result-0"));
+  const page = await source.value.source.readMaterial(sessionContentAddress({ sessionId: "saved-session", turnId: "saved-turn",
+    eventId: "tool-result-0" }), signal);
+  assert.ok(page.ok);
+  assert.match(page.value.text, /earliest result is still available/);
 });

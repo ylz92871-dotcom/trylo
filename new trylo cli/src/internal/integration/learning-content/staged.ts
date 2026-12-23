@@ -1,11 +1,11 @@
 import { canonicalJson, contentHashOf, sha256Hex } from "../../learning/control/hash.js";
 import { prepareKnownApplication, prepareResidualReview, compileContentProcess } from "../../learning/central/content/process.js";
-import type { ContentSemanticRequest, ResidualReviewDraft } from "../../learning/central/content/process-contract.js";
+import type { ContentSemanticRequest, ContentSubmissionDiagnostic, ResidualReviewDraft } from "../../learning/central/content/process-contract.js";
 import type { ContentPacket } from "../../learning/central/content/material-contract.js";
 import { createRewardV2BoardPort } from "../reward/v2-board-port.js";
 import { isContentDataSafe } from "./content-confidentiality.js";
 import type { NormalTaskContentRuntime } from "./task-runtime-contract.js";
-import { contentStageDraft, contentStageRecords, type ContentStageBody, type ContentStageRecord } from "./staged-records.js";
+import { contentStageDraft, contentStageRecords, isContentStagePromptChars, type ContentStageBody, type ContentStageRecord } from "./staged-records.js";
 import { extendContentStagePacket, replaceContentStagePacket } from "./staged-material.js";
 
 export type StagedContentResult = { readonly status: "apply_known" | "residual_review"; readonly stageRef: string;
@@ -16,9 +16,18 @@ export type StagedContentResult = { readonly status: "apply_known" | "residual_r
       readonly remaining: readonly { readonly id: string; readonly question: string; readonly whenRelevant: string; readonly expectedChange: string }[];
       readonly assessmentBasis: "domain_model_assessment_not_external_result_qualification";
       readonly publication: Awaited<ReturnType<NormalTaskContentRuntime["publish"]>> }
-  | { readonly status: "rejected" | "stale" | "unconfirmed"; readonly reason: string };
+  | { readonly status: "rejected" | "stale" | "unconfirmed"; readonly reason: string;
+      readonly diagnostics?: readonly ContentSubmissionDiagnostic[] };
 
-const fail = (reason: string): StagedContentResult => ({ status: "rejected", reason });
+const fail = (reason: string, diagnostics: readonly ContentSubmissionDiagnostic[] = []): StagedContentResult => ({ status: "rejected", reason,
+  ...(diagnostics.length === 0 ? {} : { diagnostics }) });
+
+function submissionFeedback() {
+  const diagnostics: ContentSubmissionDiagnostic[] = [];
+  return { diagnostics, report(diagnostic: ContentSubmissionDiagnostic) {
+    if (diagnostics.length < 8) diagnostics.push(diagnostic);
+  } };
+}
 
 /** PA/tool turns carry the semantic steps. There are no hidden model calls, worker claims or funding actions. */
 export function createStagedContentSession(options: { readonly runtime: NormalTaskContentRuntime; readonly enabled: () => boolean;
@@ -76,8 +85,9 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
     return undefined;
   }
 
-  function requestFor(packet: ContentPacket, maximum: number, applicationJson?: string) {
-    return applicationJson === undefined ? prepareKnownApplication(packet, maximum) : prepareResidualReview(packet, applicationJson, maximum);
+  function restoreReview(prepared: Extract<ContentStageBody, { kind: "prepared" }>, applied: Extract<ContentStageBody, { kind: "applied" }>) {
+    const request = prepareResidualReview(prepared.packet, applied.applicationJson, prepared.maximumPromptChars, undefined, applied.requestHash);
+    return request.ok && request.value.inputHash === applied.requestHash ? request.value : undefined;
   }
 
   const api = {
@@ -85,7 +95,7 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
       const stopped = check(signal);
       if (stopped) return fail(stopped);
 
-      if (!Number.isSafeInteger(input.maximumPromptChars) || input.maximumPromptChars < 1 || input.maximumPromptChars > 100000) return fail("content_stage_capacity");
+      if (!isContentStagePromptChars(input.maximumPromptChars)) return fail("content_stage_capacity");
 
       const requestId = input.requestId ?? `turn-content:${contentHashOf([identity.turnId, input.issueId ?? "task"])}`;
       if (!requestId.trim() || requestId.length > 256) return fail("content_stage_request_identity");
@@ -126,13 +136,13 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
           }
 
           if (refreshFrom === undefined) {
-            const request = requestFor(existing.body.packet, existing.body.maximumPromptChars, applied.body.applicationJson);
-            return request.ok ? { status: "residual_review", stageRef: applied.ref, request: request.value } : fail(request.reason);
+            const request = restoreReview(existing.body, applied.body);
+            return request ? { status: "residual_review", stageRef: applied.ref, request } : fail("content_stage_input_changed");
           }
         }
 
         if (refreshFrom === undefined) {
-          const request = requestFor(existing.body.packet, existing.body.maximumPromptChars);
+          const request = prepareKnownApplication(existing.body.packet, existing.body.maximumPromptChars);
           return request.ok && request.value.inputHash === existing.body.requestHash
             ? { status: "apply_known", stageRef: existing.ref, request: request.value } : fail("content_stage_input_changed");
         }
@@ -141,7 +151,7 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
       const prepared = refreshed ?? await options.runtime.prepare(input, signal);
       if (!prepared.ok) return fail(prepared.reason);
 
-      const packet = prepared.value.packet, request = requestFor(packet, input.maximumPromptChars);
+      const packet = prepared.value.packet, request = prepareKnownApplication(packet, input.maximumPromptChars);
       if (!request.ok) return fail(request.reason);
 
       const snapshot = await read();
@@ -166,15 +176,19 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
       const snapshot = await read(), original = preparation(snapshot.stages, input.stageRef);
       if (original?.body.kind !== "prepared") return fail("content_preparation_missing");
 
-      const first = requestFor(original.body.packet, original.body.maximumPromptChars);
+      const first = prepareKnownApplication(original.body.packet, original.body.maximumPromptChars);
       if (!first.ok || first.value.inputHash !== original.body.requestHash || input.inputHash !== original.body.requestHash) return fail("content_stage_input_changed");
 
-      const request = requestFor(original.body.packet, original.body.maximumPromptChars, input.applicationJson);
-      if (!request.ok) return fail(request.reason);
+      const previous = snapshot.stages.filter(row => row.body.kind === "applied" && row.body.preparationRef === original.ref);
+      const previousBody = previous[0]?.body;
+      const feedback = submissionFeedback();
+      const request = prepareResidualReview(original.body.packet, input.applicationJson, original.body.maximumPromptChars,
+        feedback.report, previousBody?.kind === "applied" ? previousBody.requestHash : undefined);
+      if (!request.ok) return fail(request.reason, feedback.diagnostics);
 
       const applicationJson = canonicalJson(JSON.parse(input.applicationJson));
-      const previous = snapshot.stages.filter(row => row.body.kind === "applied" && row.body.preparationRef === original.ref);
       if (previous.some(row => row.body.kind === "applied" && row.body.applicationJson !== applicationJson)) return fail("content_stage_conflict");
+      if (previous.some(row => row.body.kind === "applied" && row.body.requestHash !== request.value.inputHash)) return fail("content_stage_input_changed");
 
       const saved = await save(snapshot.revision, { schemaVersion: 1, sessionId: identity.sessionId, turnId: identity.turnId,
         kind: "applied", preparationRef: original.ref, applicationJson, requestHash: request.value.inputHash }, signal);
@@ -193,11 +207,11 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
       const original = preparation(snapshot.stages, applied.body.preparationRef);
       if (original?.body.kind !== "prepared") return fail("content_preparation_missing");
 
-      const request = requestFor(original.body.packet, original.body.maximumPromptChars, applied.body.applicationJson);
-      if (!request.ok || request.value.inputHash !== applied.body.requestHash || input.inputHash !== applied.body.requestHash) return fail("content_stage_input_changed");
+      if (input.inputHash !== applied.body.requestHash || !restoreReview(original.body, applied.body)) return fail("content_stage_input_changed");
 
-      const output = compileContentProcess(original.body.packet, applied.body.applicationJson, input.reviewJson);
-      if (!output.ok) return fail(output.reason);
+      const feedback = submissionFeedback();
+      const output = compileContentProcess(original.body.packet, applied.body.applicationJson, input.reviewJson, feedback.report);
+      if (!output.ok) return fail(output.reason, feedback.diagnostics);
 
       const reviewJson = canonicalJson(JSON.parse(input.reviewJson));
       if (snapshot.stages.some(row => row.body.kind === "reviewed" && row.body.applicationRef === applied.ref && row.body.reviewJson !== reviewJson)) return fail("content_stage_conflict");
@@ -219,8 +233,8 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
         assessmentBasis: "domain_model_assessment_not_external_result_qualification" };
     },
 
-    /** Fetching a previously deferred source admits a new immutable preparation and returns its
-     * real request/hash. Old stage inputs cannot cite a page that was never in their material. */
+    /** A deferred observation needs a new immutable input. A catalog or an exact view of
+     * already admitted rows leaves the current stage and its citations intact. */
     async readMaterial(input: { readonly stageRef: string; readonly evidenceRef: string; readonly start?: number; readonly maximumChars?: number }, signal: AbortSignal) {
       const stopped = check(signal);
       if (stopped) return { ok: false as const, reason: stopped };
@@ -228,12 +242,13 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
       const snapshot = await read(), original = preparation(snapshot.stages, input.stageRef);
       if (original?.body.kind !== "prepared") return { ok: false as const, reason: "content_preparation_missing" };
 
-      const record = original.body.packet.records.find(row => row.ref === input.evidenceRef);
+      const packet = original.body.packet;
+      const record = packet.records.find(row => row.ref === input.evidenceRef);
       const start = input.start ?? 0, maximum = input.maximumChars ?? 2048;
       if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(maximum) || maximum < 2 || maximum > 8192) return { ok: false as const, reason: "content_page_invalid" };
 
       if (record === undefined) {
-        const page = await options.runtime.readMaterial({ packet: original.body.packet, evidenceRef: input.evidenceRef, start, maximumChars: maximum }, signal);
+        const page = await options.runtime.readMaterial({ packet, evidenceRef: input.evidenceRef, start, maximumChars: maximum }, signal);
         if (!page.ok) {
           if (page.reason !== "content_material_missing" && page.reason !== "content_feedback_material_missing") return page;
 
@@ -249,7 +264,8 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
           // under the old ref. Still-advertised missing sources remain a real transport failure.
           if (replacement.records.some(row => row.ref === input.evidenceRef)
             || replacement.materials.some(row => row.recordRefs.includes(input.evidenceRef))
-            || replacement.aliases?.some(row => row.ref === input.evidenceRef)) return page;
+            || replacement.aliases?.some(row => row.ref === input.evidenceRef)
+            || replacement.retrieval.requestedRefs.includes(input.evidenceRef)) return page;
 
           const latest = await read();
           if (preparation(latest.stages, original.ref)?.ref !== original.ref) return { ok: false as const, reason: "content_stage_changed_during_material_read" };
@@ -258,7 +274,7 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
           const nextPacket = replaceContentStagePacket(replacement, latest.revision, previous);
           if (!nextPacket.ok) return nextPacket;
 
-          const request = requestFor(nextPacket.value, original.body.maximumPromptChars);
+          const request = prepareKnownApplication(nextPacket.value, original.body.maximumPromptChars);
           if (!request.ok) return request;
 
           const saved = await save(latest.revision, { schemaVersion: 1, sessionId: identity.sessionId, turnId: identity.turnId,
@@ -274,11 +290,28 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
         const latest = await read(), active = preparation(latest.stages, original.ref);
         if (active?.ref !== original.ref) return { ok: false as const, reason: "content_stage_changed_during_material_read" };
 
+        const navigation = page.navigation;
+        const existingRows = navigation?.kind === "public_turn" && navigation.records.length > 0 && navigation.records.every(row =>
+          packet.records.some(saved => saved.ref === row.ref
+            && saved.scope === page.value.originalScope && saved.runId === row.runId && saved.sequence === row.sequence
+            && saved.origin === row.origin && contentHashOf(saved.text) === row.sourceHash));
+        if (navigation?.kind === "issue_source_catalog" || existingRows) {
+          const named = latest.stages.find(row => row.ref === input.stageRef);
+          if (named?.ref !== original.ref && (named?.body.kind !== "applied" || named.body.preparationRef !== original.ref)) {
+            return { ok: false as const, reason: "content_stage_input_changed",
+              instruction: "An earlier read already added evidence. Use its next action or begin_content to obtain the current stage and inputHash." };
+          }
+          const catalog = navigation?.kind === "issue_source_catalog";
+          return { ok: true as const, source: page.value, stageRef: input.stageRef, materialStatus: catalog ? "source_catalog" as const : "already_in_stage" as const,
+            instruction: catalog ? "Current stage and inputHash are unchanged. Use these addresses to locate original record refs; cite the records themselves."
+              : "Current stage and inputHash are unchanged. Cite the existing packet.records ref and exact text of each original row you use." };
+        }
+
         const previous = latest.stages.find(row => row.body.kind === "applied" && row.body.preparationRef === original.ref);
         const extended = extendContentStagePacket(original.body.packet, page.value, latest.revision, previous);
         if (!extended.ok) return extended;
 
-        const request = requestFor(extended.value, original.body.maximumPromptChars);
+        const request = prepareKnownApplication(extended.value, original.body.maximumPromptChars);
         if (!request.ok) return request;
 
         const evidence = extended.value.records.find(row => row.ref === `content-source-page:${contentHashOf(page.value)}`)!;
@@ -293,7 +326,7 @@ export function createStagedContentSession(options: { readonly runtime: NormalTa
 
         return { ok: true as const, record: evidence, source: page.value, sourceHash: sha256Hex(evidence.text),
           next: { status: "apply_known" as const, stageRef: saved.ref, request: request.value },
-          instruction: "This source page is now admitted to the successor input. Use next.stageRef and next.request.inputHash; prior public applications are retained for reuse." };
+          instruction: "This page adds material to the successor input. Submit its apply_known using next.stageRef and next.request.inputHash. The previous application is available as a prior model result; use the new residual_review stage returned after apply_known." };
       }
 
       if (start > record.text.length || start > 0 && /[\udc00-\udfff]/.test(record.text[start]!)) return { ok: false as const, reason: "content_page_invalid" };

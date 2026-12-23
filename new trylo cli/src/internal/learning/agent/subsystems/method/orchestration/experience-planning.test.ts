@@ -139,3 +139,48 @@ test("missing registered facts are offered once for clarification and never infe
   assert.deepEqual(await service.context({ ...context, features: { format: "csv" } }), []);
   assert.deepEqual(service.takeContextConditions?.(), [], "an explicit mismatch never requests a fabricated match");
 });
+
+test("catalog ranks current requirements above file stems and excluded values, without assuming the missing facts", async () => {
+  const view = viewOf(2, false);
+  const facts = view.facts.map((fact, index) => {
+    assert.ok(fact.kind === "scope");
+    const predicate = index === 0 ? { all: [{ feature: "format", value: "json" }], exclude: [] } :
+      { all: [{ feature: "format", value: "json" }], exclude: [{ feature: "output", value: "signed_receipt" }] };
+    return { ...fact, description: index === 0 ? "Generate records" : "stale", hypothesis: { ...fact.hypothesis, predicate } };
+  });
+  const service = runtime(() => ({ ...view, facts: [...facts, {
+    kind: "restriction", factId: "r", versionId: "v0", scopeId: "base", sequence: view.sequence + 1,
+    reason: "Only when a receipt is due", predicate: { all: [...facts[0]!.hypothesis.predicate.all,
+      { feature: "output", value: "signed_receipt" }], exclude: [] },
+  }] }));
+  const situation = "Deliver a signed receipt from stale.json";
+  const catalog = await service.slot("first", ["method_context"], situation, 1, 1);
+  assert.equal(catalog?.receipts.length, 0);
+  assert.match(catalog!.message.content.split("\n")[1]!, /"versionId":"v0"/);
+
+  const context = { taskId: "first", opportunityId: "receipt", situation, features: { format: "json" } };
+  assert.deepEqual(await service.context(context), []);
+  assert.equal(service.takeContextConditions?.()[0]?.versionId, "v0");
+  const selected = await service.context({ ...context, features: { ...context.features, output: "signed_receipt" } });
+  assert.deepEqual(selected.map(item => item.versionId), ["v0"]);
+  assert.equal((await service.slot("first", ["method_context"], situation, 1, 3))?.receipts.length, 1);
+
+  const override = await service.slot("first", ["method_context"], "Change of plan: return the raw file", 4, 4);
+  assert.equal(override?.receipts.length, 0);
+  await assert.rejects(service.decide({ versionId: "v0", scopeId: "base", action: "adopt", reason: "late" }), /unbound/);
+});
+
+test("context diagnostics distinguish incomplete inputs, mismatches and packing loss without storing the cue", async () => {
+  const view = viewOf(12, false);
+  const observed: Record<string, string | number | boolean>[] = [];
+  const service = createExperienceRuntime({ store: { load: async () => view, append: async () => { throw new Error("unexpected write"); } },
+    emit: (_kind, payload) => { observed.push(payload); }, correct: async () => {}, revise: async () => {} });
+  const task = { taskId: "diagnostic", opportunityId: "test", situation: "private input" };
+  for (const features of [{}, { format: "xml" }, { format: "json" }]) await service.context({ ...task, features });
+  const counts = observed.filter(row => row.component === "method_context");
+  assert.deepEqual(counts.map(row => row.matchedScopes), [0, 0, 12]);
+  assert.deepEqual(counts.map(row => row.pendingConditions), [4, 0, 0]);
+  assert.equal(Number(counts[2]!.selected) + Number(counts[2]!.omittedByBudget), 12);
+  assert.ok(Number(counts[2]!.omittedByBudget) > 0);
+  assert.ok(!JSON.stringify(counts).includes(task.situation));
+});

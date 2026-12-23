@@ -136,6 +136,42 @@ function asRecord(value: unknown): Record<string, unknown> {
 export class RemoteRouter {
   constructor(private readonly ctx: RemoteRouterContext) {}
 
+  private readonly decisions = new Map<string, { decision: 'allow' | 'deny'; result: Promise<RemoteRouteOutcome>; settled: boolean }>()
+
+  private decide(requestId: string, decision: 'allow' | 'deny'): Promise<RemoteRouteOutcome> {
+    const existing = this.decisions.get(requestId)
+    if (existing?.decision === decision) return existing.result
+    if (existing) return Promise.resolve({ ok: false, error: {
+      code: 'DECISION_CONFLICT', message: 'This approval already has a decision.', statusCode: 409,
+    } })
+
+    if (this.decisions.size >= 1024) {
+      const settled = [...this.decisions].find(([, entry]) => entry.settled)
+      if (!settled) return Promise.resolve({ ok: false, error: {
+        code: 'APPROVALS_BUSY', message: 'Desktop is processing pending approvals.', statusCode: 429,
+      } })
+      this.decisions.delete(settled[0])
+    }
+
+    // Reserve the request before entering its approval authority. Different
+    // HTTP keys and a retried response still refer to the same approval.
+    const result = Promise.resolve().then(async (): Promise<RemoteRouteOutcome> => {
+      const accepted = await this.ctx.approvals.decide(requestId, decision)
+      if (!accepted) {
+        // The authority explicitly declined this delivery. Its pending
+        // request may recover, so a later user decision can enter again.
+        this.decisions.delete(requestId)
+        return { ok: false, error: {
+          code: 'APPROVAL_UNAVAILABLE', message: 'This approval was not accepted. Refresh its current state before retrying.', statusCode: 409,
+        } }
+      }
+      return { ok: true, result: { ok: true } }
+    }).finally(() => { entry.settled = true })
+    const entry = { decision, result, settled: false }
+    this.decisions.set(requestId, entry)
+    return result
+  }
+
   private readonly handlers: Readonly<Record<string, RemoteRouteHandler>> = {
     projects: async () => ({
       ok: true,
@@ -164,6 +200,10 @@ export class RemoteRouter {
     },
     task: async (payload, requestId) => {
       const record = asRecord(payload);
+      if ((typeof record.expectedProjectId === 'string' && record.expectedProjectId !== this.ctx.workspaces.activeProjectId()) ||
+          (typeof record.expectedSessionId === 'string' && record.expectedSessionId !== this.ctx.sessions.activeSessionId())) {
+        return { ok: false, error: { code: 'REMOTE_TARGET_CHANGED', message: 'Desktop changed the active conversation.', statusCode: 409 } }
+      }
       const text = String(record.text ?? '');
       const surface = parseTaskSurface(record.surface);
       const rawAttachments = Array.isArray(record.attachments) ? record.attachments : [];
@@ -196,8 +236,11 @@ export class RemoteRouter {
     },
     permission: async (payload) => {
       const record = asRecord(payload);
-      await this.ctx.approvals.decide(String(record.requestId ?? ''), record.decision === 'deny' ? 'deny' : 'allow');
-      return { ok: true, result: { ok: true } };
+      if (typeof record.requestId !== 'string' || !record.requestId ||
+          (record.decision !== 'allow' && record.decision !== 'deny')) {
+        return { ok: false, error: { code: 'INVALID_DECISION', message: 'Invalid approval decision.', statusCode: 400 } }
+      }
+      return this.decide(record.requestId, record.decision);
     },
     artifacts: async () => ({
       ok: true,
@@ -226,7 +269,7 @@ export class RemoteRouter {
    *  unknown name is answered with an error — never a hang (§8.1). */
   async handle(request: RemoteRequestEvent): Promise<void> {
     const { requestId, name, payload } = request;
-    const handler = this.handlers[name];
+    const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
     try {
       if (!handler) {
         await this.ctx.respond(requestId, false, undefined, { code: 'UNKNOWN_HANDLER', message: `unknown remote handler '${name}'`, statusCode: 404 });

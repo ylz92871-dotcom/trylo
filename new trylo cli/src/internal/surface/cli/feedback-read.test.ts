@@ -139,7 +139,8 @@ test("explicit feedback CLI reads the full source cohort without task IO; presen
     assert.equal(cli.legacyRevision.unitId, exposure.id);
     assert.equal(cli.legacyRevision.afterFeedbackCount, cli.legacyRevision.beforeFeedbackCount + 1);
     assert.equal(cli.questions.shown, 4);
-    assert.ok(cli.questions.groups.every((group: { shown: number }) => group.shown === 1));
+    assert.ok(cli.questions.groups.filter((group: { available: number }) => group.available > 0)
+      .every((group: { shown: number }) => group.shown === 1));
     assert.deepEqual(await boardBytes(boardRoot), before);
     assert.equal(await readFile(file, "utf8"), raw);
     const child = spawnSync(process.execPath, [fileURLToPath(new URL("../../../cmd/trylo/main.js", import.meta.url)), ...args],

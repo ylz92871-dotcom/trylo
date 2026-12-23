@@ -5,11 +5,13 @@ import { isRunFailure, type RunFailure, type RunScaffold } from "../run-command.
 import type { CliSink } from "../render.js";
 import { scaffoldAfterTurn } from "../turn-threading.js";
 import { collectingSink } from "./event-wire.js";
-import type { TuiIo } from "./io.js";
+import { bodyGeometry, type TuiIo } from "./io.js";
 import { cancelNote, type InterruptHub } from "./interrupt-hub.js";
 import type { MidRunInput } from "./mid-run-input.js";
 import { createPainter, type Painter } from "./painter.js";
 import { pushSystemLine, reduceTuiEvent, type TuiState } from "./state.js";
+import type { WorkIntent } from "../interactive-work.js";
+import { railWidth } from "./work-progress.js";
 import type { TuiPaint } from "./theme.js";
 
 /**
@@ -52,6 +54,7 @@ export type TuiTurnRunner = (
    * parameter — means the turn runs exactly as it always did.
    */
   pendingInput?: (turnId: string) => ReadonlyArray<AddressedUserInput>,
+  intent?: WorkIntent,
 ) => Promise<TurnOutcome | RunFailure>;
 
 export type TurnStep = {
@@ -75,6 +78,7 @@ export async function tuiTurn(
   paint: TuiPaint,
   painterRef: { current?: Painter | undefined },
   mid?: MidRunInput,
+  intent?: WorkIntent,
 ): Promise<TurnStep> {
   const before = state.lines.length;
   const notes: string[] = [];
@@ -108,14 +112,14 @@ export async function tuiTurn(
       live = pushSystemLine(
         live,
         texts.length === 1
-          ? `taken into this turn: ${texts[0]}`
-          : `taken into this turn: ${texts.length} messages`,
+          ? `本轮已追加  ${texts[0]}`
+          : `本轮已追加 ${texts.length} 条消息`,
       );
       painter.request(live);
     },
 
     onRefused: (text, reason) => {
-      live = pushSystemLine(live, `not taken (${reason}): ${text}`);
+      live = pushSystemLine(live, `未能追加（${reason}）  ${text}`);
       painter.request(live);
     },
   });
@@ -137,11 +141,12 @@ export async function tuiTurn(
       scaffold,
       input,
       collectingSink(notes, (event) => {
-        live = reduceTuiEvent(live, event, io.size().columns);
+        live = reduceTuiEvent(live, event, bodyGeometry(io, io.captureView ? railWidth(live, io.size()) : 0).width);
         painter.request(live);
       }),
       cancelTurn.signal,
       mid?.pendingInput,
+      intent,
     );
 
     hub.cancelTurn = undefined;
@@ -160,7 +165,7 @@ export async function tuiTurn(
     // Said before anything else, because it is the one thing a person can act
     // on: their words did not disappear, they simply were not answered yet.
     for (const text of leftover) {
-      next = pushSystemLine(next, `not delivered (the turn ended first): ${text}`);
+      next = pushSystemLine(next, `本轮已结束，未送达  ${text}`);
     }
 
     for (const note of notes) {
@@ -168,6 +173,8 @@ export async function tuiTurn(
     }
 
     if (!isTurnOutcome(outcome)) {
+      next = { ...next, running: false, lastStatus: "failed",
+        ...(next.fileWorkflow?.status === "running" ? { fileWorkflow: { ...next.fileWorkflow, status: "failed" as const } } : {}) };
       next = pushSystemLine(next, outcome.message);
       next = pushSystemLine(next, outcome.hint);
       painter.settle(next);

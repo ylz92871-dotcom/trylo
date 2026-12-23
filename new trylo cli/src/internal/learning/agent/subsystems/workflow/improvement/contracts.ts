@@ -23,12 +23,14 @@ export type WorkflowImprovementEvidence = {
   readonly sourceVersionId?: string;
 };
 
+export const WORKFLOW_BUSINESS_TRIGGERS = ["repeated_inefficiency", "user_correction", "observed_execution"] as const;
+
 export type WorkflowOpportunity = {
   readonly opportunityId: string;
   /** Stable problem identity within this exact scope/family; wording may change. */
   readonly issueKey: string;
   readonly task: WorkflowProcessTask;
-  readonly trigger: "repeated_inefficiency" | "user_correction" | "central_research";
+  readonly trigger: typeof WORKFLOW_BUSINESS_TRIGGERS[number] | "central_research";
   readonly problem: string;
   readonly desiredOutcome: string;
   readonly evidenceRefs: readonly string[];

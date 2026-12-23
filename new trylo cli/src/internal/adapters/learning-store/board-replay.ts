@@ -2,7 +2,7 @@ import type { Hash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { reduce } from "../../learning/control/reducer.js";
+import { reduceRecordedCommand } from "../../learning/control/reducer.js";
 import { recoverMethodCommandIdentities } from "../../learning/control/method-replay.js";
 import { emptyBoardState, type BoardState } from "../../learning/control/state.js";
 import type { StoreLoadErr } from "../../learning/control/store-port.js";
@@ -166,7 +166,7 @@ export async function readVerifiedBoard(root: string, priorGeneration: number, p
 
       // Unlike the cold path, suffixes cannot restore an unproved old command ID.
       for (const record of suffix.records) {
-        const reduced = reduce(state, record.command);
+        const reduced = reduceRecordedCommand(state, record.command);
         if (!reduced.ok) return { ok: false, reason: reduced.reason, detail: reduced.detail };
         state = reduced.state;
       }
@@ -193,7 +193,7 @@ export async function readVerifiedBoard(root: string, priorGeneration: number, p
   state = recoverMethodCommandIdentities(state, parsed.records.map(record => record.command));
 
   for (const record of parsed.records) {
-    const reduced = reduce(state, record.command);
+    const reduced = reduceRecordedCommand(state, record.command);
     if (!reduced.ok) return { ok: false, reason: reduced.reason, detail: reduced.detail };
     state = reduced.state;
   }

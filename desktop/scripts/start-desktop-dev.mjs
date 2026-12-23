@@ -9,6 +9,29 @@ import { stageMacosComputerUse } from './build/macos/stage-macos-computer-use.mj
 
 const desktopRoot = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
+const simulation = args[0] === '--simulation';
+if (simulation) args.shift();
+const help = args.some(arg => arg === '--help' || arg === '-h');
+
+// Probe the same runtime as the source host before staging or asking a previous
+// window to close. The selection lives only in this launcher and its children.
+if (simulation && !help) {
+  const { findDesignRuntime } = await import('../../desktop-services/src/tooling/physical-design/runtime.mjs');
+  const root = resolve(desktopRoot, '..');
+  if (!process.env.TRYLO_SIMULATION_PYTHON?.trim()) {
+    const executable = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python';
+    process.env.TRYLO_SIMULATION_PYTHON = resolve(root, '_workspace/cache/embodiment-mj337', executable);
+  }
+  try {
+    const runtime = await findDesignRuntime(root);
+    if (!runtime.simulationPython) throw new Error(runtime.simulationError ?? 'simulation_venv_unavailable');
+  } catch (error) {
+    throw new Error(`仿真环境未就绪（${error.message}）。请检查 Python 3.10+ 和 TRYLO_SIMULATION_PYTHON 指定的虚拟环境，`
+      + '按 desktop-services/toolchain/physical-design/README.md 安装依赖。普通开发可用 pnpm --dir desktop tauri:dev。',
+    { cause: error });
+  }
+}
+
 const environment = { ...process.env };
 let devResourceConfig;
 
@@ -16,14 +39,14 @@ let devResourceConfig;
 // Source services write the normal Desktop data directory, so dev must use
 // the same interpreter that launched this script. Installed builds retain
 // their bundled resolver; an explicit operator override remains authoritative.
-if (!args.some(arg => arg === '--help' || arg === '-h') && !environment.TRYLO_NODE_BINARY?.trim()) {
+if (!help && !environment.TRYLO_NODE_BINARY?.trim()) {
   environment.TRYLO_NODE_BINARY = process.execPath;
 }
 
 // Dev uses the checkout being edited, rather than the last staged release
 // resources that the native resolver otherwise prefers. Operator overrides
 // remain authoritative; installed builds still use the bundled resolver.
-if (!args.some(arg => arg === '--help' || arg === '-h') && !environment.TRYLO_CLI_SCRIPT?.trim()) {
+if (!help && !environment.TRYLO_CLI_SCRIPT?.trim()) {
   ensureDevelopmentCli();
   const cliScript = resolve(desktopRoot, '../new trylo cli/dist/cmd/trylo/main.js');
   if (!existsSync(cliScript)) {
@@ -34,7 +57,7 @@ if (!args.some(arg => arg === '--help' || arg === '-h') && !environment.TRYLO_CL
 
 // Debug builds validate bundle resources too. Do not require a full release
 // sidecar publish (or downloads) just to supply this checkout's manifest.
-if (!args.some(arg => arg === '--help' || arg === '-h')) {
+if (!help) {
   devResourceConfig = prepareDevResources(desktopRoot);
   if (process.platform === 'darwin' && process.arch === 'arm64') {
     stageMacosComputerUse(resolve(desktopRoot, 'src-tauri/resources'));
@@ -49,7 +72,7 @@ if (!args.some(arg => arg === '--help' || arg === '-h')) {
 
 // Windows cannot replace an executable still mapped by an old Desktop window.
 // Ask that exact checkout's window to close; never kill it or other checkouts.
-if (process.platform === 'win32' && !args.some(arg => arg === '--help' || arg === '-h')) {
+if (process.platform === 'win32' && !help) {
   // Vite's native transforms and sandbox checks must not share a locked temp DLL.
   const developmentTemp = resolve(desktopRoot, '../_workspace/tmp/desktop-dev', String(process.pid));
   mkdirSync(developmentTemp, { recursive: true });

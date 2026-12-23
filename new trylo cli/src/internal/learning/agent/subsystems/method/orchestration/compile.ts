@@ -7,6 +7,8 @@ import {
   type VariantRecord,
 } from "../domain/contracts.js";
 import { candidatePool } from "../assets/archive.js";
+import { compareEvidence, slotCandidates } from "../domain/slot-evidence.js";
+import { isCentralResearchMethodOrigin } from "../domain/research-origin.js";
 
 /**
  * 上场是**编译**，不是检索。
@@ -23,18 +25,20 @@ import { candidatePool } from "../assets/archive.js";
  * 出空槽，而空槽的注入是恒等（`withInjectedSlot`），于是关学习与开着但空档在
  * 字节上不可区分。
  *
- * **排序第一键不是生次数**（`§8.3`）：槽 A 取匹配最细的，槽 B 才用次数；次数
- * 只做同分打破。抽签、轮转、随机都不会出现——同一次请求必须有同一个槽。
+ * 先按当前事实与证据消解同一范围内的版本竞争，再分配两个槽。
+ * 曝光次数只用于其他条件相同的独立建议，不能决定互斥版本的胜负。
  */
 
 /** 一次编译要问的全部问题。 */
 export type CompileRequest = {
   readonly archive: ReadonlyArray<VariantRecord>;
+  /** Ranking only, after exact tool, family and hook checks. */
+  readonly retrievalCue?: string;
   /** 本轮真实存在的工具名。 */
   readonly toolNames: ReadonlyArray<string>;
   /** 本 session 最近未消解的释放理由族；没有就是没有（家族过滤不生效）。 */
   readonly currentFamily: FailureFamily | undefined;
-  /** 上一拍的钩子标签；没有钩子就是不因标签过滤。 */
+  /** 上一拍的钩子标签，缺失时不能证明显式标签条件。 */
   readonly hookLabels: ReadonlyArray<LabelId> | undefined;
   readonly slotChars: number;
   readonly slotCards: number;
@@ -91,7 +95,8 @@ export function slotLinesOf(hints: ReadonlyArray<string>): ReadonlyArray<string>
 }
 
 export function compileSlot(request: CompileRequest): CompiledSlot {
-  const eligible = candidatePool(request.archive).filter((variant) => appliesTo(variant, request));
+  const applicable = candidatePool(request.archive).filter((variant) => appliesTo(variant, request));
+  const eligible = slotCandidates(applicable, request.retrievalCue);
   const first = bestMatch(eligible, request);
   const rest = rankedForSlotB(
     eligible.filter((variant) => variant.versionId !== first?.versionId),
@@ -110,11 +115,12 @@ export function compileSlot(request: CompileRequest): CompiledSlot {
  *  - `tools`：声明的每个工具都要真的在本轮目录里。不要求目录等于声明——卡是
  *    「这条经验关于某个工具」，不是「这个目录长这样」。
  *  - `failureFamily`：只在当前正撞着这一族时适用。没撞着就是不适用的时刻。
- *  - `labels`：与上一拍的钩子有交集。**没有钩子就不因标签过滤**——没有依据的
- *    过滤会把「没钩子」变成「什么都选不上」。
+ *  - `labels`：只对显式要求标签的卡，要求上一拍钩子与之有交集。
  *  - `sameSession`：恒真。字段在这里，是为了跨 session 的以后不必改形状。
  */
 function appliesTo(variant: VariantRecord, request: CompileRequest): boolean {
+  // Only method_context has the current facts needed to match a research scope.
+  if (isCentralResearchMethodOrigin(variant.card.lineage.createdFrom)) return false;
   const scope = variant.card.appliesWhen;
   const tools = scope.tools;
   if (tools !== undefined && tools.some((name) => !request.toolNames.includes(name))) {
@@ -125,22 +131,7 @@ function appliesTo(variant: VariantRecord, request: CompileRequest): boolean {
     return false;
   }
 
-  return withinHook(scope.labels, request.hookLabels);
-}
-
-function withinHook(
-  declared: ReadonlyArray<LabelId> | undefined,
-  hookLabels: ReadonlyArray<LabelId> | undefined,
-): boolean {
-  if (hookLabels === undefined || hookLabels.length === 0) {
-    return true;
-  }
-
-  if (declared === undefined || declared.length === 0) {
-    return true;
-  }
-
-  return declared.some((label) => hookLabels.includes(label));
+  return !scope.labels?.length || scope.labels.some(label => request.hookLabels?.includes(label));
 }
 
 /**
@@ -165,15 +156,11 @@ function bestMatch(
     (variant) => specificityOf(variant.card.appliesWhen) === specificityOf(top.card.appliesWhen),
   );
 
-  return tieBreak(tied, request, "uses");
+  return rankedForSlotB(tied, request)[0];
 }
 
 /**
- * 槽 B：其余位置按「词表命中 + 次数高」排。
- *
- * 命中是**过滤器**（在 `appliesTo` 里已经生效），这里是同命中条件下的次序：
- * `uses` 降序，同分用 `supports`，再同分用较新的版本。第一键不是生次数，这一
- * 条在 `§8.3` 是明写的。
+ * 槽 B 与槽 A 同分时都先看证据，最后按使用次数和入档顺序确定次序。
  */
 function rankedForSlotB(
   eligible: ReadonlyArray<VariantRecord>,
@@ -182,27 +169,17 @@ function rankedForSlotB(
   const ranked = [...eligible];
 
   ranked.sort((left, right) => {
+    const evidence = compareEvidence(left, right);
+    if (evidence !== 0) return evidence;
+
     if (left.ledger.uses !== right.ledger.uses) {
       return right.ledger.uses - left.ledger.uses;
-    }
-
-    if (left.ledger.supports !== right.ledger.supports) {
-      return right.ledger.supports - left.ledger.supports;
     }
 
     return archiveIndex(request, right) - archiveIndex(request, left);
   });
 
   return ranked;
-}
-
-function tieBreak(
-  tied: ReadonlyArray<VariantRecord>,
-  request: CompileRequest,
-  _key: "uses",
-): VariantRecord | undefined {
-  const ranked = rankedForSlotB(tied, request);
-  return ranked[0];
 }
 
 function archiveIndex(request: CompileRequest, variant: VariantRecord): number {

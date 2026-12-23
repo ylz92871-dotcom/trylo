@@ -6,9 +6,10 @@ import { selectToolFocusedSource, toolCentralSourceBinding, toolCentralStageAtte
 import { resultForJob } from "./pipeline-records.js";
 import { waitingToolJobReady } from "./pipeline-queue.js";
 import { toolFundingGrantMatches } from "./tool-funding-grant.js";
+import type { CentralLearningSourceContext } from "../../../../control/source-context.js";
 
 type Options = { readonly workspaceId: string; readonly mode: "manual" | "after_turn";
-  readonly executionAuthorized: boolean; readonly explicitResume?: boolean };
+  readonly executionAuthorized: boolean; readonly explicitResume?: boolean; readonly context?: CentralLearningSourceContext };
 
 /** Pure owner readiness against the actual preceding assignment. The shared
  * reception owner separately binds that assignment to its exact programRef. */
@@ -70,7 +71,8 @@ export function readToolCentralContinuation(input: CentralResearchContinuationIn
 
   if (!isManagedToolCheckpointContinuation(board, source.jobId, cursorRef)) return wait("tool_continuation_checkpoint_not_resumable");
 
-  if (!planningBoundary && !waitingToolJobReady(board, source.job, source.plan, options.mode, options.executionAuthorized, options.explicitResume === true)) {
+  const evidence = { previous: lastStage.input, context: options.context };
+  if (!planningBoundary && !waitingToolJobReady(board, source.job, source.plan, options.mode, options.executionAuthorized, options.explicitResume === true, evidence)) {
     return wait("tool_continuation_original_evidence_or_authorization_required");
   }
 

@@ -18,6 +18,12 @@ import type { WebToolsConfig } from "../../adapters/tools/web/index.js";
 export type RunScaffold = {
   /** An explicit source-specific UI request cannot redirect its work to another saved focus. */
   readonly centralLearningOnlyIssueId?: string;
+  readonly centralSkillCoordination?: {
+    readonly rootRef: import("../../learning/control/central-budget-contract.js").CentralLearningBudgetRootRef;
+    readonly guardProvider: (provider: import("../../ports/provider.js").ProviderPort) => import("../../ports/provider.js").ProviderPort;
+    readonly nativeMaxOutputTokens: number;
+    readonly contentSource?: import("./central-skill-content-resume.js").CentralSkillContentSource;
+  };
   readonly onCentralLearningResult?: (result: import("../../integration/central-learning/host.js").CentralLearningRunResult) => void;
   readonly centralLearningContextForIssue?: import("../../learning/control/source-context.js").CentralLearningContextReader;
   readonly centralLearning?: import("./central-learning-options.js").CentralLearningOption;
@@ -132,6 +138,12 @@ export type RunScaffold = {
   readonly web?: WebToolsConfig;
   /** `--compact-summary`; omission preserves the composition-owned model default. */
   readonly compactSummary?: CompactSummaryMode;
+  /**
+   * `--session-title` on a session this invocation just opened: the first
+   * prompt may be summarized into a short title by one auxiliary model call.
+   * Absent for resumed/ephemeral turns and for every caller that did not opt in.
+   */
+  readonly sessionTitle?: true;
   /** Releases the session lock. Safe to call more than once. */
   readonly close: () => Promise<void>;
   /**

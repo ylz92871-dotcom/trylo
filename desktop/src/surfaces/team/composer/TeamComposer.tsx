@@ -2,13 +2,18 @@ import type { ReactElement } from 'react';
 import { useState } from 'react';
 import {
   addMember,
-  draftStructuralError,
+  patchOverlay,
+  removeMember,
+  renameMember,
+  setGoal,
+  setSelectedMember,
+  startGate,
   type ComposerDraft,
   type ModelChoice,
 } from './composer-store';
 import { MemberInspector } from './MemberInspector';
 import { MemberList } from './MemberList';
-import type { TeamMemberSpec, TeamRoleId } from '../team-profile-types';
+import type { TeamMemberSpec } from '../team-profile-types';
 import { ExpertSelector, type ExpertLibraryClient } from '../../../experts';
 
 export interface TeamComposerProps {
@@ -34,54 +39,14 @@ export function TeamComposer(props: TeamComposerProps): ReactElement {
   const [saveAsName, setSaveAsName] = useState('');
   const [advanced, setAdvanced] = useState(false);
 
-  const gate = draftStructuralError(draft, { allowNoWorker: props.allowNoWorker });
-  const reason = !props.composerLive
-    ? '在设置里打开 Team 后才能开始'
-    : draft.goal.trim().length === 0
-      ? '缺少目标'
-      : props.inFlight
-        ? '正在开始这场团队…'
-        : gate;
-  const startEnabled =
-    props.composerLive === true &&
-    draft.goal.trim().length > 0 &&
-    gate === '' &&
-    props.inFlight !== true;
-
+  const { enabled: startEnabled, reason } = startGate(draft, props);
   const selectMember = (memberId: string | null): void => {
-    props.onChange({ ...draft, selectedMemberId: memberId });
+    props.onChange(setSelectedMember(draft, memberId));
     if (!memberId) setAdvanced(false);
   };
-  const addMemberRole = (baseRole: TeamRoleId): void => {
-    props.onChange(addMember(draft, baseRole));
+  const patchOverlayById = (memberId: string, patch: Partial<TeamMemberSpec['overlay']>): void => {
+    props.onChange(patchOverlay(draft, memberId, patch));
   };
-  const removeMemberById = (memberId: string): void => {
-    const target = draft.members.find((m) => m.memberId === memberId);
-    if (!target || target.baseRole === 'person') return;
-    props.onChange({
-      ...draft,
-      members: draft.members.filter((m) => m.memberId !== memberId),
-      selectedMemberId: draft.selectedMemberId === memberId ? null : draft.selectedMemberId,
-    });
-  };
-  const renameMemberById = (memberId: string, displayName: string): void => {
-    props.onChange({
-      ...draft,
-      members: draft.members.map((m) =>
-        m.memberId === memberId ? { ...m, displayName } : m),
-    });
-  };
-  const patchOverlayById = (
-    memberId: string,
-    patch: Partial<TeamMemberSpec['overlay']>,
-  ): void => {
-    props.onChange({
-      ...draft,
-      members: draft.members.map((m) =>
-        m.memberId === memberId ? { ...m, overlay: { ...m.overlay, ...patch } } : m),
-    });
-  };
-
   const selectedMember = draft.members.find((m) => m.memberId === draft.selectedMemberId) ?? null;
 
   return (
@@ -112,18 +77,19 @@ export function TeamComposer(props: TeamComposerProps): ReactElement {
       </header>
       {reason ? <p className="team-composer__reason">{reason}</p> : null}
       {!reason && props.errorText ? (
-        <p className="team-composer__reason">{props.errorText}</p>
+        <p className="team-composer__reason" role="alert">{props.errorText}</p>
       ) : null}
 
-      <div className="team-composer__goal">
+      <label className="team-composer__goal">
         <span className="team-composer__field-label">目标</span>
-        <input
+        <textarea
           className="team-composer__goal-input"
+          rows={3}
           value={draft.goal}
           placeholder="这场团队要完成什么"
-          onChange={(e) => props.onChange({ ...draft, goal: e.target.value })}
+          onChange={(e) => props.onChange(setGoal(draft, e.target.value))}
         />
-      </div>
+      </label>
 
       {saveAsOpen ? (
         <div className="team-composer__save-as">
@@ -149,17 +115,18 @@ export function TeamComposer(props: TeamComposerProps): ReactElement {
         </div>
       ) : null}
 
-      <div className="team-composer__body">
+      <div className="team-composer__body" data-inspecting={Boolean(selectedMember)}>
         <MemberList
           draft={draft}
           onSelect={selectMember}
-          onAdd={addMemberRole}
-          onRemove={removeMemberById}
+          onAdd={role => props.onChange(addMember(draft, role))}
+          onRemove={id => props.onChange(removeMember(draft, id))}
         />
         {selectedMember ? (
           <div className="team-composer__selected">
+            <strong className="team-composer__selection-title">{selectedMember.displayName}的配置</strong>
             {props.expertClient && <>
-              <p className="team-composer__group-hint">当前成员：{selectedMember.displayName}。所选专家会在启动时由原角色与权限边界检查并实例化。</p>
+              <p className="team-composer__group-hint">选择专家后，成员仍沿用原角色和任务权限。</p>
               {selectedMember.overlay.expert && <p className="team-composer__group-hint">待派发专家：{'expertId' in selectedMember.overlay.expert
                 ? `${selectedMember.overlay.expert.expertId} · ${selectedMember.overlay.expert.version ?? '最新保存版本'}` : selectedMember.overlay.expert.requestId}
                 <button type="button" className="team-composer__ghost" disabled={props.inFlight} onClick={() => patchOverlayById(selectedMember.memberId, { expert: undefined })}>取消专家选择</button></p>}
@@ -171,6 +138,7 @@ export function TeamComposer(props: TeamComposerProps): ReactElement {
             <button
               type="button"
               className="team-composer__ghost"
+              aria-expanded={advanced}
               onClick={() => setAdvanced((v) => !v)}
             >
               {advanced ? '收起高级' : '高级'}
@@ -180,7 +148,7 @@ export function TeamComposer(props: TeamComposerProps): ReactElement {
                 draft={draft}
                 member={selectedMember}
                 modelChoices={props.modelChoices}
-                onRename={renameMemberById}
+                onRename={(id, name) => props.onChange(renameMember(draft, id, name))}
                 onPatchOverlay={patchOverlayById}
               />
             ) : null}

@@ -47,11 +47,21 @@ export type SessionContentRead = {
 
 export interface SessionContentPage {
   readonly ok: true;
+  /** The source owner's full public row identities, separate from the paged collection wrapper. */
+  readonly publicTurnRecords?: readonly SessionPublicTurnRecord[];
   readonly value: { readonly ref: string; readonly sessionId: string; readonly journalSequence: number;
     readonly sourceHash: string; readonly start: number; readonly end: number; readonly totalChars: number; readonly text: string;
     readonly origin: TopicEvidenceOrigin; readonly originalScope: string; readonly sourceRecordType: string;
     readonly coordinate?: { readonly runId: string; readonly sequence: number };
     readonly originalSource?: { readonly ref: string; readonly runId: string; readonly sequence: number; readonly sourceHash: string } };
+}
+
+export interface SessionPublicTurnRecord {
+  readonly ref: string;
+  readonly runId: string;
+  readonly sequence: number;
+  readonly origin: TopicEvidenceOrigin;
+  readonly sourceHash: string;
 }
 
 export interface SessionContentSource extends ContentMaterialSource {

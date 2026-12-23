@@ -1,5 +1,5 @@
 import type { CentralLearningAllowance, CentralLearningGrant, CentralLearningRemaining, CentralLearningUsage,
-  CentralLearningWorkResult, LearningIssue } from "../../../../control/coordination-contract.js";
+  CentralLearningFinishResult, LearningIssue } from "../../../../control/coordination-contract.js";
 import type { BoardStore } from "../../../../control/store-port.js";
 
 export type SkillControlResult<T> = ({ readonly ok: true } & T) | { readonly ok: false; readonly reason: string };
@@ -17,7 +17,7 @@ export type SkillCentralFunding = {
 export type SkillCentralWorker = (input: {
   readonly issue: LearningIssue; readonly grant: CentralLearningGrant; readonly claimId: string;
   readonly remaining: CentralLearningRemaining; readonly funding: SkillCentralFunding; readonly signal: AbortSignal;
-}) => Promise<CentralLearningWorkResult>;
+}) => Promise<CentralLearningFinishResult>;
 
 export type SkillCoordinationOptions = {
   readonly board: Pick<BoardStore, "load" | "apply">; readonly scope: string; readonly ownerId: string;
@@ -41,5 +41,5 @@ export type SkillFocus = {
 export type SkillDispatchResult = SkillControlResult<{
   readonly status: "idle" | "busy" | "completed" | "waiting_dependency" | "failed" | "cancelled";
   readonly issueId?: string; readonly jobId?: string; readonly grantId?: string;
-  readonly result?: CentralLearningWorkResult; readonly remaining?: CentralLearningRemaining;
+  readonly result?: CentralLearningFinishResult; readonly remaining?: CentralLearningRemaining;
 }>;

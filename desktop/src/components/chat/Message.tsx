@@ -42,6 +42,7 @@ import { FileChangeCards } from './FileChangeCard';
 import { computeFileChanges } from './file-change';
 import { ThinkingCard } from './ThinkingCard';
 import { CompactionCard, compactionNoticePresentation } from './CompactionCard';
+import { CommandReceipt } from './CommandReceipt';
 import { ErrorCard } from './ErrorCard';
 import { RuntimeNotice } from './RuntimeNotice';
 import { sendFailureOf } from './send-failure-notice';
@@ -338,7 +339,7 @@ function MessageImpl(props: MessageProps): ReactElement {
           />
         );
       }
-      return <ToolCard variant="event" key={m.id} message={m} workspacePath={props.workspacePath} {...(props.onPromoteRuntimeArtifact ? { onPromoteRuntimeArtifact: props.onPromoteRuntimeArtifact } : {})} />;
+      return <ToolCard variant="event" key={m.id} message={m} workspacePath={props.workspacePath} onOpenArtifact={props.onOpenArtifact} {...(props.onPromoteRuntimeArtifact ? { onPromoteRuntimeArtifact: props.onPromoteRuntimeArtifact } : {})} />;
     }
     case 'thinking': {
       return (
@@ -383,6 +384,9 @@ function MessageImpl(props: MessageProps): ReactElement {
     }
     case 'compaction': {
       return <CompactionCard key={m.id} message={m} />;
+    }
+    case 'command': {
+      return <CommandReceipt key={m.id} message={m} />;
     }
     case 'artifact': {
       const kind = resolveArtifactKind(m.artifactKind, m.filePath);

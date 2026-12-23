@@ -33,6 +33,19 @@ function registry() {
   return createProcessSessionRegistry({ maxSessions: 8, maxBufferBytes: 64 * 1024 });
 }
 
+async function readUntil(sessions: ReturnType<typeof registry>, id: string, marker: string) {
+  let text = "";
+  let truncatedFromStart = false;
+  // Reads observe available output. Native startup may span several polls.
+  for (let attempt = 0; attempt < 30 && !text.includes(marker); attempt += 1) {
+    const read = await readBackgroundSession(sessions, id, { yieldMs: 300 });
+    assert.ok(read.ok);
+    text += read.value.text;
+    truncatedFromStart ||= read.value.truncatedFromStart;
+  }
+  return { text, truncatedFromStart };
+}
+
 test("ps lists a real running session with its real command", async () => {
   const sessions = registry();
   const started = await sessions.start({
@@ -84,16 +97,12 @@ test("logs returns output the process actually produced", async () => {
   assert.equal(started.status, "running");
 
   try {
-    const logs = await readBackgroundSession(sessions, "ps_bbbbbbbbbbbbbbbbbbbbbbbb", { yieldMs: 1500 });
-
-    assert.equal(logs.ok, true);
-
-    if (!logs.ok) return;
+    const logs = await readUntil(sessions, "ps_bbbbbbbbbbbbbbbbbbbbbbbb", "MARKER-ALPHA");
 
     // The marker is the assertion: a registry that reported success without the
     // process having printed anything would fail here.
-    assert.match(logs.value.text, /MARKER-ALPHA/);
-    assert.equal(logs.value.truncatedFromStart, false);
+    assert.match(logs.text, /MARKER-ALPHA/);
+    assert.equal(logs.truncatedFromStart, false);
   } finally {
     await sessions.shutdown();
   }
@@ -158,11 +167,8 @@ test("attach reads without taking the session over", async () => {
   assert.equal(started.status, "running");
 
   try {
-    const first = await readBackgroundSession(sessions, "ps_dddddddddddddddddddddddd", { yieldMs: 1200 });
-
-    assert.equal(first.ok, true);
-
-    if (first.ok) assert.match(first.value.text, /FIRST/);
+    const first = await readUntil(sessions, "ps_dddddddddddddddddddddddd", "FIRST");
+    assert.match(first.text, /FIRST/);
 
     // A second read is a cursor, not a replay: the point of `attach` is that a
     // watcher does not re-read everything every time.

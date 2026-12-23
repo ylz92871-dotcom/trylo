@@ -5,7 +5,7 @@
 // its signal to ONE of these templateIds; inventing an ad-hoc roster is
 // forbidden (spec rule 5 / Key Decision 15).
 
-import { emptyMemberOverlay, type TeamMemberSpec, type TeamProfile, type TeamProfileSurface, type TeamRoleId } from './profile-types';
+import { emptyMemberOverlay, TEAM_ROLE_DISPLAY_NAME, type TeamMemberSpec, type TeamProfile, type TeamProfileSurface, type TeamRoleId } from './profile-types';
 
 export type BuiltinTemplateId =
   | 'small-change'
@@ -43,20 +43,9 @@ function membersFor(templateId: BuiltinTemplateId): TeamMemberSpec[] {
   return ROSTERS[templateId].map((baseRole) => ({
     memberId: `${templateId}-${baseRole}`,
     baseRole,
-    displayName: roleTitle(baseRole),
+    displayName: TEAM_ROLE_DISPLAY_NAME[baseRole],
     overlay: emptyMemberOverlay(),
   }));
-}
-
-function roleTitle(role: TeamRoleId): string {
-  switch (role) {
-    case 'person': return '代表你';
-    case 'architect': return '架构';
-    case 'worker': return '动手';
-    case 'reviewer': return '审查';
-    case 'verifier': return '验收';
-    default: return role;
-  }
 }
 
 /** Builtin template ids listed for a given surface (review-only is shared). */

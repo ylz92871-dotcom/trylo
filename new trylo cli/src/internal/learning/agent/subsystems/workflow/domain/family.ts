@@ -20,3 +20,13 @@ export function workflowMatches(left: WorkflowTask, right: WorkflowTask): boolea
 export function workflowConditionKey(conditions: Readonly<Record<string, string>> = {}): string {
   return JSON.stringify(Object.entries(conditions).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }
+
+/** Missing observations matter only while the whole conjunction is still possible. */
+export function workflowPremises(required: WorkflowTask["conditions"], observed: WorkflowTask["conditions"]) {
+  let missing = false;
+  for (const [key, value] of Object.entries(required ?? {})) {
+    if (observed === undefined || !Object.hasOwn(observed, key)) missing = true;
+    else if (observed[key] !== value) return "contradicted";
+  }
+  return missing ? "unknown" : "matched";
+}

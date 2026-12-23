@@ -27,17 +27,18 @@ import { guardPureProductionRegression } from "./pure-production-regression.js";
 import { preparePureProductionDescendant } from "./pure-production-descendant.js";
 import { TOOL_CYCLE_DEADLINE, toolCycleDeadlineReached } from "../domain/evolution/cycle-deadline.js";
 import type { ManagedToolFundingBinding } from "./learning-funding.js";
+import { toolCentralDispatchFailure, toolLearningCentralRoot } from "./tool-funding-origin.js";
 import { claimManagedToolContinuation, yieldUnspentToolContinuation } from "./pipeline-managed-continuation.js";
 import { candidateBindsToolLearningRecipe } from "./pipeline-records.js";
 import { isKnownToolPlanningBoundary, isManagedToolCheckpointContinuation, isSettledToolPlanningAttempt, isToolPlanningOutputRejection } from "../domain/evolution/managed-continuation.js";
-import { toolResearchRequirements } from "../domain/evolution/research-lineage.js";
+import { toolRecordedRequirements } from "../domain/evolution/research-lineage.js";
 
 export type { ToolPipelineServices } from "./pipeline-services.js";
 
 type WorkerInput = {
   readonly boardRoot: string; readonly scope: string; readonly now: () => number; readonly services: ToolPipelineServices;
   readonly mode: "manual" | "after_turn"; readonly signal: AbortSignal; readonly maxJobs?: number; readonly jobIds?: readonly string[];
-  readonly managedBinding?: ManagedToolFundingBinding;
+  readonly managedBinding?: ManagedToolFundingBinding; readonly centralScope?: string;
 };
 
 /** Claims are serialized by Board; slow work always runs after releasing its writer. */
@@ -300,6 +301,9 @@ async function claimJob(input: WorkerInput, jobId: string) {
       return applied.ok ? { ok: true as const, code: "recovered_terminal" } : pipelineFailure(applied.reason, applied.detail);
     }
 
+    if (input.managedBinding === undefined && input.centralScope !== undefined
+      && toolLearningCentralRoot(loaded.state, input.centralScope) !== undefined) return toolCentralDispatchFailure();
+
     const recorded = resultForJob(loaded.state, jobId, job.attempt);
     const frozen = frozenToolRecipeForResult(loaded.state, job, plan, recorded);
     if (!frozen.ok) return frozen;
@@ -316,11 +320,13 @@ async function claimJob(input: WorkerInput, jobId: string) {
 
     if (job.state === "waiting_evidence" && !planningBoundary) {
       if (resultForJob(loaded.state, jobId, job.attempt) === undefined) return pipelineFailure("invalid_pipeline_result", jobId);
+      const baseline = input.managedBinding?.evidenceBaseline;
+      const evidence = baseline === undefined ? undefined : { previous: baseline, context: input.services.centralSourceContext };
       if (!waitingToolJobReady(loaded.state, job, plan, input.mode, input.services.executionAuthorized === true,
-        input.mode === "manual" && input.jobIds?.includes(jobId) === true)) return { ok: true as const, code: "not_claimed" };
+        input.mode === "manual" && input.jobIds?.includes(jobId) === true, evidence)) return { ok: true as const, code: "not_claimed" };
     } else if (job.state !== "queued" && !managedBoundary) return { ok: true as const, code: "not_claimed" };
 
-    const requirements = toolResearchRequirements(loaded.state, plan);
+    const requirements = toolRecordedRequirements(loaded.state, plan);
     if (requirements === undefined) return pipelineFailure("invalid_tool_funding_origin", "Construction lost its canonical public contract");
 
     const claimed = await claimManagedToolContinuation(store, loaded.state, plan, job, input.managedBinding, input.now());

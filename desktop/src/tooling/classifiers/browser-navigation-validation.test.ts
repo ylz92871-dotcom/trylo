@@ -34,7 +34,8 @@ for (const [name, classify, tool] of [
     const blocked = classify(context(tool, { url: 'https://blocked.example/game' }, 'unrestricted'), { blockedOrigins: ['https://blocked.example'] });
     expect(blocked).toMatchObject({ behavior: 'deny', reasonCode: 'origin_blocked' });
     expect(blocked).not.toHaveProperty('failureCode');
-    expect(classify(context(tool, { url: 'http://127.0.0.1:1420/index.html' }, 'unrestricted')).behavior).toBe('auto_allow');
+    expect(classify(context(tool, { url: 'https://example.com/index.html' }, 'unrestricted')).behavior).toBe('auto_allow');
+    expect(classify(context(tool, { url: 'http://127.0.0.1:1420/index.html' }, 'unrestricted')).behavior).toBe('deny');
   });
 }
 
@@ -54,7 +55,7 @@ it('the live host response distinguishes an argument error from a real policy de
     send: async (_process, line) => { sent.push(JSON.parse(line)); return true; } });
   const scope = { processId: 'p', projectKey: 'project', conversationId: 'navigation-validation', projectRoot: 'D:/work/project',
     permissionLevel: 'unrestricted' as const, profileId: 'code.core.v1', managedPackageIds: ['playwright'] };
-  for (const [requestId, url] of [['relative', 'index.html'], ['corrected', 'http://127.0.0.1:1420/index.html'], ['forbidden', 'javascript:123']]) {
+  for (const [requestId, url] of [['relative', 'index.html'], ['corrected', 'https://example.com/index.html'], ['forbidden', 'javascript:123']]) {
     registry.handleControlFrame({ kind: 'permission', requestId: requestId!, toolName: 'mcp__trylo-browser__browser_navigate', input: { url } }, scope);
   }
   await vi.waitFor(() => expect(sent).toHaveLength(3));

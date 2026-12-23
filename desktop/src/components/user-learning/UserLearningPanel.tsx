@@ -29,7 +29,7 @@ import { CliMemoryRecords, type CliMemoryRecordsProps } from './CliMemoryRecords
 import { ConversationPolicyPanel, type ConversationPolicy } from './ConversationPolicyPanel'
 import type { ToolLearningRuntime } from '../../tool-learning/cli-status'
 import type { DesktopCollaborationResources } from '../../collaboration-learning/desktop-resources'
-import { DesktopLibrariesPanel } from '../app-shell/DesktopLibrariesPanel'
+import { DesktopLibrariesPanel, type ExpertUseRequest } from '../app-shell/DesktopLibrariesPanel'
 import { AgentLearningWorkspace } from './AgentLearningWorkspace'
 import {
   sameLearningScope,
@@ -88,6 +88,7 @@ export interface UserLearningPanelProps {
   readonly libraryApprovals?: readonly ChatMessage[]
   readonly onRespondLibraryApproval?: (id: string, allow: boolean) => void
   readonly onRequestTemporaryExpert?: () => void
+  readonly onUseExpert?: (expert: ExpertUseRequest) => void
 }
 
 const MODE_LABELS = { shadow: '仅观察', enforced: '应用偏好', off: '停用偏好' }
@@ -1024,6 +1025,14 @@ export function UserLearningPanel(props: UserLearningPanelProps): ReactElement |
                               }
                             : undefined
                         }
+                        {...(props.onUseExpert
+                          ? {
+                              onUseExpert: (expert: ExpertUseRequest) => {
+                                props.onClose()
+                                props.onUseExpert?.(expert)
+                              },
+                            }
+                          : {})}
                         initialOwner={activeLibraryFocus.owner}
                         focus={
                           activeLibraryFocus.requestId

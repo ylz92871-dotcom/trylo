@@ -1,0 +1,24 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../../..",
+    "outDir": "../../../../_workspace/tmp/trylo-pro-05-20261212/build",
+    "declaration": false,
+    "allowJs": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../../../../_workspace/tmp/trylo-pro-05-20261212/build.tsbuildinfo"
+  },
+  "include": [
+    "./**/*.ts",
+    "../../../src/internal/learning/agent/subsystems/tool/adapters/acquisition/semver-module.d.ts",
+    "../central-replay.mjs",
+    "../../../src/internal/learning/central/runtime/records.ts",
+    "../../../src/internal/learning/central/organization/records.ts",
+    "../../../src/internal/learning/agent/subsystems/tool/runtime/tool-task-feedback.ts",
+    "../../../src/internal/adapters/learning-store/file-event-store.ts",
+    "../../../src/internal/integration/learning-allocation/response-registration.test.ts",
+    "../../../src/internal/integration/learning-allocation/response-source.test.ts",
+    "../../../src/internal/integration/learning-allocation/economic-evidence.test.ts",
+    "../../../src/internal/learning/agent/subsystems/method/orchestration/compile.test.ts"
+  ]
+}

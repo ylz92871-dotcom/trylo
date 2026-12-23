@@ -122,6 +122,17 @@ test("the actual member port reloads a revised experience at the next round and 
   assert.match(await h.execution(foreign, "workspace:foreign").member.prepare(round(4), signal) ?? "", /No trial collaboration experience applies/);
 });
 
+test("the actual member prepare hook uses declared dependency guidance before an artifact is handed over", async () => {
+  const h = await fixture();
+  assert.ok((await h.publish({ conditions: { dependency: "artifact" } })).ok);
+  const execution = h.execution();
+  const signal = new AbortController().signal;
+  const waitingForHandoff = { ...round(1), dependencies: ["task-reviewed-specification"] };
+
+  assert.match(await execution.member.prepare(waitingForHandoff, signal) ?? "", /Attach original units before downstream work/);
+  assert.doesNotMatch(await execution.member.prepare(round(2), signal) ?? "", /Attach original units before downstream work/);
+});
+
 test("a PA provider records each stream in one logical attempt and never dispatches a before-header failure", async () => {
   const h = await fixture(), personal = { kind: "personal_agent", experienceKey: "trylo.personal_agent.v1" } as const;
   const first = await h.publish({ owner: personal });

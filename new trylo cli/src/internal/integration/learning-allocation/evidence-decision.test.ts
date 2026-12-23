@@ -238,3 +238,45 @@ test("legacy deployed gains and losses remain conditional diagnostics while firs
     assert.ok(result.reasons.includes("deployment_response_not_learning_policy_response"));
   }
 });
+
+test("a changed native condition, policy family or baseline rule cannot fall through to the old exact history", () => {
+  const input = fixture([{ domain: "tool", value: -1 }]);
+  const context = { conditionRef: condition, policyFamilyRef: "response-family:tool", sourceRef: "domain:now",
+    baseline: { ruleKey: target.baselineRuleKey, instanceRef: "baseline:new", sourceRef: "domain:frozen" } };
+  const binding = { opportunityId: "opportunity:A", ...context, targetKey: target.key };
+
+  for (const changed of [{ ...context, conditionRef: "f".repeat(64) }, { ...context, policyFamilyRef: "family:v2" },
+    { ...context, baseline: { ...context.baseline, ruleKey: "rule:v2" } }]) {
+    const request = { ...input, responseContexts: [{ opportunityId: binding.opportunityId, context: changed }] };
+    const result = decide(request);
+    assert.equal(result.discovery.groups.length, 0);
+    assert.equal(result.discovery.unmatched.find(row => row.opportunityId === binding.opportunityId)?.reason,
+      "response_context_unregistered");
+    if (result.mode !== "stage_objective_pursuit") assert.fail("unobserved replacement");
+    assert.deepEqual(result.economicConstraints, []);
+    assert.equal(result.valuation.evaluations.length, 2);
+    assert.deepEqual(decideCentralLearningWithEvidence({ ...request, valueBindings: [binding] }),
+      { status: "rejected", reason: "central_economic_binding_conflict" });
+  }
+});
+
+test("a single early win and a cold alternative remain visible to the central choice in their own units", () => {
+  const input = fixture([{ domain: "tool", value: 1 }]);
+  const result = decide(input);
+  assert.equal(result.mode, "stage_objective_pursuit");
+  assert.deepEqual(result.responseEvidence.map(row => [row.opportunityId, row.observed, row.estimate?.mean ?? null,
+    row.uncertainty, row.observedGross]), [
+    ["opportunity:A", 1, .25, "single_window", 1],
+    ["opportunity:B", 0, null, "no_comparison", null],
+  ]);
+  assert.equal(result.valuation.evaluations.length, 2);
+});
+
+test("a changed executable envelope needs explicit response equivalence", () => {
+  const input = fixture([{ domain: "tool", value: -1 }]);
+  const first = input.candidates[0]!;
+  const candidate = { ...first, opportunity: { ...first.opportunity, offer: { ...first.opportunity.offer, maxPromptChars: 3500 } } };
+  const result = decide({ ...input, candidates: [candidate] });
+  assert.equal(result.mode, "stage_objective_pursuit");
+  assert.equal(result.discovery.groups.length, 0);
+});

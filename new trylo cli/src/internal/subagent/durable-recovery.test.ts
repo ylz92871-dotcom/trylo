@@ -84,6 +84,13 @@ test("a fresh owner discovers and explicitly resumes a durable task with canonic
   assert.equal(resumed.value["task_id"], task);
   assert.notEqual(resumed.value["agent_id"], task);
   assert.equal(resumed.value["recovery"], "canonical_checkpoint");
+  const [summary, details] = resumed.output.split("\n");
+  assert.equal(summary, `recovered ${task}; discard prior wait cursors`);
+  assert.ok(details);
+  const receipt = JSON.parse(details) as JsonObject;
+  assert.equal(receipt.agent_id, resumed.value.agent_id);
+  assert.equal(receipt.task_id, task);
+  assert.equal(receipt.cursor_reset, true);
   await flush();
   assert.equal(next.requests.length, 1);
   assert.ok(next.requests[0]?.messages.some(message => message.content === "checkpoint answer old"));
@@ -100,6 +107,46 @@ test("a fresh owner discovers and explicitly resumes a durable task with canonic
 
   assert.equal(duplicate.outcome, "error");
   if (duplicate.outcome === "error") assert.equal(duplicate.code, "agent_still_running");
+});
+
+test("a concurrent spawn cannot share its frozen member with a delayed checkpoint recovery", async t => {
+  const team = { runId: "team", members: [{ memberId: "review", baseRole: "reviewer", displayName: "Reviewer",
+    role: { name: "reviewer", description: "Review the assignment" } }] };
+  const records: SessionRecord[] = [];
+  const old = harness(records, "old", { team });
+  t.after(() => old.runtime.cancelAll());
+  const saved = await old.call("spawn_agent", { member_id: "review", message: "first assignment" });
+  assert.equal(saved.outcome, "result");
+  if (saved.outcome !== "result") return;
+  const target = String(saved.value.task_id);
+  await flush();
+  await old.runtime.cancelAll();
+
+  let finishCleanup!: () => void;
+  const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+  const stopped: string[] = [];
+  const next = harness(structuredClone(records), "current", { team, taskResources: {
+    stop: async taskId => { stopped.push(taskId); await cleanup; },
+  } });
+  t.after(() => next.runtime.cancelAll());
+  const recovering = next.call("resume_agent", { target, message: "continue old work" });
+  await flush();
+  assert.deepEqual(stopped, [target]);
+  const fresh = await next.call("spawn_agent", { member_id: "review", message: "new assignment" });
+  finishCleanup();
+  const refused = await recovering;
+  assert.equal(fresh.outcome, "result");
+  if (fresh.outcome !== "result") return;
+  assert.equal(refused.outcome, "error");
+  if (refused.outcome === "error") assert.equal(refused.code, "team_member_busy");
+  await flush();
+  assert.deepEqual(stopped, [target]);
+  assert.deepEqual(next.runtime.getActiveInstances(), [fresh.value.agent_id]);
+  assert.equal(next.requests.length, 1);
+  const followUp = await next.call("send_input", { target: String(fresh.value.task_id), message: "finish the new assignment" });
+  assert.equal(followUp.outcome, "result");
+  await flush();
+  assert.equal(next.requests.length, 2);
 });
 
 test("interrupted checkpoints demand an explicit instruction and never replay a model on inspection", async t => {

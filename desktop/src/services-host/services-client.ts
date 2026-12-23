@@ -17,7 +17,8 @@ export const REQUEST_TIMEOUT_MS = 30_000;
  *  pinned artifacts, uv sync may budget 10 minutes alone — need a bigger
  *  budget, or the renderer would give up while the sidecar work continues. */
 export interface RequestOptions {
-  readonly timeoutMs?: number;
+  /** null for a caller-owned job cancelled by its own protocol and client.stop(). */
+  readonly timeoutMs?: number | null;
 }
 
 export class ServiceRequestError extends Error {
@@ -42,7 +43,7 @@ interface PendingRequest {
   readonly id: string;
   readonly resolve: (result: unknown) => void;
   readonly reject: (err: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 type EventHandler = (payload: unknown) => void;
@@ -130,9 +131,9 @@ export class ServicesClient {
     };
   }
 
-  private sendLine(id: string, line: string, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<unknown> {
+  private sendLine(id: string, line: string, timeoutMs: number | null = REQUEST_TIMEOUT_MS): Promise<unknown> {
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(new ServiceRequestError('TIMEOUT', `service host request timed out after ${timeoutMs}ms`));
       }, timeoutMs);

@@ -11,6 +11,7 @@ export interface ContextWindowFieldsProps {
   readonly serverCapacity?: number
   readonly onChange: (preference: ModelContextPreference) => void
   readonly capacityEditable?: boolean
+  readonly showWindowLabel?: boolean
 }
 
 const label = (n: number): string => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1000}K`)
@@ -20,6 +21,7 @@ export function ContextWindowFields({
   serverCapacity,
   onChange,
   capacityEditable = true,
+  showWindowLabel = true,
 }: ContextWindowFieldsProps): JSX.Element {
   const id = useId()
   const [capacityText, setCapacityText] = useState(preference.capacity?.toString() ?? '')
@@ -33,9 +35,10 @@ export function ContextWindowFields({
   return (
     <div className="context-window-fields">
       <label className="settings-modal__field">
-        <span className="settings-modal__label">上下文窗口</span>
+        {showWindowLabel && <span className="settings-modal__label">上下文窗口</span>}
         <select
           className="settings-modal__input"
+          aria-label={showWindowLabel ? undefined : '上下文窗口'}
           value={preference.window === undefined ? 'auto' : String(preference.window)}
           onChange={(event) =>
             onChange({

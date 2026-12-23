@@ -78,8 +78,9 @@ const sleep = (ms: number): Promise<void> =>
   });
 
 describe("process sessions over pipes", () => {
-  it("returns a running session while the process is alive, then its real exit code", async () => {
+  it("returns a running session while the process is alive, then its real exit code", async t => {
     const registry = createProcessSessionRegistry();
+    t.after(() => registry.shutdown());
     const session = await registry.start(startOf());
 
     assert.equal(session.status, "running");
@@ -102,8 +103,13 @@ describe("process sessions over pipes", () => {
     const closed = await registry.write({ sessionId: session.id, input: "quit\n", eof: false, yieldMs: 2_000 });
 
     assert.equal(closed.ok, true);
-    await sleep(300);
-    const final = registry.get(session.id);
+    // Output can wake a poll before Windows delivers the child exit event.
+    const deadline = Date.now() + 3_000;
+    let final = registry.get(session.id);
+    while (final?.status === "running" && Date.now() < deadline) {
+      await registry.write({ sessionId: session.id, input: "", eof: false, yieldMs: 100 });
+      final = registry.get(session.id);
+    }
 
     assert.equal(final?.status, "exited");
     assert.equal(final?.end?.kind, "exited");
@@ -115,16 +121,18 @@ describe("process sessions over pipes", () => {
     await registry.shutdown();
   });
 
-  it("keeps an empty write distinct from real input", async () => {
+  it("keeps an empty write distinct from real input", async t => {
     const registry = createProcessSessionRegistry();
+    t.after(() => registry.shutdown());
     const session = await registry.start(startOf());
 
-    await sleep(600);
-
-    const first = await registry.write({ sessionId: session.id, input: "", eof: false, yieldMs: 300 });
-
-    assert.equal(first.ok, true);
-    const beforeLength = first.ok ? first.read.output.length : -1;
+    let banner = "";
+    for (let attempt = 0; attempt < 30 && !banner.includes("READY"); attempt += 1) {
+      const first = await registry.write({ sessionId: session.id, input: "", eof: false, yieldMs: 200 });
+      assert.equal(first.ok, true);
+      if (first.ok) banner += first.read.output;
+    }
+    assert.match(banner, /READY/);
 
     // A poll changes nothing about the child's own state: no new line appears.
     const second = await registry.write({ sessionId: session.id, input: "", eof: false, yieldMs: 400 });
@@ -148,7 +156,6 @@ describe("process sessions over pipes", () => {
       assert.match(typed.read.output, /ECHO:hello#1/);
     }
 
-    assert.ok(beforeLength >= 0);
     await registry.stop(session.id);
     await registry.shutdown();
   });

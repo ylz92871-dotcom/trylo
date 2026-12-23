@@ -138,6 +138,7 @@ describe('reduced-motion CSS fallback (spec §7.5)', () => {
       '.turn-progress__logo--spin',
       '.streaming-indicator__dot',
       '.tool__status-icon--spin',
+      '.collaboration__status-icon--running',
       '.empty-state__logo',
       '.empty-state__logo > *',
     ]) {

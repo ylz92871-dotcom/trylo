@@ -8,6 +8,8 @@ import {
 } from './surfaces/team/run/TeamApprovalRequests'
 import { createCollaborationIssuesClient } from './collaboration-learning/issues-cli'
 import { createDesktopLibraryClients } from './collaboration-learning/library-clients'
+import type { ToolDestination } from './components/tool-library/ToolLibraryPanel'
+import { withConversationIntent, type ConversationSendIntent } from './domain/conversation-intent'
 // Trylo Desktop — App entry. See docs/spikes/phase-2-ui-redesign.md.
 //
 // v1.15.7: Cursor-style 3-section sidebar.
@@ -55,6 +57,13 @@ import {
   syncNativeDockAttention,
   syncNativeWindowTitle,
 } from './host-adapter/native-shell'
+import {
+  showDesktopNotification,
+  type DesktopNotificationTarget,
+} from './host-adapter/desktop-notification'
+import { DesktopNotificationCenter } from './notifications/desktop-notification-center'
+import { useDesktopNotifications } from './notifications/use-desktop-notifications'
+import { desktopNotifications } from './settings/desktop-notifications'
 import { alertNativeDialog, confirmNativeDialog } from './host-adapter/native-dialog'
 import { refreshSystemAppearance } from './settings/appearance-store'
 import { formatShortcut, isMacPlatform } from './utils/platform'
@@ -75,6 +84,7 @@ import {
 // at startup, never hard-coded into a run.
 import { resolveCliRuntime } from './host-adapter/cli-runtime-path'
 import { canSendSubagentInput, sendSubagentInput } from './host-adapter/trylo-v1-subagent-control'
+import { runtimeSettingsEnv, v1CredentialEnv } from './host-adapter/trylo-v1-connection'
 import { getCliRuntimeResolution, setCliRuntimeResolution } from './runtime/cli-runtime-resolution'
 import { yieldForSendFeedback } from './runtime/send-feedback'
 import {
@@ -124,6 +134,7 @@ import {
   DEFAULT_RIGHT_RAIL_WIDTH,
 } from './components/app-shell/AppShell'
 import { ChatPanel } from './components/chat/ChatPanel'
+import { commandReceiptMessage, type ComposerCommandReceipt } from './components/chat/composer-commands'
 import {
   beginConversationTurn,
   isUserMessage,
@@ -163,6 +174,7 @@ import { WorkReviewPanel } from './components/chat/WorkReviewPanel'
 // stopped by hand. See src/components/chat/run-terminal-notice.ts.
 import { createTerminalNoticeObserver } from './components/chat/run-terminal-notice'
 import { createTurnTimingObserver } from './components/chat/turn-timing-observer'
+import { createSessionTitleObserver } from './components/chat/session-title-observer'
 import { finalizeTurnTimer } from './components/chat/turn-timer'
 import { recordSendFailure } from './components/chat/send-failure-notice'
 import { TurnNotStartedError } from './runtime/turn-not-started-error'
@@ -199,9 +211,14 @@ import {
   loadSettings,
   saveSettings,
   type ModelProfile,
+  tryloHomeEnv,
   type TryloSettings,
   type SettingsSaveIntent,
 } from './settings/settings-store'
+import { DEFAULT_SUBAGENT_MODE } from './settings/subagent-mode'
+import { amdReasoningChoices, modelReasoningEffort } from './settings/model-reasoning'
+import { reasoningChoices } from './settings/reasoning-effort'
+import { updateModelRunPreferences } from './settings/model-run-preferences'
 import { installEffectReconcileHost } from './components/chat/effect-reconcile-context'
 import { recordEffectVerdict } from './runtime/effect-reconciliation'
 import { withoutSettingsNotice, type SettingsNotice } from './settings/settings-notices'
@@ -243,6 +260,8 @@ import { useToolPlatformState } from './tooling/use-tool-platform-state'
 // The Desktop-owned native browser panel.
 import { useBrowserPreview } from './tooling/use-browser-preview'
 import { createToolRiskClassifier } from './tooling/tool-risk-classifier'
+import { videoClassifier } from './tooling/classifiers/video-classifier'
+import { physicalDesignClassifier } from './tooling/physical-design'
 import { modelPreviewClassifier } from './tooling/classifiers/model-preview-classifier'
 import { AgentModelPreviewWorkspace } from './components/preview/AgentModelPreviewWorkspace'
 import { officecliClassifier } from './tooling/classifiers/officecli-classifier'
@@ -277,6 +296,7 @@ import {
 import { PLAYWRIGHT_MANIFEST } from '../../desktop-services/src/tooling/manifests/playwright.mjs'
 import { createLearningMirrorObserver } from './learning/session-mirror'
 import { createLearningTriggerObserver } from './learning/learning-trigger'
+import { createWorkResultObserver } from './learning/work-lifecycle'
 import {
   cognitionPromptMessage,
   conversationTraceKey,
@@ -346,13 +366,11 @@ import {
   CollaborationSwitch,
   PersonTeamStatusBar,
   SurfaceHost,
+  buildProfileFromDraft,
   cancelTeamSeat,
-  clearComposerDraft,
-  clearDismissedTeamRun,
-  getComposerDraft,
+  forgetTeamComposer,
   isTeamRunActive,
-  seedComposerDraft,
-  setComposerLaunchError,
+  teamComposerFor,
   selectSeat,
   summarizeTeam,
   teamModelChoices,
@@ -385,7 +403,6 @@ import {
 } from './user-learning/team-access/profiles/team-runs-cache'
 import {
   configureTeamProfilesCache,
-  guardSave,
   loadTeamProfilesForWorkspace,
   removeTeamProfile,
   subscribeTeamProfiles,
@@ -393,7 +410,6 @@ import {
   teamProfilesVersion,
   upsertTeamProfile,
 } from './user-learning/team-access/profiles/profiles-cache'
-import { buildProfileFromDraft } from './surfaces/team/composer/composer-store'
 import {
   archiveConversation,
   createConversation,
@@ -787,8 +803,8 @@ function App({
   const profilesVersionTick = useSyncExternalStore(subscribeTeamProfiles, teamProfilesVersion)
   const customTeamProfiles = useMemo(() => {
     void profilesVersionTick
-    return teamProfilesSnapshot()
-  }, [profilesVersionTick])
+    return teamProfilesSnapshot(currentWorkspace.root, topMode)
+  }, [profilesVersionTick, currentWorkspace.root, topMode])
   // LeftRail marks (Foundation spec §10.6): derived purely from the
   // team-runs file — no conversation-kind change, no filtering.
   const teamRunsVersionTick = useSyncExternalStore(subscribeTeamRuns, teamRunsVersion)
@@ -831,12 +847,12 @@ function App({
     return teamRun
   }, [teamRun, currentActiveSession, currentWorkspace.id])
 
+  const composerScope = useMemo(
+    () => ({ workspaceKey: currentWorkspaceKey, mode: topMode, conversationId: teamConversationId }),
+    [currentWorkspaceKey, topMode, teamConversationId],
+  )
   const [collaborationSurface, setCollaborationSurface] = useCollaborationSurface(
-    {
-      workspaceKey: currentWorkspaceKey,
-      mode: topMode,
-      conversationId: teamConversationId,
-    },
+    composerScope,
     teamRunForCurrentSession !== null,
   )
 
@@ -908,6 +924,18 @@ function App({
     [currentWorkspace.root, codeSessionId, updateMessagesAt],
   )
 
+  const recordComposerReceipt = useCallback(
+    (receipt: ComposerCommandReceipt): void => {
+      const kind = receipt.target ?? (topMode === 'work' ? 'work' : 'code')
+      const message = commandReceiptMessage(receipt)
+      updateHistoryAt(currentWorkspace.root, (history) => {
+        const ready = ensureConversation(history, kind, codeMode)
+        return updateConversationMessages(ready, ready.activeByKind[kind], (previous) => [...previous, message])
+      })
+    },
+    [codeMode, currentWorkspace.root, topMode, updateHistoryAt],
+  )
+
   const setText = useCallback(
     (draft: string): void => {
       updateHistoryAt(currentWorkspace.root, (history) =>
@@ -925,6 +953,7 @@ function App({
     },
     [currentWorkspace.root, updateHistoryAt],
   )
+
 
   const [leftRailCollapsed, setLeftRailCollapsed] = useState(false)
   // v1.17: the file tree moved out of the left rail into a
@@ -1023,6 +1052,7 @@ function App({
         text: string
         turnId: string
         learningDirective?: LearningDirective
+        intent?: ConversationSendIntent
         attachments: readonly Attachment[]
       }>
     >
@@ -1034,19 +1064,39 @@ function App({
         learningDirective?: LearningDirective,
         goalCommand?: import('./domain/goal').GoalCommand,
         attachments?: readonly Attachment[],
+        intent?: ConversationSendIntent,
       ) => void)
     | null
   >(null)
-  // Re-render trigger when the queue length changes (the ref itself is not
-  // reactive; the count is recomputed off the ref each render).
+  // Re-render trigger when a queue or its paused state changes (the refs are not
+  // reactive; queue views are recomputed off them each render).
   const [, bumpQueueTick] = useReducer((x: number) => x + 1, 0)
-  const codeQueuedCount =
-    pendingCodeQueueRef.current.get(
-      queueConversationKey(workspaceKey(currentWorkspace.root), codeSessionId ?? ''),
-    )?.length ?? 0
-  // 2026-09-04 (run controls §UI-B, Work): same queue-by-default for Work —
-  // a message typed while a Work task is live waits for the current turn; an
-  // explicit "立即打断" dispatches immediately. Keyed workspaceKey::workSessionId.
+  // Codex-compatible queue pause: stopping a run while messages are queued pauses
+  // that conversation's queue instead of immediately starting the next queued turn.
+  const pausedQueueKeysRef = useRef<Set<string>>(new Set())
+  const setQueuePaused = useCallback((key: string, paused: boolean): void => {
+    const pausedKeys = pausedQueueKeysRef.current
+    if (paused ? pausedKeys.has(key) : !pausedKeys.has(key)) return
+    if (paused) pausedKeys.add(key)
+    else pausedKeys.delete(key)
+    bumpQueueTick()
+  }, [])
+  const pauseQueueIfAny = useCallback((key: string, queued: readonly unknown[] | undefined): void => {
+    if (queued && queued.length > 0) setQueuePaused(key, true)
+  }, [setQueuePaused])
+  const clearQueuePauseIfEmpty = useCallback((key: string, remaining: readonly unknown[]): void => {
+    if (remaining.length === 0) setQueuePaused(key, false)
+  }, [setQueuePaused])
+  const codeQueueKey = queueConversationKey(workspaceKey(currentWorkspace.root), codeSessionId ?? '')
+  const codeQueuedMessages = (pendingCodeQueueRef.current.get(codeQueueKey) ?? []).map((item) => ({
+    id: item.turnId,
+    text: item.text,
+    attachmentCount: item.attachments.length,
+  }))
+  const codeQueuePaused = pausedQueueKeysRef.current.has(codeQueueKey)
+  // Work queue: a message typed while a Work task is live waits for the current
+  // turn; the rail can send one immediately or pause/resume after an interrupt.
+  // Keyed workspaceKey::workSessionId.
   const pendingWorkQueueRef = useRef<
     Map<
       string,
@@ -1054,6 +1104,7 @@ function App({
         text: string
         turnId: string
         learningDirective?: LearningDirective
+        intent?: ConversationSendIntent
         attachments: readonly WorkAttachmentEntry[]
       }>
     >
@@ -1065,18 +1116,21 @@ function App({
           fromSuggestion?: boolean
           suggestionId?: string
           learningDirective?: LearningDirective
+          intent?: ConversationSendIntent
           queuedAttachments?: readonly WorkAttachmentEntry[]
         },
       ) => void)
     | null
   >(null)
-  // 2026-09-04: "立即打断" dispatches the queued Work message immediately,
-  // bypassing the queue-by-default gate.
+  // Send-now bypasses the queue-by-default gate for Work.
   const bypassWorkQueueRef = useRef(false)
-  const workQueuedCount =
-    pendingWorkQueueRef.current.get(
-      queueConversationKey(workspaceKey(currentWorkspace.root), workSessionId ?? ''),
-    )?.length ?? 0
+  const workQueueKey = queueConversationKey(workspaceKey(currentWorkspace.root), workSessionId ?? '')
+  const workQueuedMessages = (pendingWorkQueueRef.current.get(workQueueKey) ?? []).map((item) => ({
+    id: item.turnId,
+    text: item.text,
+    attachmentCount: item.attachments.length,
+  }))
+  const workQueuePaused = pausedQueueKeysRef.current.has(workQueueKey)
   // v1.16.6 (M4-A runtime ownership, spec §5.1/§5.4): Code run
   // state is no longer global. A ConversationRunSupervisor owns
   // every Code run keyed by (projectKey, conversationId); React
@@ -1173,6 +1227,8 @@ function App({
       riskClassifier: createToolRiskClassifier([
         officecliClassifier,
         modelPreviewClassifier,
+        videoClassifier,
+        physicalDesignClassifier,
         createPlaywrightClassifier({
           leases: browserLeasesRef.current,
           allowedOrigins: [...(PLAYWRIGHT_MANIFEST.mcp.allowedOrigins ?? [])],
@@ -1317,23 +1373,18 @@ function App({
       .catch((error: unknown) => reportStopFailure(root, run.personConversationId, error))
   }, [currentWorkspaceKey, currentWorkspace.root, supervisor, reportStopFailure, updateMessagesAt])
 
-  // Composer profile save-as / delete (Foundation spec PR-5). The draft
-  // lives in the composer-draft singleton; App only persists.
+  // Save As always creates a separate template, even when editing a saved team.
   const handleSaveTeamProfileAs = useCallback(async (name: string) => {
-    const draft = getComposerDraft()
+    const composer = teamComposerFor(composerScope)
+    const { draft } = composer.getSnapshot()
     if (!draft) return
-    const profile = buildProfileFromDraft({ ...draft, title: name }, Date.now())
-    const guard = guardSave(profile)
-    if (!guard.ok) {
-      // eslint-disable-next-line no-console
-      console.warn('[team-access] profile save refused:', guard.reason)
-      return
-    }
-    await upsertTeamProfile(profile)
-  }, [])
+    const profile = buildProfileFromDraft({ ...draft, profileId: null, title: name }, Date.now())
+    const saved = await upsertTeamProfile(profile, currentWorkspace.root)
+    if (!saved.ok) composer.reportError(draft, saved.reason)
+  }, [composerScope, currentWorkspace.root])
   const handleDeleteTeamProfile = useCallback((profileId: string) => {
-    void removeTeamProfile(profileId)
-  }, [])
+    void removeTeamProfile(profileId, currentWorkspace.root)
+  }, [currentWorkspace.root])
   // PR-8 (spec §10.4): a Person veto leaves the seat at waiting_approval
   // ("Person 否决 · …"). On first sight of an unhandled veto, stop every
   // writable worker (worker is the only writable seat in v0). Declarative
@@ -1746,18 +1797,21 @@ function App({
   const [cliMemoryFacts, setCliMemoryFacts] = useState<readonly CliMemoryFact[]>([])
   const [cliMemoryError, setCliMemoryError] = useState<string>()
   // Unrelated settings changes must not recreate clients and cancel both library reads.
-  const { cliPath: libraryCliPath, cliNodeProgram: libraryNodeProgram } = settingsForCodeRun(
-    settings,
-    currentWorkspace.root,
-  )
+  const {
+    cliPath: libraryCliPath,
+    cliNodeProgram: libraryNodeProgram,
+    tryloHome: libraryTryloHome,
+  } = settingsForCodeRun(settings, currentWorkspace.root)
   const toolLearningRuntime = useMemo(() => {
+    const env = tryloHomeEnv(libraryTryloHome)
     return {
       process: hostAdapter.process,
       cliPath: libraryCliPath,
       cwd: currentWorkspace.root,
+      ...(Object.keys(env).length > 0 ? { env } : {}),
       ...(libraryNodeProgram === undefined ? {} : { nodeProgram: libraryNodeProgram }),
     }
-  }, [libraryCliPath, libraryNodeProgram, currentWorkspace.root])
+  }, [libraryCliPath, libraryNodeProgram, libraryTryloHome, currentWorkspace.root])
   // 一条"发出去了、结果没记下来"的操作只有人能撤销它的不确定：卡片负责摆问题，
   // 写回引擎需要 CLI 路径和工作目录。这里把两者接上，随设置变化重新安装。
   useEffect(() => {
@@ -1780,6 +1834,41 @@ function App({
     () => ({ ...toolLearningRuntime, lifecycle: libraryControl, recovery: libraryRecovery }),
     [toolLearningRuntime, libraryControl, libraryRecovery],
   )
+  // 能力库读取与普通运行使用同一套工具运行时：Desktop 管理的工具包（办公、浏览器、
+  // 桌面控制、CAD、具身仿真）和本地媒体配置都会进入工具目录。运行时暂不可用时不阻塞
+  // 库读取，退化为 CLI 自身的工具表。
+  const resolveLibraryToolEnv = useCallback(
+    async (signal: AbortSignal): Promise<Readonly<Record<string, string>> | undefined> => {
+      const current = settingsRef.current
+      const runSettings = settingsForCodeRun(current, currentWorkspace.root)
+      let profileEnv: Readonly<Record<string, string>> | undefined
+      try {
+        const runtime = await supervisor.resolveRuntimeFor(
+          {
+            surface: 'work',
+            ...workToolProfile(current),
+            projectKey: currentWorkspaceKey,
+            projectRoot: currentWorkspace.root,
+            // 一个安全的固定段（不含盘符或斜杠），供工具运行时在 .trylo/runtime 下建目录。
+            conversationId: 'tool-library',
+            permissionLevel: current.permissionLevel ?? DEFAULT_PERMISSION_LEVEL,
+          },
+          { signal },
+        )
+        // overlay 而非运行时的 exclusive：工具库还要列出用户自己登记在 mcp-servers.json 的工具。
+        profileEnv = runtime ? { ...runtime.spawnEnv, TRYLO_MCP_RUNTIME_MODE: 'overlay' } : undefined
+      } catch {
+        profileEnv = undefined
+      }
+      if (signal.aborted) return undefined
+      return {
+        ...(profileEnv ?? {}),
+        ...runtimeSettingsEnv(runSettings),
+        ...v1CredentialEnv(runSettings.providerId, runSettings.apiKey),
+      }
+    },
+    [supervisor, currentWorkspaceKey, currentWorkspace.root],
+  )
   // Version panels use the retained lifecycle. Library clients attach their own
   // per-action permission control, so their base runtime must not override it.
   const collaborationResources = useMemo(
@@ -1792,14 +1881,31 @@ function App({
         undefined,
         libraryControl,
       ),
-      ...createDesktopLibraryClients(toolLearningRuntime, undefined, libraryControl),
+      ...createDesktopLibraryClients(
+        toolLearningRuntime,
+        undefined,
+        libraryControl,
+        resolveLibraryToolEnv,
+      ),
     }),
-    [managedToolLearningRuntime, toolLearningRuntime, libraryControl, libraryRecovery],
+    [
+      managedToolLearningRuntime,
+      toolLearningRuntime,
+      libraryControl,
+      libraryRecovery,
+      resolveLibraryToolEnv,
+    ],
   )
   const requestTemporaryExpert = () => {
     setCollaborationSurface('person')
     const prompt =
       '我想为当前任务申请临时专项专家。请结合目标、原安排、进展和阻塞，先查找已有可复用的专家；确有需要时，通过当前任务的申请流程处理，采用前说明安排与所需权限。我希望补充的专长是：'
+    if (topMode === 'work') setWorkInput(prompt)
+    else setText(prompt)
+  }
+  const requestExpertUse = (expert: { readonly expertId: string; readonly displayName: string }) => {
+    setCollaborationSurface('person')
+    const prompt = `请使用专家库中的专家「${expert.displayName}」（${expert.expertId}）：先通过 library_expert 读取该专家的配置、方法与约束，再结合当前任务说明你准备如何采用它，以及是否需要团队席位或额外权限。任务是：`
     if (topMode === 'work') setWorkInput(prompt)
     else setText(prompt)
   }
@@ -1811,9 +1917,11 @@ function App({
     }
     let cancelled = false
     const resolved = settingsForCodeRun(settings, currentWorkspace.root)
+    const memoryEnv = tryloHomeEnv(resolved.tryloHome)
     void loadCliMemoryFacts({
       process: hostAdapter.process,
       cliPath: resolved.cliPath,
+      ...(Object.keys(memoryEnv).length > 0 ? { env: memoryEnv } : {}),
       ...(resolved.cliNodeProgram === undefined ? {} : { nodeProgram: resolved.cliNodeProgram }),
       cwd: currentWorkspace.root,
     }).then((result) => {
@@ -2568,6 +2676,18 @@ function App({
     [updateMessagesAt],
   )
 
+  // Desktop notifications: the center owns toast dedupe and policy; App
+  // feeds it pending approvals/questions and composes `lifecycle` into both
+  // run observer chains below.
+  const [desktopNotificationCenter] = useState(
+    () =>
+      new DesktopNotificationCenter({
+        deliver: (request) => {
+          void showDesktopNotification(request)
+        },
+      }),
+  )
+
   // Code lifecycle: result projection first, companion taps behind it,
   // Hermes mirror and learning trigger, remote gateway projection last,
   // then the terminal record that closes the conversation view.
@@ -2597,21 +2717,55 @@ function App({
       }),
     [updateMessagesAt],
   )
+  // CLI title layer: a generated title replaces the first-message fallback in
+  // whichever conversation produced it; manual renames stay protected.
+  const sessionTitleObserver = useMemo(
+    () =>
+      createSessionTitleObserver((scope, update) => {
+        updateHistoryAt(scope.projectRoot, update)
+      }),
+    [updateHistoryAt],
+  )
   const codeLifecycleObserver = useMemo(
     () =>
       composeLifecycleObservers(
-        turnTimingObserver,
-        composeLifecycleObservers(codeLifecycleObserverBase, terminalNoticeObserver),
+        sessionTitleObserver,
+        composeLifecycleObservers(
+          turnTimingObserver,
+          composeLifecycleObservers(
+            composeLifecycleObservers(codeLifecycleObserverBase, terminalNoticeObserver),
+            desktopNotificationCenter.lifecycle,
+          ),
+        ),
       ),
-    [codeLifecycleObserverBase, terminalNoticeObserver, turnTimingObserver],
+    [
+      codeLifecycleObserverBase,
+      desktopNotificationCenter,
+      sessionTitleObserver,
+      terminalNoticeObserver,
+      turnTimingObserver,
+    ],
+  )
+  const workResultObserver = useMemo(
+    () => createWorkResultObserver(workProjector),
+    [workProjector],
   )
   const workLifecycleObserver = useMemo(
-    () =>
+    () => composeLifecycleObservers(
+      workResultObserver,
       composeLifecycleObservers(
-        composeLifecycleObservers(turnTimingObserver, userLearningLifecycle),
-        companion.lifecycle,
+        composeLifecycleObservers(sessionTitleObserver, composeLifecycleObservers(composeLifecycleObservers(turnTimingObserver, userLearningLifecycle), companion.lifecycle)),
+        desktopNotificationCenter.lifecycle,
       ),
-    [userLearningLifecycle, turnTimingObserver, companion],
+    ),
+    [
+      companion,
+      desktopNotificationCenter,
+      sessionTitleObserver,
+      userLearningLifecycle,
+      turnTimingObserver,
+      workResultObserver,
+    ],
   )
 
   const companionEnabled = nativeCompanion
@@ -3073,6 +3227,7 @@ function App({
         suggestionId?: string
         learningDirective?: LearningDirective
         goalCommand?: import('./domain/goal').GoalCommand
+        intent?: ConversationSendIntent
         queuedAttachments?: readonly WorkAttachmentEntry[]
       },
     ) => {
@@ -3099,7 +3254,7 @@ function App({
         }
         const attachments =
           opts?.queuedAttachments ?? conversationAttachmentStore.snapshot(owner).workAttachments
-        q.push({ text, turnId, attachments, ...(learningDirective ? { learningDirective } : {}) })
+        q.push({ text, turnId, attachments, intent: opts?.intent, ...(learningDirective ? { learningDirective } : {}) })
         pendingWorkQueueRef.current.set(qkey, q)
         conversationAttachmentStore.markSent(
           owner,
@@ -3120,7 +3275,7 @@ function App({
       // are exempt (deliberate one-click accepts that must never be
       // silently swallowed).
       const textHash = workTextHash(text)
-      const sendKey = `${sessionId}:${textHash}`
+      const sendKey = `${sessionId}:${opts?.intent ?? ''}:${textHash}`
       const lastSend = workSendIdempotencyRef.current
       const nowAtSend = Date.now()
       if (
@@ -3224,7 +3379,6 @@ function App({
       const learningDirective = preserveComposer
         ? undefined
         : (opts?.learningDirective ?? consumeNextLearningDirective('work'))
-      const startedAt = Date.now()
       const acceptWorkAttachments = (): void => {
         conversationAttachmentStore.markSent(
           { surface: 'work', projectKey: workspaceKey(root), conversationId: sessionId },
@@ -3293,30 +3447,7 @@ function App({
         // P0 Work 单一发送: 每条 Work 消息都走 Code supervisor
         // (codeMode 'agent' + Work profile systemPrompt)。
         tracesByConversationRef.current.delete(conversationTraceKey(workspaceKey(root), sessionId))
-        const workSystemPrompt = buildWorkProfilePrompt(root)
-        await workProjector.onRunStarted({
-          projectKey: workspaceKey(root),
-          projectRoot: root,
-          conversationId: sessionId,
-          runId: turnId,
-          turnId,
-          startedAt,
-        })
-        if (!preparation.isCurrent()) {
-          await workProjector.onRunTerminal(
-            {
-              projectKey: workspaceKey(root),
-              projectRoot: root,
-              conversationId: sessionId,
-              taskId: '',
-              runId: turnId,
-              turnId,
-              startedAt,
-            },
-            'cancelled',
-          )
-          return
-        }
+        const workSystemPrompt = withConversationIntent(buildWorkProfilePrompt(root), opts?.intent)
         await sendWorkChat(supervisor, {
           goalCommand: opts?.goalCommand,
           projectKey: workspaceKey(root),
@@ -3363,46 +3494,8 @@ function App({
             updateMessagesAt(root, sessionId, (prev) => applyEvents(prev, events))
           },
         })
-        await workProjector.onRunTerminal(
-          {
-            projectKey: workspaceKey(root),
-            projectRoot: root,
-            conversationId: sessionId,
-            taskId: '',
-            runId: turnId,
-            turnId,
-            startedAt,
-          },
-          preparation.signal.aborted ? 'cancelled' : 'completed',
-        )
       } catch (err) {
-        if (preparation.signal.aborted) {
-          await workProjector.onRunTerminal(
-            {
-              projectKey: workspaceKey(root),
-              projectRoot: root,
-              conversationId: sessionId,
-              taskId: '',
-              runId: turnId,
-              turnId,
-              startedAt,
-            },
-            'cancelled',
-          )
-          return
-        }
-        await workProjector.onRunTerminal(
-          {
-            projectKey: workspaceKey(root),
-            projectRoot: root,
-            conversationId: sessionId,
-            taskId: '',
-            runId: turnId,
-            turnId,
-            startedAt,
-          },
-          'failed',
-        )
+        if (preparation.signal.aborted) return
         // eslint-disable-next-line no-console
         console.error('[trylo] work send failed', err)
         updateMessagesAt(root, sessionId, (prev) =>
@@ -3423,6 +3516,8 @@ function App({
       updateMessagesAt,
       updateHistoryAt,
       workProjector,
+      userLearning,
+      workMessages,
       workLifecycleObserver,
       handlePersonClarify,
     ],
@@ -3431,45 +3526,85 @@ function App({
   // Publish the latest Work send for the flush effect (run-controls §UI-B).
   onWorkSendRefForFlush.current = handleWorkSend
 
-  /** Work explicit interrupt: dispatch the oldest queued Work message now,
-   *  bypassing the queue-by-default gate (run-controls §UI-B). */
-  const interruptWorkQueue = useCallback((): void => {
+  /** Work send-now (Codex "steer"): submit one queued Work message immediately,
+   *  bypassing the queue-by-default gate while a run is live; when idle after an
+   *  interrupt it starts as the next regular Work turn. */
+  const sendQueuedWorkNow = useCallback((id: string): void => {
     const sessionId = workSessionId
     if (!sessionId) return
     const key = queueConversationKey(workspaceKey(currentWorkspace.root), sessionId)
     const queue = pendingWorkQueueRef.current.get(key)
     if (!queue || queue.length === 0) return
-    const [first, ...rest] = queue
-    if (!first) return
-    pendingWorkQueueRef.current.set(key, rest)
+    const target = queue.find((item) => item.turnId === id)
+    if (!target) return
+    const rest = queue.filter((item) => item.turnId !== id)
+    if (rest.length === 0) pendingWorkQueueRef.current.delete(key)
+    else pendingWorkQueueRef.current.set(key, rest)
+    clearQueuePauseIfEmpty(key, rest)
     bumpQueueTick()
+    const options = {
+      queuedAttachments: target.attachments,
+      intent: target.intent,
+      ...(target.learningDirective ? { learningDirective: target.learningDirective } : {}),
+    }
+    if (!workRunning) {
+      void handleWorkSend(target.text, options)
+      return
+    }
     bypassWorkQueueRef.current = true
     try {
-      void handleWorkSend(first.text, {
-        queuedAttachments: first.attachments,
-        ...(first.learningDirective ? { learningDirective: first.learningDirective } : {}),
-      })
+      void handleWorkSend(target.text, options)
     } finally {
       bypassWorkQueueRef.current = false
     }
-  }, [currentWorkspace.root, workSessionId, handleWorkSend])
+  }, [clearQueuePauseIfEmpty, currentWorkspace.root, handleWorkSend, workRunning, workSessionId])
 
-  /** Work flush: when the live task returns to idle, run the oldest queued
-   *  message via the normal Work send path (run-controls §UI-B). */
-  useEffect(() => {
-    if (workRunning || !historyReady) return
+  /** Remove one queued Work message without sending it. */
+  const deleteQueuedWork = useCallback((id: string): void => {
+    const sessionId = workSessionId
+    if (!sessionId) return
+    const key = queueConversationKey(workspaceKey(currentWorkspace.root), sessionId)
+    const queue = pendingWorkQueueRef.current.get(key)
+    if (!queue) return
+    const rest = queue.filter((item) => item.turnId !== id)
+    if (rest.length === queue.length) return
+    if (rest.length === 0) pendingWorkQueueRef.current.delete(key)
+    else pendingWorkQueueRef.current.set(key, rest)
+    clearQueuePauseIfEmpty(key, rest)
+    bumpQueueTick()
+  }, [clearQueuePauseIfEmpty, currentWorkspace.root, workSessionId])
+
+  /** Work flush: when the live task returns to idle and its queue is not paused
+   *  by an interrupt, run the oldest queued message via the normal Work send path. */
+  const dispatchNextWorkQueued = useCallback((): void => {
     const key = queueConversationKey(currentWorkspaceKey, workSessionId ?? '')
+    if (pausedQueueKeysRef.current.has(key)) return
     const queue = pendingWorkQueueRef.current.get(key)
     if (!queue || queue.length === 0) return
     const [first, ...rest] = queue
     if (!first) return
-    pendingWorkQueueRef.current.set(key, rest)
+    if (rest.length === 0) pendingWorkQueueRef.current.delete(key)
+    else pendingWorkQueueRef.current.set(key, rest)
     bumpQueueTick()
     onWorkSendRefForFlush.current?.(first.text, {
       queuedAttachments: first.attachments,
+      intent: first.intent,
       ...(first.learningDirective ? { learningDirective: first.learningDirective } : {}),
     })
-  }, [workRunning, historyReady, currentWorkspaceKey, workSessionId])
+  }, [currentWorkspaceKey, workSessionId])
+
+  /** Resume the Work queue paused by an interrupt and flush its oldest message. */
+  const resumeWorkQueue = useCallback((): void => {
+    const key = queueConversationKey(currentWorkspaceKey, workSessionId ?? '')
+    setQueuePaused(key, false)
+    if (workRunning || !historyReady) return
+    dispatchNextWorkQueued()
+  }, [currentWorkspaceKey, dispatchNextWorkQueued, historyReady, setQueuePaused, workRunning, workSessionId])
+
+  useEffect(() => {
+    if (workRunning || !historyReady) return
+    dispatchNextWorkQueued()
+  }, [workRunning, historyReady, dispatchNextWorkQueued])
   // the composer's 任务 pill AND the suggestion chip's
   // accept action share this entry. P0 Work 单一发送: asTask 语义
   // 已移除，统一走 handleWorkSend（同一 Code 主路径）。
@@ -3553,6 +3688,10 @@ function App({
   }, [])
   const handleWorkStop = useCallback(() => {
     if (!workSessionId) return
+    // Codex-compatible: interrupting a live task pauses any queued follow-ups
+    // instead of auto-starting the next one when the run settles.
+    const workKey = queueConversationKey(workspaceKey(currentWorkspace.root), workSessionId)
+    pauseQueueIfAny(workKey, pendingWorkQueueRef.current.get(workKey))
     const releaseStopping = trackStopping(workSessionId)
     const turnId = workMessagesRef.current[lastUserIndex(workMessagesRef.current)]?.id ?? ''
     workSendIdempotencyRef.current = null
@@ -3591,14 +3730,7 @@ function App({
       )
       .catch((error: unknown) => reportStopFailure(currentWorkspace.root, workSessionId, error))
       .finally(releaseStopping)
-  }, [
-    supervisor,
-    workSessionId,
-    currentWorkspace.root,
-    updateMessagesAt,
-    reportStopFailure,
-    trackStopping,
-  ])
+  }, [supervisor, workSessionId, currentWorkspace.root, updateMessagesAt, reportStopFailure, trackStopping, pauseQueueIfAny])
 
   // 2026-08-30 (P0 Work 单一发送) + 2026-09-04 (CLI 单核): approvals run
   // solely through the supervisor's CodePermissionRegistry — the workd
@@ -4063,6 +4195,10 @@ function App({
       /* never block stop */
     }
     if (codeSessionId) {
+      // Codex-compatible: interrupting a live Code run pauses its queued
+      // follow-ups instead of auto-starting them when the run settles.
+      const codeKey = queueConversationKey(currentWorkspaceKey, codeSessionId)
+      pauseQueueIfAny(codeKey, pendingCodeQueueRef.current.get(codeKey))
       const release = trackStopping(codeSessionId)
       void supervisor
         .stopConversation(currentWorkspaceKey, codeSessionId)
@@ -4078,6 +4214,7 @@ function App({
     setMessages,
     reportStopFailure,
     trackStopping,
+    pauseQueueIfAny,
   ])
 
   // The context follows the current workspace. Recreating
@@ -4242,6 +4379,7 @@ function App({
       // P2-1 C-Core (audit P2-2): the Work projection's finalized data has a
       // bounded lifecycle — conversation deletion is its explicit teardown.
       workProjector.clearConversation(currentWorkspaceKey, id)
+      forgetTeamComposer({ workspaceKey: currentWorkspaceKey, mode: record.session.kind, conversationId: id })
       if (record.session.kind === 'work') {
         void hostAdapter.attachments
           .removeConversationAttachments(currentWorkspace.root, id)
@@ -4736,8 +4874,8 @@ function App({
     })
     const profile = builtinTeamTemplates.find((t) => t.id === templateId) ?? builtinTeamTemplates[0]
     if (!profile) return
-    seedComposerDraft(profile, lastPersonUserPrompt)
-  }, [builtinTeamTemplates, canSuggestTeam, lastPersonUserPrompt, topMode])
+    teamComposerFor(composerScope).open(profile, lastPersonUserPrompt)
+  }, [builtinTeamTemplates, canSuggestTeam, composerScope, lastPersonUserPrompt, topMode])
 
   const handleComposeTeamFromPerson = useCallback(() => {
     handleSuggestTeamDraft()
@@ -4762,7 +4900,8 @@ function App({
 
   const handleStartTeam = useCallback(
     (goal: string): Promise<void> => {
-      const draft = getComposerDraft()
+      const composer = teamComposerFor(composerScope)
+      const { draft } = composer.getSnapshot()
       const sessionId = currentActiveSession?.id ?? null
       const root = currentWorkspace.root
       const announceLaunchFailure = (message: string): void => {
@@ -4786,7 +4925,7 @@ function App({
         const message = !sessionId
           ? '没有可用的会话，无法开始这场团队。'
           : '团队草稿不见了，请重新选一个模板再开始。'
-        setComposerLaunchError(message)
+        composer.reportError(draft, message)
         announceLaunchFailure(message)
         return Promise.resolve()
       }
@@ -4794,7 +4933,7 @@ function App({
       const preparation = supervisor.beginSend(currentWorkspaceKey, sessionId, sendTurnId)
       if (!preparation) {
         const message = '当前会话正在准备或恢复旧执行，请先停止或等待。'
-        setComposerLaunchError(message)
+        composer.reportError(draft, message)
         announceLaunchFailure(message)
         return Promise.resolve()
       }
@@ -4821,7 +4960,7 @@ function App({
           live.conversationId === sessionId &&
           live.topMode === topMode
         if (!result.ok) {
-          if (stillSelected) setComposerLaunchError(result.message)
+          composer.reportError(draft, result.message)
           announceLaunchFailure(result.message)
           return
         }
@@ -4845,14 +4984,13 @@ function App({
           return
         }
         if (stillSelected) {
-          clearDismissedTeamRun()
           setTeamRun({
             ...result.run,
             workspaceId: currentWorkspace.id,
             selectedSeatId: null,
           } as unknown as TeamRun)
         }
-        if (getComposerDraft() === draft) clearComposerDraft()
+        composer.started(draft)
         // Duplicate-bubble guard: skip the user bubble when the goal already
         // is the latest user message (§7.6.2 step 8).
         const source = topMode === 'work' ? workMessages : messages
@@ -4960,6 +5098,7 @@ function App({
       messages,
       running,
       supervisor,
+      composerScope,
       setCollaborationSurface,
       teamComposerLive,
       topMode,
@@ -5090,6 +5229,7 @@ function App({
       queuedLearningDirective?: LearningDirective,
       goalCommand?: import('./domain/goal').GoalCommand,
       queuedAttachments?: readonly Attachment[],
+      intent?: ConversationSendIntent,
     ): Promise<void> => {
       // Issue-1 diagnosability: if we bail before even adding the user bubble,
       // the composer looks dead — surface WHY every time.
@@ -5128,6 +5268,7 @@ function App({
           text: message,
           turnId,
           attachments,
+          intent,
           ...(learningDirective ? { learningDirective } : {}),
         })
         pendingCodeQueueRef.current.set(key, queue)
@@ -5148,7 +5289,7 @@ function App({
       }
       // eslint-disable-next-line no-console
       if (RUN_TELEMETRY_DEBUG) console.log('[trylo] onSend start, message=', message)
-      if (codeMode === 'cognition') {
+      if (codeMode === 'cognition' && intent === undefined) {
         openCognitionView()
         void userLearning
           .handleCognitionTurn(message, currentWorkspace.root)
@@ -5279,12 +5420,13 @@ function App({
         conversationTraceKey(projectKeyAtSend, sessionIdAtSend),
       )
       const runSettings = settingsForCodeRun(current, workspaceRootAtSend, learningDirective)
+      const systemPrompt = withConversationIntent(runSettings.systemPrompt, intent)
       await supervisor
         .runCode(projectKeyAtSend, sessionIdAtSend, {
           prompt: cliPrompt,
           onPromptAccepted: acceptCodeAttachments,
           goalCommand,
-          settings: runSettings,
+          settings: { ...runSettings, systemPrompt },
           codeMode: cliCodeMode(goalCommand ? 'agent' : codeMode),
           permissionLevel: sendPermissionLevel,
           priorMessages: priorMessagesAtSend,
@@ -5390,20 +5532,29 @@ function App({
   // an onSend-in-deps re-fire loop). run-controls §UI-B.
   onSendRefForFlush.current = onSend
 
-  /** Explicit interrupt: steer the FIRST queued Code message immediately
-   *  (bubble appears now, injected into the live CLI), instead of waiting for
-   *  the queue to flush on idle. run-controls §UI-B. */
-  const interruptCodeQueue = useCallback((): void => {
+  /** Codex-style "send now": steer one queued Code message into the live turn
+   *  without waiting for it to end. When the queue is paused after an interrupt
+   *  (no live turn), it starts as the next regular turn instead. */
+  const sendQueuedCodeNow = useCallback((id: string): void => {
     const projectKeyAtSend = workspaceKey(currentWorkspace.root)
     const sessionIdAtSend = codeSessionId
     if (!sessionIdAtSend) return
     const key = queueConversationKey(projectKeyAtSend, sessionIdAtSend)
     const queue = pendingCodeQueueRef.current.get(key)
     if (!queue || queue.length === 0) return
-    const [first, ...rest] = queue
+    const index = queue.findIndex((item) => item.turnId === id)
+    if (index < 0) return
+    const first = queue[index]
     if (!first) return
-    pendingCodeQueueRef.current.set(key, rest)
+    const rest = queue.filter((item) => item.turnId !== id)
+    if (rest.length === 0) pendingCodeQueueRef.current.delete(key)
+    else pendingCodeQueueRef.current.set(key, rest)
+    clearQueuePauseIfEmpty(key, rest)
     bumpQueueTick()
+    if (!running) {
+      onSendRefForFlush.current?.(first.text, first.learningDirective, undefined, first.attachments, first.intent)
+      return
+    }
     if (first.learningDirective) {
       // Steering changes the already-open trace, whose directive is frozen.
       // Keep the one-shot option armed for the next real task instead.
@@ -5411,7 +5562,8 @@ function App({
     }
     const now = Date.now()
     const attachmentCtx = buildAttachmentPromptContext(first.attachments)
-    const steerPrompt = attachmentCtx ? `${attachmentCtx}\n\n${first.text}` : first.text
+    const steerText = attachmentCtx ? `${attachmentCtx}\n\n${first.text}` : first.text
+    const steerPrompt = withConversationIntent(steerText, first.intent) ?? steerText
     try {
       const traceId = tracesByConversationRef.current.get(
         conversationTraceKey(projectKeyAtSend, sessionIdAtSend),
@@ -5445,8 +5597,8 @@ function App({
             kind: 'text',
             createdAt: now,
             text: first.text,
-            attachments: first.attachments.map(({ id, name, kind, size, previewUrl }) => ({
-              id,
+            attachments: first.attachments.map(({ id: attachmentId, name, kind, size, previewUrl }) => ({
+              id: attachmentId,
               name,
               kind,
               size,
@@ -5463,11 +5615,12 @@ function App({
       if (text === null) return
       if (delivery.kind === 'unsupported') {
         // Nothing was attempted, so nothing was lost: put the guidance back
-        // at the HEAD of the queue and it runs as the next real turn when
-        // this one ends. Retrying by hand cannot change what this runtime
+        // at its original queue position and it runs as the next real turn
+        // when this one ends. Retrying by hand cannot change what this runtime
         // can do — that is why this is a notice, not a failure card.
-        const queue = pendingCodeQueueRef.current.get(key) ?? []
-        pendingCodeQueueRef.current.set(key, [first, ...queue])
+        const latest = pendingCodeQueueRef.current.get(key) ?? []
+        const insertAt = Math.min(index, latest.length)
+        pendingCodeQueueRef.current.set(key, [...latest.slice(0, insertAt), first, ...latest.slice(insertAt)])
         bumpQueueTick()
       }
       updateMessagesAt(currentWorkspace.root, sessionIdAtSend, (prev) => [
@@ -5490,22 +5643,52 @@ function App({
             },
       ])
     })
-  }, [codeSessionId, currentWorkspace.root, setNextLearningDirective, supervisor, updateMessagesAt])
+  }, [clearQueuePauseIfEmpty, codeSessionId, currentWorkspace.root, running, setNextLearningDirective, supervisor, updateMessagesAt])
 
-  /** Flush: when a live turn returns to idle and this conversation has a
-   *  queued message, run the oldest one as a normal send (bubble + spawn via
-   *  onSend's idle path — no double-add, no double-bubble). run-controls §UI-B. */
-  useEffect(() => {
-    if (running || !historyReady) return
+  /** Remove one queued Code message without sending it. */
+  const deleteQueuedCode = useCallback((id: string): void => {
+    const projectKey = workspaceKey(currentWorkspace.root)
+    const sessionId = codeSessionId
+    if (!sessionId) return
+    const key = queueConversationKey(projectKey, sessionId)
+    const queue = pendingCodeQueueRef.current.get(key)
+    if (!queue) return
+    const rest = queue.filter((item) => item.turnId !== id)
+    if (rest.length === queue.length) return
+    if (rest.length === 0) pendingCodeQueueRef.current.delete(key)
+    else pendingCodeQueueRef.current.set(key, rest)
+    clearQueuePauseIfEmpty(key, rest)
+    bumpQueueTick()
+  }, [clearQueuePauseIfEmpty, codeSessionId, currentWorkspace.root])
+
+  /** Flush: when a live turn returns to idle and its queue is not paused by an
+   *  interrupt, run the oldest queued message as a normal send (bubble + spawn
+   *  via onSend's idle path — no double-add, no double-bubble). */
+  const dispatchNextCodeQueued = useCallback((): void => {
     const key = queueConversationKey(currentWorkspaceKey, codeSessionId ?? '')
+    if (pausedQueueKeysRef.current.has(key)) return
     const queue = pendingCodeQueueRef.current.get(key)
     if (!queue || queue.length === 0) return
     const [first, ...rest] = queue
     if (!first) return
-    pendingCodeQueueRef.current.set(key, rest)
+    if (rest.length === 0) pendingCodeQueueRef.current.delete(key)
+    else pendingCodeQueueRef.current.set(key, rest)
     bumpQueueTick()
-    onSendRefForFlush.current?.(first.text, first.learningDirective, undefined, first.attachments)
-  }, [running, historyReady, currentWorkspaceKey, codeSessionId])
+    onSendRefForFlush.current?.(first.text, first.learningDirective, undefined, first.attachments, first.intent)
+  }, [currentWorkspaceKey, codeSessionId])
+
+  /** Resume the Code queue paused by an interrupt and flush its oldest message. */
+  const resumeCodeQueue = useCallback((): void => {
+    const key = queueConversationKey(currentWorkspaceKey, codeSessionId ?? '')
+    setQueuePaused(key, false)
+    if (running || !historyReady) return
+    dispatchNextCodeQueued()
+  }, [codeSessionId, currentWorkspaceKey, dispatchNextCodeQueued, historyReady, running, setQueuePaused])
+
+  useEffect(() => {
+    if (running || !historyReady) return
+    dispatchNextCodeQueued()
+  }, [running, historyReady, dispatchNextCodeQueued])
 
   // M3 closure §9.3 (M3-P1-11): artifact open/show/copy
   // actions go through a host adapter BOUND to the current
@@ -5747,6 +5930,7 @@ function App({
     readonly toggleBrowserSidebar: () => void
     readonly toggleCommandPalette: () => void
     readonly openCommandPalette: () => void
+    readonly openTools: (destination: ToolDestination) => void
   } | null>(null)
   const [windowFocused, setWindowFocused] = useState(true)
   const dockAttentionPrevRef = useRef({ approvals: 0, runs: 0 })
@@ -5812,6 +5996,49 @@ function App({
       onWindowFocusChange: setWindowFocused,
     })
   }, [])
+
+  const notificationApprovals = supervisor.pendingCodePermissions()
+  const isNotificationConversationRunning = useCallback(
+    (projectKey: string, conversationId: string): boolean =>
+      supervisor
+        .activeCodeRuns()
+        .some((run) => run.projectKey === projectKey && run.conversationId === conversationId),
+    [supervisor],
+  )
+  const hasNotificationQueuedFollowUp = useCallback(
+    (projectKey: string, conversationId: string): boolean => {
+      const key = queueConversationKey(projectKey, conversationId)
+      return (
+        (pendingCodeQueueRef.current.get(key)?.length ?? 0) > 0 ||
+        (pendingWorkQueueRef.current.get(key)?.length ?? 0) > 0
+      )
+    },
+    [],
+  )
+  // Notification clicks focus the window in Rust; navigation stays here so
+  // it reuses the Activity Center's jump path and history owner.
+  const onDesktopNotificationActivate = useCallback(
+    (target: DesktopNotificationTarget): void => {
+      const history = historiesRef.current[target.projectKey]
+      const record = history?.conversations[target.conversationId]
+      const workspace = workspacesRef.current.find(
+        (item) => workspaceKey(item.root) === target.projectKey,
+      )
+      if (!record || !workspace) return
+      onJumpToConversation({ workspace, session: record.session })
+    },
+    [onJumpToConversation],
+  )
+  useDesktopNotifications({
+    center: desktopNotificationCenter,
+    settings: desktopNotifications(settings.desktopNotifications),
+    histories,
+    pendingApprovals: notificationApprovals,
+    windowFocused,
+    isConversationRunning: isNotificationConversationRunning,
+    hasQueuedFollowUp: hasNotificationQueuedFollowUp,
+    onActivate: onDesktopNotificationActivate,
+  })
 
   useEffect(() => {
     return subscribeNativeMenuActions({
@@ -6064,6 +6291,7 @@ function App({
         else setText(prompt)
       }}
       onRequestTemporaryExpert={requestTemporaryExpert}
+      onUseExpert={requestExpertUse}
       onOpenLearningPending={() => {
         setSettingsOpen(false)
         setLearningPanelOpen(true)
@@ -6090,16 +6318,19 @@ function App({
           libraryApprovals={libraryApprovals}
           onRespondLibraryApproval={(id, allow) => supervisor.respondCodePermission(id, allow)}
           onRequestTemporaryExpert={requestTemporaryExpert}
+          onUseExpert={requestExpertUse}
           snapshot={withCliFacts(userLearning.snapshot(), cliMemoryFacts, LOCAL_USER_ID)}
           cliMemory={{
             facts: cliMemoryFacts,
             ...(cliMemoryError === undefined ? {} : { error: cliMemoryError }),
             onChange: async (fact, statement) => {
               const resolved = settingsForCodeRun(settings, currentWorkspace.root)
+              const memoryEnv = tryloHomeEnv(resolved.tryloHome)
               const runtime = {
                 process: hostAdapter.process,
                 cliPath: resolved.cliPath,
                 cwd: currentWorkspace.root,
+                ...(Object.keys(memoryEnv).length > 0 ? { env: memoryEnv } : {}),
                 ...(resolved.cliNodeProgram === undefined
                   ? {}
                   : { nodeProgram: resolved.cliNodeProgram }),
@@ -6170,9 +6401,11 @@ function App({
               // order lets the UI say "deleted" while `facts.ndjson` still holds
               // who the user is.
               const resolved = settingsForCodeRun(settings, currentWorkspace.root)
+              const memoryEnv = tryloHomeEnv(resolved.tryloHome)
               const result = await deleteCliUserMemory({
                 process: hostAdapter.process,
                 cliPath: resolved.cliPath,
+                ...(Object.keys(memoryEnv).length > 0 ? { env: memoryEnv } : {}),
                 ...(resolved.cliNodeProgram === undefined
                   ? {}
                   : { nodeProgram: resolved.cliNodeProgram }),
@@ -6285,6 +6518,7 @@ function App({
       }
     >
       <SurfaceHost
+        composerScope={composerScope}
         hostedApprovals={teamApprovalPresentation.hostedApprovals}
         teamApprovals={
           teamRunForCurrentSession ? (
@@ -6358,7 +6592,10 @@ function App({
               // v1.16.1: plan → agent transition handler.
               onApplyPlan={onApplyPlan}
               messages={mergedMessages}
-              onSend={onSend}
+              onSend={(message, intent) => onSend(message, undefined, undefined, undefined, intent)}
+              onOpenTools={(destination) => shellActionsRef.current?.openTools(destination)}
+              onNewSession={onNewSession}
+              onCommandReceipt={recordComposerReceipt}
               onGoalAction={async (action) => {
                 const sessionId = topMode === 'work' ? workSessionId : codeSessionId
                 if (!sessionId) throw new Error('请先选择当前聊天。')
@@ -6402,7 +6639,7 @@ function App({
               workResultDock={workResultDock}
               workInput={workInput}
               onWorkInputChange={setWorkInput}
-              onWorkSend={handleWorkSend}
+              onWorkSend={(message, intent) => handleWorkSend(message, { intent })}
               // 2026-08-28 (chat-mode split): the explicit 任务
               // send under the composer — a work order, tools allowed.
               onWorkRunAsTask={handleRunWorkAsTask}
@@ -6540,8 +6777,11 @@ function App({
               recoveryState={codeView.recoveryState}
               stopping={stoppingConversations.includes(codeSessionId ?? '')}
               onStop={onStop}
-              queuedCount={topMode === 'work' ? workQueuedCount : codeQueuedCount}
-              onInterruptQueued={topMode === 'work' ? interruptWorkQueue : interruptCodeQueue}
+              queuedMessages={topMode === 'work' ? workQueuedMessages : codeQueuedMessages}
+              queuePaused={topMode === 'work' ? workQueuePaused : codeQueuePaused}
+              onSendQueuedNow={topMode === 'work' ? sendQueuedWorkNow : sendQueuedCodeNow}
+              onDeleteQueued={topMode === 'work' ? deleteQueuedWork : deleteQueuedCode}
+              onResumeQueue={topMode === 'work' ? resumeWorkQueue : resumeCodeQueue}
               // v1.15.8: gate the input bar on sending. We
               // separately re-enable when loop_end arrives in
               // the events stream.
@@ -6557,6 +6797,24 @@ function App({
               contextUsed={currentContextTokens}
               contextWindow={contextWindow}
               model={effectiveModel}
+              modelOptions={{
+                model: effectiveModel,
+                poolModel: activeContextSettings.poolModel,
+                effort: modelReasoningEffort(activeContextSettings),
+                reasoning: activeContextSettings.poolModel
+                  ? amdReasoningChoices(activeContextSettings.poolModel)
+                  : reasoningChoices(effectiveModel, activeContextSettings.apiHost),
+                context: currentContextPreference,
+                serverCapacity: contextCapacity,
+                capacityEditable: !activeContextSettings.poolModel,
+                subagentMode: settings.subagentMode ?? DEFAULT_SUBAGENT_MODE,
+                onChange: change => {
+                  const next = updateModelRunPreferences(settingsRef.current, activeContextSettings, change)
+                  saveSettings(next)
+                  settingsRef.current = next
+                  setSettings(next)
+                },
+              }}
               // v-modelsel: model chip (Code + Work). Own model is preserved
               // in settings.apiModel; pool selection only sets settings.poolModel.
               // A conversation's own choice (if any) overrides the global pick so

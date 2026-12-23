@@ -21,7 +21,9 @@ import { Check, ChevronDown } from 'lucide-react';
 // Escape to close, Arrow keys + Enter to navigate.
 
 import {
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -31,6 +33,11 @@ import {
 import { createPortal } from 'react-dom';
 import { usePlatformModels } from '../../account/use-platform-models';
 import { usePresenceTransition } from '../../utils/use-presence-transition';
+import {
+  ComposerModelOptions,
+  composerRunLabel,
+  type ComposerModelOptionsProps,
+} from './ComposerModelOptions';
 
 export type ModelChoice = { readonly id: string; readonly label: string; readonly hint: string };
 
@@ -70,6 +77,10 @@ export interface ModelSelectorProps {
   readonly onSelectPool: (model: string) => void;
   /** Load a saved profile into the active connection. */
   readonly onSelectProfile?: (id: string) => void;
+  /** When supplied, the composer opens on the run controls before model selection. */
+  readonly runOptions?: ComposerModelOptionsProps;
+  /** Monotonic request counter: a `/model` command opens this picker once per bump. */
+  readonly openRequest?: number;
 }
 
 export function ModelSelector(props: ModelSelectorProps): ReactElement {
@@ -81,8 +92,23 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
     onSelectConfigured,
     onSelectPool,
     onSelectProfile,
+    runOptions,
+    openRequest,
   } = props;
-  const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<'closed' | 'run' | 'models'>('closed');
+  const id = useId();
+  const open = menu === 'models';
+  const hasRunOptions = runOptions !== undefined;
+  const handledOpenRequest = useRef(openRequest ?? 0);
+  useEffect(() => {
+    const request = openRequest ?? 0;
+    if (request === handledOpenRequest.current) return;
+    handledOpenRequest.current = request;
+    setMenu(hasRunOptions ? 'run' : 'models');
+  }, [openRequest, hasRunOptions]);
+  const close = useCallback(() => setMenu('closed'), []);
+  const openModels = useCallback(() => setMenu('models'), []);
+  const returnFromModels = useCallback(() => setMenu(hasRunOptions ? 'run' : 'closed'), [hasRunOptions]);
   const popoverPresence = usePresenceTransition(open, 110);
   const platform = usePlatformModels(open);
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -133,7 +159,7 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
   useEffect(() => { setFocusIndex(index => Math.min(index, choices.length - 1)); }, [choices.length]);
 
   // Fresh-value mirrors. The document-level keydown listener is bound
-  // once per open (deps [open]); without these it would close over the
+  // for the open menu; without these it would close over the
   // focusIndex/choices of the render that opened the popover — arrow
   // keys moved the highlight while Enter re-picked the row that was
   // current at open time.
@@ -147,26 +173,24 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
     pool: (id: string) => void;
     profile: ((id: string) => void) | undefined;
   }>({ own: onSelectConfigured, pool: onSelectPool, profile: onSelectProfile });
-  const onCloseRef = useRef(() => setOpen(false));
   onSelectRef.current = {
     own: onSelectConfigured,
     pool: onSelectPool,
     profile: onSelectProfile,
   };
-  onCloseRef.current = () => setOpen(false);
-
-  const pick = (id: string): void => {
+  const pick = useCallback((id: string): void => {
     if (id === OWN_MODEL_ID) onSelectRef.current.own();
     else if (id.startsWith(PROFILE_PREFIX)) onSelectRef.current.profile?.(id.slice(PROFILE_PREFIX.length));
     else onSelectRef.current.pool(id);
-    onCloseRef.current();
-  };
+    returnFromModels();
+  }, [returnFromModels]);
 
   useEffect(() => {
     if (!open) return;
     navigationRef.current = 'keyboard';
     setFocusIndex(currentIndex);
-  }, [open, currentIndex]);
+    if (hasRunOptions) listRef.current?.focus({ preventScroll: true });
+  }, [open, currentIndex, hasRunOptions]);
 
   // Anchored placement: portal to body, flip above/below the chip —
   // mirrors ModePopover's layout effect so the popover is never
@@ -191,8 +215,9 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
       const maxHeight = Math.min(480, down ? below : above);
       const height = Math.min(naturalHeight, maxHeight);
       menu.dataset.placement = down ? 'below' : 'above';
+      const left = hasRunOptions ? rect.right - menu.offsetWidth : rect.left;
       Object.assign(menu.style, {
-        left: `${Math.max(margin, Math.min(rect.left, window.innerWidth - menu.offsetWidth - margin))}px`,
+        left: `${Math.max(margin, Math.min(left, window.innerWidth - menu.offsetWidth - margin))}px`,
         top: `${Math.max(viewportTop + margin, Math.min(down ? rect.bottom + gap : rect.top - height - gap, viewportBottom - height - margin))}px`,
         maxHeight: `${maxHeight}px`,
       });
@@ -220,7 +245,7 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
       window.visualViewport?.removeEventListener('resize', place);
       window.visualViewport?.removeEventListener('scroll', place);
     };
-  }, [open, choices.length, platform.loading, platform.message]);
+  }, [open, choices.length, platform.loading, platform.message, hasRunOptions]);
 
   useLayoutEffect(() => {
     if (!open || navigationRef.current !== 'keyboard') return;
@@ -242,12 +267,12 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
       if (!t) return;
       if (anchorRef.current?.contains(t)) return;
       if (listRef.current?.contains(t)) return;
-      onCloseRef.current();
+      close();
     };
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCloseRef.current();
+        returnFromModels();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         navigationRef.current = 'keyboard';
@@ -272,11 +297,7 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-    // Listeners stay bound for the whole open session; fresh values
-    // arrive through the refs above. `pick` closes the popover, which
-    // re-runs this guarded effect on the next open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, close, returnFromModels, pick]);
 
   const chipLabel = poolModel.trim()
     ? labelForModel(poolModel)
@@ -285,23 +306,36 @@ export function ModelSelector(props: ModelSelectorProps): ReactElement {
       : configuredModel
         ? labelForModel(configuredModel)
         : '默认模型';
+  const runLabel = runOptions && composerRunLabel(runOptions);
+  const runLabelText = runLabel
+    ? `模型与推理，${chipLabel}，${runLabel}`
+    : `Model: ${chipLabel}`;
+  const showRunMenu = menu === 'run' && runOptions;
 
   return (
     <div className="model-selector">
       <button
         ref={anchorRef}
         type="button"
-        className="model-selector__chip"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label={`Model: ${chipLabel}`}
-        onClick={() => setOpen((v) => !v)}
+        className={runLabel ? 'model-selector__chip model-selector__chip--run' : 'model-selector__chip'}
+        aria-haspopup={showRunMenu || (menu === 'closed' && hasRunOptions) ? 'dialog' : 'listbox'}
+        aria-expanded={open || Boolean(showRunMenu)}
+        aria-controls={showRunMenu ? id + '-run' : open ? id + '-models' : undefined}
+        aria-label={runLabelText}
+        onClick={() => setMenu(current => current === 'closed' ? (hasRunOptions ? 'run' : 'models') : 'closed')}
       >
-        <span className="model-selector__chip-label">{chipLabel}</span><ChevronDown size={12} aria-hidden="true" />
+        <span className="model-selector__chip-label">{chipLabel}</span>
+        {runLabel && <span className="model-selector__chip-effort">{runLabel}</span>}
+        <ChevronDown size={12} aria-hidden="true" />
       </button>
-      {popoverPresence.mounted &&
+      {showRunMenu && (
+        <ComposerModelOptions {...showRunMenu} panelId={id + '-run'} anchorRef={anchorRef}
+          onClose={close} onChooseModel={openModels} />
+      )}
+      {menu !== 'run' && popoverPresence.mounted &&
         createPortal(
           <div
+            id={id + '-models'}
             ref={listRef}
             className="model-selector__popover mode-popover mode-popover--anchored"
             data-motion-state={popoverPresence.state}

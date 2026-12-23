@@ -26,6 +26,7 @@ export type ChatContentPart =
 export function chatContentOf(
   content: string,
   attachments: ReadonlyArray<ProviderImageAttachment> | undefined,
+  originalDetail: ImageDetail = "original",
 ): string | ReadonlyArray<ChatContentPart> {
   if (attachments === undefined || attachments.length === 0) {
     return content;
@@ -36,7 +37,7 @@ export function chatContentOf(
       type: "image_url" as const,
       image_url: {
         url: `data:${attachment.mediaType};base64,${attachment.dataBase64}`,
-        detail: attachment.detail,
+        detail: attachment.detail === "original" ? originalDetail : attachment.detail,
       },
     })),
   ];

@@ -3,6 +3,7 @@ import type { BoardState } from "../../../../control/state.js";
 import type { CollaborationAudience, CollaborationCorrectionV2, CollaborationPracticeV2, CollaborationSelectionV2, CollaborationV2Context, CollaborationV2Fact } from "./v2-contracts.js";
 import { isCollaborationPracticeV2 } from "./v2-parse.js";
 import { collaborationEvidenceClosureV2 } from "./v2-evidence.js";
+import { publishedTrialHeads } from "../artifacts/trial-heads.js";
 
 export function practiceV2SourcesValid(state: BoardState, scope: string, practice: CollaborationPracticeV2): boolean {
   const facts = state.collaborationV2Facts ?? [];
@@ -56,13 +57,15 @@ export function selectCollaborationActionsV2(state: BoardState, context: Collabo
       continue;
     }
 
-    if (hasNegativeOutcome(state.collaborationV2Facts ?? [], asset.versionId)) {
+    const audienceActions = practice.actions.filter(action => action.audience === audience);
+    if (audienceActions.length === 0) continue;
+
+    const failedActions = failedActionIds(state.collaborationV2Facts ?? [], asset.versionId, context, audience);
+    const actions = audienceActions.filter(action => !failedActions.has(action.actionId));
+    if (actions.length === 0) {
       reason = "negative_outcome";
       continue;
     }
-
-    const actions = practice.actions.filter(action => action.audience === audience);
-    if (actions.length === 0) continue;
 
     const instructions = actions.map(action => `[learning_action_id=${action.actionId}; operation=${action.operation}] ${action.instruction}`).join("\n");
     const premise = context.dependency === "artifact" ? "本轮已声明依赖产物；交接包缺失不会使这项前提消失。" : "";
@@ -84,10 +87,7 @@ export function selectCollaborationActionsV2(state: BoardState, context: Collabo
 
 /** Canonical visibility policy shared by runtime selection and user-facing status. */
 export function liveCollaborationVersionsV2(state: BoardState, scope: string) {
-  const newest = new Map<string, typeof state.assets[number]>();
-  for (const asset of state.assets) if (asset.scope === scope && isCollaborationPracticeV2(asset.content)
-    && state.proposals.some(p => p.proposalId === asset.createdFromProposalId && p.domain === "collaboration" && p.lifecycle === "evaluating")
-    && !state.tombstones.some(t => t.entityId === asset.versionId || t.entityId === asset.createdFromProposalId)) newest.set(asset.content.familyId, asset);
+  const newest = publishedTrialHeads(state, scope, content => isCollaborationPracticeV2(content) ? content.familyId : undefined);
   return [...newest.values()];
 }
 
@@ -104,9 +104,14 @@ export function effectiveCollaborationCorrectionsV2(facts: readonly Collaboratio
       && next.action === "restore" && next.replacesCorrectionId === f.factId));
 }
 
-function hasNegativeOutcome(facts: readonly CollaborationV2Fact[], versionId: string): boolean {
-  const exposures = new Set(facts.filter(f => f.kind === "exposure" && f.versionId === versionId).map(f => f.factId));
-  const adopted = new Set(facts.filter(f => f.kind === "adoption" && exposures.has(f.exposureId)).map(f => f.factId));
-  return facts.some(f => f.kind === "outcome" && (f.source === "external_checker" || f.source === "user")
-    && f.adoptionIds.some(id => adopted.has(id)) && f.metrics.delivery === "failed");
+/** An attributed failed delivery applies to the used action in its observed setting. */
+function failedActionIds(facts: readonly CollaborationV2Fact[], versionId: string, context: CollaborationV2Context,
+  audience: CollaborationAudience): ReadonlySet<string> {
+  const exposures = new Set(facts.filter(f => f.kind === "exposure" && f.versionId === versionId
+    && f.scope === context.scope && f.audience === audience && f.context.role === context.role
+    && f.context.taskFamily === context.taskFamily && f.context.dependency === context.dependency
+    && f.context.coordinationMode === context.coordinationMode && f.context.difficulty === context.difficulty).map(f => f.factId));
+  const failures = new Set(facts.flatMap(f => f.kind === "outcome" && f.scope === context.scope
+    && (f.source === "external_checker" || f.source === "user") && f.metrics.delivery === "failed" ? f.adoptionIds : []));
+  return new Set(facts.flatMap(f => f.kind === "adoption" && exposures.has(f.exposureId) && failures.has(f.factId) ? [f.actionId] : []));
 }

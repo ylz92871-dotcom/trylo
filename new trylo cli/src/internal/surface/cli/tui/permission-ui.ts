@@ -1,6 +1,7 @@
 import type { SessionPermissions, PermissionMode } from "../session-permissions.js";
 import { isApprovableToolName, APPROVABLE_TOOL_NAMES, type PermissionChoice } from "../permission-plan.js";
 import type { TuiIo } from "./io.js";
+import { modeLabel } from "./status-bar.js";
 
 /**
  * Permission UI for the TUI slash commands.
@@ -15,12 +16,12 @@ const MODES: ReadonlyArray<PermissionMode> = ["read-only", "confirm", "auto-edit
 export function runPermissionMode(io: TuiIo, permissions: SessionPermissions, arg: string): void {
   const mode = MODES.find((m) => m === arg.trim().toLowerCase());
   if (mode === undefined) {
-    io.write(`mode must be one of: ${MODES.join(", ")}\n`);
+    io.write(`请选择操作权限（${MODES.join("、")}）\n`);
     return;
   }
 
   permissions.setMode(mode);
-  io.write(`mode set to ${mode}\n`);
+  io.write(`  操作权限已设为${modeLabel(mode)}（${mode}）\n`);
 }
 
 export function runPermissionAllow(io: TuiIo, permissions: SessionPermissions, arg: string): void {

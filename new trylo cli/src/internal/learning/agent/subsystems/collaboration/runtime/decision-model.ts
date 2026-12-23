@@ -4,19 +4,24 @@ import { LEARNING_RESPONSE_FAILURE } from "../orchestration/contracts.js";
 import { isLearningAction } from "../orchestration/parse.js";
 import { systemTimerScheduler, type TimerScheduler } from "../../../../../subagent/scheduler.js";
 import { COLLABORATION_TIMING } from "../control/timing.js";
+import { reportLineage } from "../experience/report-lineage.js";
+import { COLLABORATION_ATTRIBUTION_GUIDANCE } from "./attribution-guidance.js";
 import { createSourceHandles, expandActionSourceHandles } from "./source-handles.js";
 import { COLLABORATION_EVALUATION_LIMITS as EVALUATION_LIMITS } from "../domain/evaluation.js";
 import { COLLABORATION_RESOURCE_LIMITS } from "../../../../../protocol/collaboration-resource.js";
 import { learningUsageSettlement, type LearningUsageBoundary } from "../../../../control/usage-settlement.js";
 
-const INSTRUCTIONS = `You are Trylo's bounded collaboration-learning loop. Personal Agent has already focused this issue.
+const CORE_ATTRIBUTION = "Investigate whether coordination, responsibilities, handoff, synchronisation or review explains the evidence; do not blame member capability without evidence.";
+const LINEAGE_GUIDANCE = "reportLineage uses zero-based issue.reports indices. Check shared evidence, [citing,cited] links and repeated facts for dependence. Preserve disagreements. Distinct references or reporters do not prove independent corroboration.";
+
+const instructionsFor = (guidance: string) => `You are Trylo's bounded collaboration-learning loop. Personal Agent has already focused this issue.
 focused_learning is PA's routing decision to investigate the reported issue under this existing central grant. It does not mean the issue is resolved, a fix is implemented or validated, or a reusable practice or experience already exists.
 centralContent, when supplied, is the source-bound question, original requirements and existing-answer analysis. Use its stated conditions while investigating; it is input data, not a verifier verdict, observed benefit or additional permission.
 Evaluate the reported facts and current observations. Query the existing resources when a specific missing fact or resource is needed. Return no_change only for an evidence-based lack of an actionable reusable change or genuinely insufficient evidence; the focus decision or selection of an expert alone is never evidence of resolution.
 You do not run business tasks, approve creation, schedule a team, or grant permissions. Read facts separately from suspected causes.
-Investigate whether coordination, responsibilities, handoff, synchronisation or review explains the evidence; do not blame member capability without evidence.
+${guidance}
 Choose the content and next steps yourself. Query existing tools/experts/experience first when relevant. Prefer reuse. Research may consult authorized official/community resources.
-Return one JSON action only:
+Return one concise JSON action. Keep evidence references exact, use short observations and close every nested object and array:
 {"kind":"query","owner":"tool|expert|experience|research","query":"specific resource question"}
 Each query must be non-empty and at most ${COLLABORATION_RESOURCE_LIMITS.queryMaxChars} characters so it fits the actual resource receipt contract; shorten the question before querying rather than truncating source references.
 or {"kind":"propose","familyId":"stable-problem-family","title":"specific improvement","summary":"evidence and remaining uncertainty","sourceRefs":["actual refs"],
@@ -46,6 +51,30 @@ Existing trialHistory contains frozen hypotheses and real use/feedback claims. D
 Recovered research history preserves completed queries from this same original grant. Continue from those actual observations rather than repeating a completed query merely because the worker was resumed. A historical preview is not present capability admission; request a new lookup only when a concrete new fact or changed availability makes it necessary.
 Evaluation metadata belongs to its actual owner and version; do not distribute every member's learning to all members. Retain narrow known runtime conditions, and put essential behavioral constraints in the short practice itself.`;
 
+const MIN_OUTPUT_TOKENS = 256;
+
+/** Optional annotations yield to original evidence when the grant cannot carry both. */
+function decisionPrompt(input: Parameters<CollaborationDecisionPort["decide"]>[0], remainingTokens: number) {
+  const base = { issue: input.issue, material: input.material, sourceHandles: createSourceHandles(input.knownSourceRefs) };
+  const measure = (material: string, guidance: string) => {
+    const instructions = instructionsFor(guidance);
+    const prompt = instructions + material;
+    const inputReservation = Math.ceil(new TextEncoder().encode(prompt).length / 2) + 256;
+    return { material, instructions, chars: prompt.length, inputReservation, sourceHandles: base.sourceHandles };
+  };
+  const fits = (prompt: ReturnType<typeof measure>) =>
+    prompt.chars <= input.maxPromptChars && prompt.inputReservation + MIN_OUTPUT_TOKENS <= remainingTokens;
+
+  const original = JSON.stringify(base);
+  const guided = measure(original, COLLABORATION_ATTRIBUTION_GUIDANCE);
+  if (!fits(guided)) return measure(original, CORE_ATTRIBUTION);
+  if (input.issue.reports.length < 2) return guided;
+
+  const annotated = measure(JSON.stringify({ ...base, reportLineage: reportLineage(input.issue.reports) }),
+    `${COLLABORATION_ATTRIBUTION_GUIDANCE}\n${LINEAGE_GUIDANCE}`);
+  return fits(annotated) ? annotated : guided;
+}
+
 /** Isolated provider adapter; every paid attempt reserves and settles the original central grant. */
 export function createCollaborationDecisionModel(options: { readonly provider: ProviderPort; readonly model: string;
   readonly maxOutputTokens?: number;
@@ -59,15 +88,12 @@ export function createCollaborationDecisionModel(options: { readonly provider: P
     const state = await input.funding.inspect();
     if (!state.ok || !state.active || options.enabled?.() === false) return failed("learning_inactive");
 
-    const sourceHandles = createSourceHandles(input.knownSourceRefs);
-    const material = JSON.stringify({ issue: input.issue, material: input.material, sourceHandles });
-    const prompt = INSTRUCTIONS + material;
-    if (prompt.length > input.maxPromptChars) return failed("learning_prompt_limit");
+    const { material, instructions, chars, inputReservation, sourceHandles } = decisionPrompt(input, state.remaining.tokens);
+    if (chars > input.maxPromptChars) return failed("learning_prompt_limit");
 
-    const inputReservation = Math.ceil(new TextEncoder().encode(prompt).length / 2) + 256;
     const availableOutputTokens = state.remaining.tokens - inputReservation;
     const maxOutputTokens = Math.min(options.maxOutputTokens ?? availableOutputTokens, availableOutputTokens);
-    if (maxOutputTokens < 256 || state.remaining.calls < 1 || state.remaining.steps < 1) return failed("learning_budget_exhausted");
+    if (maxOutputTokens < MIN_OUTPUT_TOKENS || state.remaining.calls < 1 || state.remaining.steps < 1) return failed("learning_budget_exhausted");
 
     const provider = options.provider.fork?.([]);
     if (!provider || provider === options.provider) return failed("learning_provider_isolation_unavailable");
@@ -93,7 +119,8 @@ export function createCollaborationDecisionModel(options: { readonly provider: P
       if (input.signal.aborted) controller.abort();
 
       for await (const event of provider.stream({ attemptId: reservationId, continuationScope: input.jobId, model: options.model,
-        maxOutputTokens, tools: [], messages: [{ role: "system", content: INSTRUCTIONS }, { role: "user", content: material }] }, controller.signal)) {
+        ...(provider.responseFormats?.includes("json_object") ? { responseFormat: { type: "json_object" as const } } : {}),
+        maxOutputTokens, tools: [], messages: [{ role: "system", content: instructions }, { role: "user", content: material }] }, controller.signal)) {
         if (event.type === "usage") {
           if (![event.usage.inputTokens, event.usage.outputTokens, event.usage.totalTokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
             reason = "learning_usage_invalid";

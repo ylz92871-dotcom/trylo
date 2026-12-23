@@ -6,6 +6,16 @@ import { isRunFailure, type RunFailure, type RunScaffold } from "../run-command.
 import type { CliSink } from "../render.js";
 import { choose } from "./choose.js";
 
+function connectionDetail(kind: string, model: string): string {
+  switch (kind) {
+    case "fixture": return "离线演示";
+    case "fixture-write": return "离线演示 · 文件写入";
+    case "fixture-subagent": return "离线演示 · 子任务";
+    case "openai-compatible": return model || "兼容 OpenAI 的模型服务";
+    default: return model || kind;
+  }
+}
+
 /**
  * Interactive model selection for `/model` without an argument.
  *
@@ -44,8 +54,15 @@ export async function runModelMenu(
   const providerInput = await choose(io, {
     title: "选择模型服务 · 开启新会话，原会话可 /resume 返回",
     initialId: scaffold.providerId,
-    items: connections.providers.map(provider => ({ id: provider.id, label: provider.id,
-      detail: `${provider.id === scaffold.providerId ? "正在使用 · " : ""}${provider.id === connections.selected ? "默认 · " : ""}${provider.model || provider.kind}` })),
+    items: connections.providers.map(provider => {
+      const active = provider.id === scaffold.providerId;
+      const detail = [
+        active ? "正在使用" : "",
+        provider.id === connections.selected ? "默认" : "",
+        connectionDetail(provider.kind, active ? scaffold.model : provider.model),
+      ].filter(Boolean).join(" · ");
+      return { id: provider.id, label: provider.id, detail };
+    }),
   });
   if (providerInput === undefined) return undefined;
 
@@ -82,7 +99,7 @@ export async function runModelMenu(
     if (modelInput.trim().length === 0) {
       model = provider.model;
     } else if (provider.manualModel && modelInput.trim() === "0") {
-      const custom = await askLine(io, "model id");
+      const custom = await askLine(io, "模型 ID");
       if (custom === undefined || custom.length === 0) return undefined;
       model = custom;
     } else {
@@ -154,8 +171,7 @@ function findModel(models: ReadonlyArray<string>, input: string): string | undef
 }
 
 async function askLine(io: TuiIo, prompt: string): Promise<string | undefined> {
-  io.write(`${prompt}: `);
-  const answer = await io.readLine();
+  const answer = await io.readLine(`${prompt}  › `);
   if (answer === undefined) {
     io.write("\n");
     return undefined;

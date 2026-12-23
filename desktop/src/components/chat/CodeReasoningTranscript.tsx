@@ -7,7 +7,7 @@
 // chronological position.
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { AlertCircle, Ban, ChevronRight, Clock3, FileEdit, FileText, Globe, Hand, Keyboard, Loader, MousePointer2, PanelRight, ScanEye, Search, Terminal, Wrench, type LucideIcon } from 'lucide-react';
+import { AlertCircle, Ban, ChevronRight, Clock3, FileEdit, FileText, Globe, Hand, Keyboard, Loader, MousePointer2, PanelRight, ScanEye, Search, Terminal, Users, Wrench, type LucideIcon } from 'lucide-react';
 import { ToolCard } from './ToolCard';
 import { GeneratedMediaPreview } from './GeneratedMediaPreview';
 import { ViewedImageStrip } from './ViewedImagePreview';
@@ -16,6 +16,7 @@ import { useConversationDisclosure } from './conversation-disclosure';
 import { FileChangeCards } from './FileChangeCard';
 import { EventReasoningNote } from './EventReasoningNote';
 import { toolEventVerb } from './tool-event-presentation';
+import { isSubagentSpawnCall } from './orchestration-tools';
 import { computeFileChanges } from './file-change';
 import { previewKind } from '../../tooling/tool-preview-state';
 import { targetResultFactsOf, type TargetResultFacts } from '../../tooling/classifiers/windows-mcp-classifier';
@@ -97,6 +98,7 @@ const PHASE_TOOL_ICONS: Readonly<Record<string, LucideIcon>> = {
   edit: FileEdit, edit_file: FileEdit, apply_patch: FileEdit, applypatch: FileEdit, multiedit: FileEdit, write: FileEdit, write_file: FileEdit,
   notebookedit: FileEdit, notebook_edit: FileEdit,
   bash: Terminal, shell: Terminal, exec: Terminal, execute: Terminal,
+  delegate_subagent: Users, spawn_agent: Users,
   webfetch: Globe, websearch: Globe, fetch: Globe, navigate: Globe,
   wait: Clock3, snapshot: ScanEye, screenshot: ScanEye,
   click: MousePointer2, doubleclick: MousePointer2, drag: MousePointer2,
@@ -109,6 +111,11 @@ function phaseToolIcon(tool: ToolMessage | undefined): LucideIcon {
 }
 
 function phaseToolLabel(tool: ToolMessage, running: boolean): string {
+  if (isSubagentSpawnCall(tool)) {
+    const task = tool.input?.['taskName'] ?? tool.input?.['description'];
+    const label = typeof task === 'string' && task.trim() ? ` · ${compactPhaseLabel(task)}` : '';
+    return `${running ? '正在委派' : '委派完成'}${label}`;
+  }
   const description = tool.input?.['description'];
   if (typeof description === 'string' && description.trim() && !/^\s*(?:\{|\[)/.test(description)) {
     return `${running ? '正在' : '操作结束 · '}${compactPhaseLabel(description)}`;
@@ -342,7 +349,7 @@ function CodeReasoningTranscriptImpl(
                   <div key={entry.id} className="code-reasoning__tool">
                     {computeFileChanges(entry.tool, entry.input, entry.outputContent).length > 0
                       ? <FileChangeCards variant="event" message={entry} workspacePath={props.workspacePath} onOpenFile={props.onOpenArtifact} />
-                      : <ToolCard variant="event" message={entry} workspacePath={props.workspacePath} />}
+                      : <ToolCard variant="event" message={entry} workspacePath={props.workspacePath} onOpenArtifact={props.onOpenArtifact} />}
                   </div>
                 );
               }
@@ -353,7 +360,7 @@ function CodeReasoningTranscriptImpl(
           </div>
         </div>
       </div>
-      {!expanded && props.entries.map(entry => entry.kind === 'tool' ? <GeneratedMediaPreview key={entry.id} message={entry} workspacePath={props.workspacePath} /> : null)}
+      {!expanded && props.entries.map(entry => entry.kind === 'tool' ? <GeneratedMediaPreview key={entry.id} message={entry} workspacePath={props.workspacePath} onOpenArtifact={props.onOpenArtifact} /> : null)}
       {!expanded && (
         <ViewedImageStrip
           tools={props.entries.filter((entry): entry is ToolMessage => entry.kind === 'tool' && isViewImageTool(entry))}

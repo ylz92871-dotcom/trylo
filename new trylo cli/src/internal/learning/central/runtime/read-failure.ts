@@ -2,13 +2,16 @@ import { canonicalJson, contentHashOf } from "../../control/hash.js";
 import { fields, identity, list, sequence, text } from "../../../validation/json-shape.js";
 import { CENTRAL_RUNTIME_LIMITS, isCentralRuntimeReferences } from "./validation.js";
 
+export const CENTRAL_READ_FAILURE_REASONS = ["content_material_missing", "content_feedback_material_missing",
+  "content_material_ambiguous", "central_runtime_source_missing"] as const;
+
 export type ReadFailureReceipt = {
   readonly schema: "central-read-failure/v1";
   readonly scope: string;
   readonly targetHash: string;
   readonly targetCount: number;
   readonly targets: readonly { readonly address: string; readonly version: string }[];
-  readonly reason: "content_material_missing" | "content_feedback_material_missing" | "content_material_ambiguous";
+  readonly reason: typeof CENTRAL_READ_FAILURE_REASONS[number];
   readonly alternatives: readonly string[];
 };
 
@@ -26,7 +29,7 @@ function isReceipt(value: unknown): value is ReadFailureReceipt {
     && typeof value.targetHash === "string" && /^[a-f0-9]{64}$/.test(value.targetHash)
     && sequence(value.targetCount) && value.targetCount > 0 && value.targetCount <= CENTRAL_RUNTIME_LIMITS.references
     && list(value.targets, 1, 2) && value.targets.length <= value.targetCount && value.targets.every(isTarget)
-    && (value.reason === "content_material_missing" || value.reason === "content_feedback_material_missing" || value.reason === "content_material_ambiguous")
+    && CENTRAL_READ_FAILURE_REASONS.some(reason => reason === value.reason)
     && isCentralRuntimeReferences(value.alternatives) && value.alternatives.length <= 2;
 }
 

@@ -26,7 +26,7 @@ const COMPLETED_SEAT: SeatInstance = {
 describe('surfaces/team/SeatDetail', () => {
   it('shows the seat display name and status pill', () => {
     render(<SeatDetail seat={RUNNING_SEAT} onBack={() => {}} />);
-    expect(screen.getByText('动手')).toBeTruthy();
+    expect(screen.getByText('实施工程师')).toBeTruthy();
     expect(screen.getAllByText(/运行中/).length).toBeGreaterThan(0);
   });
 

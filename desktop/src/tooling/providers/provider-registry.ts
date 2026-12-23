@@ -18,6 +18,9 @@ import type {
   ProviderVerificationRequest,
 } from './provider-contract'
 import { BrowserCdpProvider } from './browser-cdp-provider'
+import { OfficeProvider } from './office-provider'
+import { CadProvider } from './cad-provider'
+import { validateAgainstSchema } from './provider-json-schema'
 
 export class ProviderRegistry {
   private readonly providers = new Map<string, DesktopActionProvider>()
@@ -66,8 +69,8 @@ export class ProviderRegistry {
         warnings: [],
       }
     }
-    const known = routed.provider.capabilities().some((c) => c.actionId === request.actionId)
-    if (!known) {
+    const descriptor = routed.provider.capabilities(identity).find((c) => c.actionId === request.actionId)
+    if (!descriptor) {
       return {
         effect: 'unsupported',
         mcpToolName: '',
@@ -75,7 +78,12 @@ export class ProviderRegistry {
         warnings: [],
       }
     }
-    return routed.provider.execute(request)
+    const violation = validateAgainstSchema(descriptor.inputSchema, request.input)[0]
+    if (violation) {
+      return { effect: 'refused', mcpToolName: descriptor.mcpToolName,
+        detail: `input rejected: ${violation.path} ${violation.problem}`, warnings: [] }
+    }
+    return routed.provider.execute(request, identity)
   }
 
   async verify(
@@ -90,14 +98,22 @@ export class ProviderRegistry {
         observed: 'no provider matched; nothing to verify',
       }
     }
+    if (!routed.provider.capabilities(identity).some(action =>
+      action.actionId === request.actionId && action.mcpToolName === request.mcpToolName,
+    )) {
+      return { verifier: 'registry', predicate: 'provider_action_binding',
+        observed: 'Action and tool do not belong to the routed target; effect stays unknown' }
+    }
     return routed.provider.verify(request)
   }
 }
 
-/** Production registry: the pinned catalog (one provider in v1). */
+/** Production registry: the pinned application capability catalog. */
 export function createProviderRegistry(): ProviderRegistry {
   const registry = new ProviderRegistry()
   registry.register(new BrowserCdpProvider())
+  registry.register(new OfficeProvider())
+  registry.register(new CadProvider())
   return registry
 }
 

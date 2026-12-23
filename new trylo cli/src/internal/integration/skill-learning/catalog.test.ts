@@ -99,6 +99,8 @@ test("exact task facts select another learned variant without leaking the prefer
   const descriptor = selected.catalog?.list()[0];
 
   assert.ok(descriptor);
+  assert.match(descriptor.whenToUse ?? "", /python/);
+  assert.doesNotMatch(descriptor.whenToUse ?? "", /typescript/);
   const result = selected.catalog?.load(descriptor.name, undefined);
 
   assert.equal(result?.kind, "loaded");

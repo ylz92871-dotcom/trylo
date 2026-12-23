@@ -9,6 +9,7 @@ import { libraryFailure } from "../service.js";
 
 type Options = {
   readonly boardRoot: string;
+  readonly workspaceId?: string;
   readonly permission: (context: ToolLibraryContext) => PermissionPort;
   readonly now: () => number;
 };
@@ -19,11 +20,15 @@ function proposalKey(context: ToolLibraryContext, demand: CapabilityDemand): str
 
 /** Uses the existing Permission service and Board queue. This adapter never runs workers or grants quota. */
 export function createBoardToolLearning(options: Options): ToolLibraryLearning {
+  // Older requests used the library's workspace path. Keep them readable by
+  // the same member while new requests enter the dispatcher-owned scope.
+  const ownsScope = (scope: string, context: ToolLibraryContext) => scope === options.workspaceId || scope === context.scope;
+
   const get: ToolLibraryLearning["get"] = async (context, requestId) => {
     const loaded = await readToolLearningPipeline(options.boardRoot);
     if (!loaded.ok) return loaded;
 
-    const job = loaded.jobs.find(row => row.jobId === requestId && row.scope === context.scope && row.plan?.trigger.proposalKey.startsWith(ownerKey(context)));
+    const job = loaded.jobs.find(row => row.jobId === requestId && ownsScope(row.scope, context) && row.plan?.trigger.proposalKey.startsWith(ownerKey(context)));
     if (job?.plan === undefined) return libraryFailure("request_not_found", "no capability request belongs to this member and scope");
 
     const toolIds: string[] = [];
@@ -31,7 +36,7 @@ export function createBoardToolLearning(options: Options): ToolLibraryLearning {
     if (job.result?.decision?.action === "reuse") toolIds.push(job.result.decision.toolId);
 
     if (job.result?.candidateVersionId !== undefined) {
-      const inventory = await readToolAssetInventory(options.boardRoot, context.scope);
+      const inventory = await readToolAssetInventory(options.boardRoot, job.scope);
       if (!inventory.ok) return inventory;
       for (const item of inventory.items) {
         if (item.lifecycle === "active" && item.runtimeName !== undefined && item.originVersionId === job.result.candidateVersionId) toolIds.push(runtimeToolId(item.runtimeName));
@@ -49,7 +54,7 @@ export function createBoardToolLearning(options: Options): ToolLibraryLearning {
     if (!loaded.ok) return loaded;
 
     const key = proposalKey(context, demand);
-    const existing = loaded.jobs.find(row => row.scope === context.scope && row.plan?.trigger.proposalKey === key);
+    const existing = loaded.jobs.find(row => ownsScope(row.scope, context) && row.plan?.trigger.proposalKey === key);
     if (existing?.plan !== undefined) return matchesDemand(existing.plan, demand)
       ? get(context, existing.jobId) : libraryFailure("request_key_conflict", "requestKey already identifies a different task or capability");
 
@@ -68,17 +73,18 @@ export function createBoardToolLearning(options: Options): ToolLibraryLearning {
     const repeated = await readToolLearningPipeline(options.boardRoot);
     if (!repeated.ok) return repeated;
 
-    const previous = repeated.jobs.find(row => row.scope === context.scope && row.plan?.trigger.proposalKey === key);
+    const previous = repeated.jobs.find(row => ownsScope(row.scope, context) && row.plan?.trigger.proposalKey === key);
     if (previous?.plan !== undefined) return matchesDemand(previous.plan, demand) ? get(context, previous.jobId)
       : libraryFailure("request_key_conflict", "requestKey already identifies a different request");
 
-    const plan: ToolLearningPlan = { type: "tool_learning_plan", schemaVersion: 1, scope: context.scope, capability: demand.capability,
+    const scope = options.workspaceId ?? context.scope;
+    const plan: ToolLearningPlan = { type: "tool_learning_plan", schemaVersion: 1, scope, capability: demand.capability,
       trigger: { runId: taskKey(demand), proposalKey: key, evidenceRefs: [callId, ...(demand.relatedRefs ?? [])], action: "user_requested", ...(demand.targetToolId === undefined ? {} : { tool: demand.targetToolId }) }, createdAt: new Date(options.now()).toISOString() };
     const queued = await enqueueToolLearningPlan(options.boardRoot, plan);
     if (!queued.ok && queued.code === "job_dedupe_hit") {
       const raced = await readToolLearningPipeline(options.boardRoot);
       if (!raced.ok) return raced;
-      const accepted = raced.jobs.find(row => row.scope === context.scope && row.plan?.trigger.proposalKey === key);
+      const accepted = raced.jobs.find(row => row.scope === scope && row.plan?.trigger.proposalKey === key);
       return accepted?.plan === undefined ? queued : matchesDemand(accepted.plan, demand) ? get(context, accepted.jobId)
         : libraryFailure("request_key_conflict", "requestKey already identifies a different request");
     }

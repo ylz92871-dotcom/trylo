@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { parseTaskFamily } from "../../../../domains/shared/parse.js";
 import { scanForbiddenBody } from "../../../../domains/shared/forbidden-scan.js";
-import { learnWorkflow } from "./trace-learn.js";
+import { learnWorkflow, replayPreviousWorkflow } from "./trace-learn.js";
 import { learnWorkflowV1 } from "./trace-legacy.js";
+import { isRecoveryPrerequisite } from "./trace-paths.js";
 import type {
   WorkflowCorrection, WorkflowEvidenceWindow, WorkflowLearningArtifact, WorkflowLearningRequest,
   WorkflowLearningResult, WorkflowStep, WorkflowTask, WorkflowTrace,
@@ -104,7 +105,9 @@ export function parseWorkflowTrace(value: unknown): WorkflowLearningResult<Workf
   const steps: WorkflowStep[] = [];
   const passed = new Set<string>();
   const contracts = new Map<string, WorkflowStep>();
-  let recovery: string | undefined;
+  const recovery: string[] = [];
+  const receipts = new Set(value.otherFailures?.map(failure => failure.evidenceRef));
+  const prerequisites: { readonly target: string; readonly nodeId: string }[] = [];
 
   for (const item of value.steps) {
     const step = parseStep(item);
@@ -124,7 +127,16 @@ export function parseWorkflowTrace(value: unknown): WorkflowLearningResult<Workf
       return workflowFailure("node_contract_drift", "a node's dependencies and check cannot change within one frozen trace");
     }
 
-    if (recovery !== undefined && recovery !== step.value.nodeId) return workflowFailure("invalid_recovery", "the next step must follow the recorded recovery target");
+    const target = recovery.at(-1);
+    if (target !== undefined) {
+      if (value.source === "runtime" && step.value.evidenceRefs.some(ref => receipts.has(ref))) {
+        return workflowFailure("invalid_recovery", "each recovery checkpoint requires a fresh receipt");
+      }
+      if (target === step.value.nodeId) recovery.pop();
+      else if (value.source === "runtime") prerequisites.push({ target, nodeId: step.value.nodeId });
+      else return workflowFailure("invalid_recovery", "recovery requires the recorded target");
+    }
+    for (const ref of step.value.evidenceRefs) receipts.add(ref);
 
     contracts.set(step.value.nodeId, step.value);
     const invalidated = new Set([step.value.nodeId]);
@@ -140,11 +152,17 @@ export function parseWorkflowTrace(value: unknown): WorkflowLearningResult<Workf
     if (step.value.status === "passed") passed.add(step.value.nodeId);
     else passed.delete(step.value.nodeId);
 
-    recovery = step.value.status === "failed" ? step.value.recoveryTo : undefined;
+    if (step.value.status === "failed" && step.value.recoveryTo !== undefined) recovery.push(step.value.recoveryTo);
+  }
+
+  // The target may be visited for the first time after its producers. Only
+  // ancestry uses the completed contracts. Passes and bindings remain ordered.
+  if (prerequisites.some(({ target, nodeId }) => !isRecoveryPrerequisite(contracts, target, nodeId))) {
+    return workflowFailure("invalid_recovery", "a recovery detour must be an upstream prerequisite of its recorded target");
   }
 
   if (value.outcome === "success" && (steps.length === 0 || steps.at(-1)?.status !== "passed"
-    || passed.size !== contracts.size || recovery !== undefined || (value.runState !== undefined && value.runState !== "completed"))) {
+    || passed.size !== contracts.size || recovery.length > 0 || (value.runState !== undefined && value.runState !== "completed"))) {
     return workflowFailure("unverified_success", "success requires every failed node to be retried successfully");
   }
 
@@ -251,6 +269,19 @@ export function parseWorkflowLearningArtifact(value: unknown): WorkflowLearningR
   const compatibility = value.correction !== undefined && Array.isArray(value.branches)
     && !value.branches.some(branch => record(branch) && branch.checkProvenance !== undefined) ? "legacy_correction" : "current";
   const derived = value.schemaVersion === 1 ? learnWorkflowV1(request.value) : learnWorkflow(request.value, compatibility);
+  const current = checkDerivedArtifact(value, derived);
+  if (current.ok || value.schemaVersion !== 2 || compatibility !== "current") return current;
+
+  // The earlier V2 writer used the same schema. Match the complete previous
+  // derivation or reject, never mix fields from different selection policies.
+  for (const policy of ["ordered_only", "legacy_cost"] as const) {
+    const previous = checkDerivedArtifact(value, replayPreviousWorkflow(request.value, policy));
+    if (previous.ok) return previous;
+  }
+  return current;
+}
+
+function checkDerivedArtifact(value: Record<string, unknown>, derived: WorkflowLearningResult<WorkflowLearningArtifact>) {
   if (!derived.ok) return derived;
 
   for (const key of ["nodes", "recovery", "positiveEvidenceRefs", "negativeEvidenceRefs", "mode"] as const) {

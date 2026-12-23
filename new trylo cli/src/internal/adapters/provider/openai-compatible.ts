@@ -9,12 +9,13 @@ import type {
   ReasoningEffort,
 } from "../../ports/provider.js";
 import { translateBody } from "./openai-stream.js";
+import { openAiBodyStart } from "./openai-body-start.js";
 import { chatJsonObjectFields, chatResponseFormatFailure, chatStructuredFields } from "./structured-output.js";
 import { knownChatResponseFormats } from "./model-catalog.js";
 import { chatContentOf, unresolvedImageReference } from "../media/image-attachments.js";
 import { chatSystemMessages } from "./chat-system-messages.js";
 import { createChatToolContinuation, type ChatToolContinuation } from "./glm-tool-continuation.js";
-import { chatContinuationRequestFields } from "./chat-continuation-profile.js";
+import { chatContinuationRequestFields, isQianwenFlashChat } from "./chat-continuation-profile.js";
 import { chatToolArgumentRequest } from "./tool-argument-presentation.js";
 import { classifyHttpFailure } from "./http-failure-message.js";
 
@@ -26,7 +27,7 @@ import type { NativeCheckpointState } from "./glm-continuation-checkpoint.js";
  * OpenAI-compatible streaming adapter over Node's built-in fetch.
  *
  * Two rules dominate this file:
- *  - retries happen only before the response body starts; once bytes are out,
+ *  - retries happen only before the first body bytes arrive; after that,
  *    retrying would duplicate text and tool calls;
  *  - nothing here logs or persists request bodies, Authorization headers or raw
  *    unknown frames.
@@ -49,6 +50,8 @@ export type OpenAiCompatibleConfig = {
   /** Explicit connection capability. [] disables known defaults; omission uses
    * only the documented endpoint/model table, never structuredOutput. */
   readonly responseFormats?: readonly "json_object"[];
+  /** The configured endpoint accepts its own reasoning_content in assistant history. */
+  readonly preserveNativeReasoning?: true;
   /**
    * The resolved key, when one was resolved. The adapter never reads an
    * environment or a ledger itself: credential resolution is the composition
@@ -89,11 +92,13 @@ export function isRetryableClass(consumer: ProviderErrorClass): boolean {
 }
 
 /** A validated provider recovery constraint belongs to the runtime scheduler.
- * Keep the failure retryable there; fixed local backoff cannot override it. */
+ * Keep the failure retryable there; fixed local backoff cannot override it.
+ * The same holds for a named rate-limit window (for example TPM/RPM): instant
+ * retries stay inside that window and only spend more of the limited allowance. */
 export function canRetryHttpFailureImmediately(failure: {
-  readonly class: ProviderErrorClass; readonly recovery?: ProviderRecoveryHint;
+  readonly class: ProviderErrorClass; readonly recovery?: ProviderRecoveryHint; readonly windowLimited?: true;
 }): boolean {
-  return isRetryableClass(failure.class) && failure.recovery === undefined;
+  return isRetryableClass(failure.class) && failure.recovery === undefined && failure.windowLimited !== true;
 }
 
 /**
@@ -119,9 +124,10 @@ function attemptPolicyOf(config: OpenAiCompatibleConfig, body: unknown): Attempt
 }
 
 /** Either a response to stream, or the event that ends the attempt loop. */
+type FailedFetch = { readonly kind: "failed"; readonly event: Extract<ProviderEvent, { type: "error" }> };
 type FetchOutcome =
   | { readonly kind: "response"; readonly response: Response }
-  | { readonly kind: "failed"; readonly event: ProviderEvent };
+  | FailedFetch;
 
 /**
  * One attempt's send. Returns the response on success, or the single event the
@@ -156,6 +162,38 @@ async function sendOnce(
   }
 }
 
+type OpenBody = { readonly kind: "body"; readonly body: ReadableStream<Uint8Array> } | FailedFetch;
+
+async function acquireBody(response: Response, signal: AbortSignal): Promise<OpenBody> {
+  let message = "no_response_body";
+  try {
+    const body = await openAiBodyStart(response.body, signal);
+    if (body !== undefined) return { kind: "body", body };
+  } catch {
+    message = "stream_interrupted_before_body";
+  }
+  return {
+    kind: "failed",
+    event: {
+      type: "error", class: signal.aborted ? "cancelled" : "network", retryable: !signal.aborted,
+      phase: "before_headers", message: signal.aborted ? "cancelled" : message,
+    },
+  };
+}
+
+function retryDelay(policy: AttemptPolicy, attempt: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => { release(); resolve(); };
+    const release = (): void => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void policy.sleep(policy.baseDelay * attempt).then(
+      () => { release(); resolve(); },
+      error => { release(); reject(error); },
+    );
+  });
+}
+
 /**
  * The attempt loop, stopping at the first response that may be streamed.
  *
@@ -169,29 +207,20 @@ async function acquireResponse(
   apiKey: string,
   policy: AttemptPolicy,
   signal: AbortSignal,
-): Promise<FetchOutcome> {
+): Promise<OpenBody> {
   let lastClass: ProviderErrorClass = "network";
 
   for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
-    const outcome = await sendOnce(config, apiKey, policy, signal);
-    if (outcome.kind === "failed") {
-      const event = outcome.event;
-      if (event.type === "error" && event.class === "cancelled") {
-        return outcome;
-      }
-
-      if (attempt < policy.maxAttempts) {
-        await policy.sleep(policy.baseDelay * attempt);
-        continue;
-      }
-
-      // Out of attempts: the last failure is the turn's, and it is retryable so
-      // an outer caller may try the whole turn again.
-      return { kind: "failed", event };
+    if (signal.aborted) {
+      return { kind: "failed", event: { type: "error", class: "cancelled", retryable: false, phase: "before_headers", message: "cancelled" } };
     }
+    const outcome = await sendOnce(config, apiKey, policy, signal);
+    if (outcome.kind === "failed" || outcome.response.ok) {
+      const opened = outcome.kind === "failed" ? outcome : await acquireBody(outcome.response, signal);
+      if (opened.kind === "body" || opened.event.class === "cancelled" || attempt === policy.maxAttempts) return opened;
 
-    if (outcome.response.ok) {
-      return outcome;
+      await retryDelay(policy, attempt, signal);
+      continue;
     }
 
     if (outcome.response.status === 401 && config.tokenManager) {
@@ -201,7 +230,7 @@ async function acquireResponse(
         // Bounded retry with the renewed token (max 1 retry for 401)
         const retryOutcome = await sendOnce(config, refreshed.token, policy, signal);
         if (retryOutcome.kind === "response" && retryOutcome.response.ok) {
-          return retryOutcome;
+          return acquireBody(retryOutcome.response, signal);
         }
 
         if (retryOutcome.kind === "response") await retryOutcome.response.body?.cancel();
@@ -232,13 +261,15 @@ async function acquireResponse(
       };
     }
 
-    const failure = await classifyHttpFailure(outcome.response, signal);
+    const failure = await classifyHttpFailure(outcome.response, signal, {
+      requestBodyBytes: Buffer.byteLength(policy.body, "utf8"),
+    });
 
     lastClass = failure.class;
     const retryable = isRetryableClass(lastClass);
 
     if (canRetryHttpFailureImmediately(failure) && attempt < policy.maxAttempts) {
-      await policy.sleep(policy.baseDelay * attempt);
+      await retryDelay(policy, attempt, signal);
       continue;
     }
 
@@ -294,12 +325,12 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig, i
   const declaredFormats = config.responseFormats === undefined ? undefined : Object.freeze([...config.responseFormats]);
   const responseFormats = declaredFormats ?? knownChatResponseFormats(config.endpoint, config.model);
   const forkConfig = declaredFormats === undefined ? config : { ...config, responseFormats: declaredFormats };
-  const continuations = createChatToolContinuation(config.endpoint, config.model, inherited);
+  const continuations = createChatToolContinuation(config.endpoint, config.model, inherited, config.preserveNativeReasoning);
 
   return {
     inputBindingDigest: request => inputBindingDigest(config, request),
     async prepareRequest() {
-      return { apply: request => chatToolArgumentRequest(config.endpoint, config.model, request) };
+      return { apply: request => chatToolArgumentRequest(config.endpoint, config.model, request, config.preserveNativeReasoning) };
     },
     fork: (messages, options) => {
       const model = options?.model || config.model;
@@ -352,39 +383,31 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig, i
         return;
       }
 
-      const body = acquired.response.body;
-      if (body === null) {
-        yield {
-          type: "error",
-          class: "network",
-          retryable: false,
-          phase: "before_headers",
-          message: "no_response_body",
-        };
-        return;
-      }
+      const { body } = acquired;
+      try {
+        yield { type: "stream_start", providerId: "openai-compatible", model, warnings: [] };
 
-      yield {
-        type: "stream_start",
-        providerId: "openai-compatible",
-        model,
-        warnings: [],
-      };
+        if (continuation?.diagnostic !== undefined) {
+          yield {
+            type: "warning", code: "native_continuation_unavailable",
+            message: nativeContinuationNotice(continuation.diagnostic),
+            diagnostic: continuation.diagnostic,
+          };
+        }
 
-      if (continuation?.diagnostic !== undefined) {
-        yield {
-          type: "warning", code: "native_continuation_unavailable",
-          message: nativeContinuationNotice(continuation.diagnostic),
-          diagnostic: continuation.diagnostic,
-        };
-      }
-
-      for await (const event of translateBody(body, signal, request.observeReturn)) {
-        continuation?.observe(event);
-        // The loop stops pulling at finish. Retain a complete native response
-        // before handing over that terminal event, not after the next pull.
-        if (event.type === "finish" && !signal.aborted) continuation?.commit();
-        yield event;
+        for await (const event of translateBody(body, signal, request.observeReturn)) {
+          continuation?.observe(event);
+          // The loop stops pulling at finish. Retain native state first.
+          if (event.type === "finish" && !signal.aborted) continuation?.commit();
+          yield event;
+        }
+      } finally {
+        // A consumer can stop at stream_start before translateBody takes ownership.
+        try {
+          await body.cancel();
+        } catch {
+          // The translator already delivered an errored body's terminal event.
+        }
       }
     },
   };
@@ -405,6 +428,8 @@ function buildHeaders(config: OpenAiCompatibleConfig, apiKey: string): Record<st
 
 function buildBody(config: OpenAiCompatibleConfig, request: ProviderRequest, continuation?: ChatToolContinuation): Record<string, unknown> {
   const model = request.model.length > 0 ? request.model : config.model;
+  // Qianwen Chat uses high for native resolution up to the service's pixel limit.
+  const originalImageDetail = isQianwenFlashChat(config.endpoint, model) ? "high" : "original";
   return {
     model,
     ...chatContinuationRequestFields(config.endpoint, model),
@@ -414,7 +439,7 @@ function buildBody(config: OpenAiCompatibleConfig, request: ProviderRequest, con
       role: message.role,
       // WP19.1: text-only messages return the same string as before; an
       // attached image becomes the wire's own image_url part beside the text.
-      content: chatContentOf(message.content, message.attachments),
+      content: chatContentOf(message.content, message.attachments, originalImageDetail),
       ...continuation?.fieldsFor(message),
       ...(message.toolCallId !== undefined ? { tool_call_id: message.toolCallId } : {}),
       ...(message.toolCalls !== undefined

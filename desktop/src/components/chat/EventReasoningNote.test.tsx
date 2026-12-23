@@ -9,7 +9,7 @@ const note = (preview: string, partial = true, id = 'reasoning-1'): ThinkingMess
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 function animateTimers() {
-  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   // jsdom's RAF captures its own clock; bind frames to the controlled clock.
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => window.setTimeout(() => callback(performance.now()), 16));
   vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id));
@@ -29,7 +29,7 @@ it('reveals a large received fragment over frames instead of inserting a whole p
   expect(middle.length).toBeGreaterThan(first.length);
   expect(middle.length).toBeLessThan(raw.length);
   expect(raw.startsWith(middle)).toBe(true);
-  act(() => { vi.advanceTimersByTime(180); });
+  act(() => { vi.advanceTimersByTime(600); });
   expect(body(view.container)).toBe(raw);
 });
 
@@ -52,6 +52,41 @@ it('shows the latest received reasoning while the WebView is withholding animati
   expect(view.container.querySelector('.code-reasoning__passage-label')?.textContent).toBe('正在思考');
 });
 
+it('never dumps the whole backlog while animation frames keep painting', () => {
+  animateTimers();
+  let raw = '初始思考内容。';
+  const view = render(<EventReasoningNote message={note(raw)} />);
+  act(() => { vi.advanceTimersByTime(16); });
+  let previous = body(view.container).length;
+  let maxStep = 0;
+  for (let frame = 0; frame < 40; frame += 1) {
+    raw += '增量文本八个字符';
+    view.rerender(<EventReasoningNote message={note(raw)} />);
+    act(() => { vi.advanceTimersByTime(16); });
+    const shown = body(view.container).length;
+    maxStep = Math.max(maxStep, shown - previous);
+    previous = shown;
+  }
+  expect(maxStep).toBeLessThanOrEqual(24);
+});
+
+it('keeps live thought prose out of the Markdown renderer until the block settles', () => {
+  animateTimers();
+  const raw = '先核对 **布局** 和 `输入框`。\n\n再继续。';
+  const view = render(<EventReasoningNote message={note(raw)} />);
+  const stream = view.container.querySelector('.code-reasoning__stream-text');
+  expect(stream).toBeTruthy();
+  expect(view.container.querySelector('.code-reasoning__passage-text p')).toBeNull();
+  expect(view.container.querySelector('strong')).toBeNull();
+  act(() => { vi.advanceTimersByTime(300); });
+  expect(stream!.textContent).toBe(raw);
+
+  view.rerender(<EventReasoningNote message={note(raw, false)} />);
+  expect(view.container.querySelector('.code-reasoning__stream-text')).toBeNull();
+  expect(view.container.querySelector('.code-reasoning__passage-text strong')?.textContent).toBe('布局');
+  expect(view.container.querySelector('.code-reasoning__passage-text code')?.textContent).toBe('输入框');
+});
+
 it('shows short real deltas immediately and flushes the exact final Markdown', () => {
   animateTimers();
   const view = render(<EventReasoningNote message={note('查')} />);
@@ -72,7 +107,7 @@ it('keeps the latest snapshot while streaming and clears pending frames on note 
   const view = render(<EventReasoningNote message={note(first)} />);
   act(() => { vi.advanceTimersByTime(48); });
   view.rerender(<EventReasoningNote message={note(first + '更新结果。'.repeat(60))} />);
-  act(() => { vi.advanceTimersByTime(128); });
+  act(() => { vi.advanceTimersByTime(900); });
   expect(body(view.container)).toBe(first + '更新结果。'.repeat(60));
   view.rerender(<EventReasoningNote message={note('新的思考', true, 'reasoning-2')} />);
   act(() => { vi.advanceTimersByTime(300); });
@@ -104,6 +139,6 @@ it('replaces incompatible snapshots without leaking prior text or cutting Unicod
   const changed = '新内容🧭'.repeat(80);
   view.rerender(<EventReasoningNote message={note(changed)} />);
   expect(changed.startsWith(body(view.container))).toBe(true);
-  act(() => { vi.advanceTimersByTime(180); });
+  act(() => { vi.advanceTimersByTime(800); });
   expect(body(view.container)).toBe(changed);
 });

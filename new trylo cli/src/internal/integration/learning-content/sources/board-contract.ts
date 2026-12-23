@@ -23,6 +23,8 @@ export interface ContentTaskRecallPort {
 }
 
 export interface BoardTaskReferenceInput {
+  /** Existing research and source-page callers keep the original discovery policy. */
+  readonly purpose?: "automatic" | "research";
   readonly board: Pick<BoardStore, "load">;
   readonly scope: string;
   readonly domain: LearningDomain;
@@ -44,7 +46,7 @@ export interface ContentTaskReferenceCoverage {
   readonly consideredCandidates: number;
   readonly selectedCandidates: readonly string[];
   readonly omittedCandidates: number;
-  readonly selection: "semantic_recall" | "lexical_then_scope_recency";
+  readonly selection: "semantic_recall" | "lexical_then_scope_recency" | "conditioned_reference";
   readonly relevanceIsNotIdentityOrAdequacy: true;
   readonly candidates: readonly ContentRecallCandidate[];
 }
@@ -54,6 +56,8 @@ export type BoardTaskReferenceRead = { readonly ok: true; readonly value: {
   readonly source: ContentMaterialSource;
   readonly mappings: readonly ContentArtifactMapping[];
   readonly coverage: ContentTaskReferenceCoverage;
+  /** In-memory diagnostics only. Rejected references are never instructions or delivery receipts. */
+  readonly skipped?: ReadonlyMap<string, string>;
   readonly advisories?: readonly TaskCentralAdvisory[];
   readonly advisoryCatalog?: readonly TaskCentralAdvisory[];
   /** Bounded source data for the normal task model. Delivery and use must be recorded by its host. */

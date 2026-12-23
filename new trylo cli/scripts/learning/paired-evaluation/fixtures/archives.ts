@@ -1,0 +1,27 @@
+// Only offline trial artifacts. Never follow a path supplied by a log or session.
+export const digests: Readonly<Record<string, string>> = {
+  "tool-organic-d2/adoption-heldout-preflight.json": "85d683d5096704c0688213edb527b689a4a270a2ca0ba0171e487ca2ae5697f0",
+  "tool-organic-d2/follow-heldout-learned-2026-12-02T20-26-10-599Z.run.json": "4197014793628a18f3320061a1b4e7843b0dafb399c7101958a463db35254002",
+  "tool-organic-d2/follow-heldout-learned-2026-12-02T20-26-10-599Z.stdout": "6e4d8fe47754991b28c0b8dceb574334e589770d4d02605a6b9a94be7f493d42",
+  "tool-organic-d2/follow-heldout-readonly-2026-12-02T20-26-13-469Z.run.json": "ae419998d8098ecb1629edfd4fd25350464de050c338294bf99b6bb2d876e1dd",
+  "tool-organic-d2/follow-heldout-readonly-2026-12-02T20-26-13-469Z.stdout": "0e62e2fd02dc0ecce9b703cc3e99ee7618c22b31e21ea902bd8d910ea36b671e",
+  "tool-organic-d2/follow-unprompted-control-2026-12-02T20-22-38-234Z.run.json": "374e1d024b3d43bd6d2c87733810506ec81e391067373f42462192ef7319c347",
+  "tool-organic-d2/follow-unprompted-control-2026-12-02T20-22-38-234Z.stdout": "5373072a918450ab43c4c02b0398df966af2342f7d65176bbe5a17d351c36557",
+  "tool-organic-d2/follow-unprompted-learned-2026-12-02T20-22-25-351Z.run.json": "5e0fa512e0e5f1ac0cc8e816b8de8f6b51e5067781f33bd93c7cb43ec42c276c",
+  "tool-organic-d2/follow-unprompted-learned-2026-12-02T20-22-25-351Z.stderr": "9ae538c1034cbd6bfce8561714676c5ba65bde90181fd0ca046d0e25023148c1",
+  "tool-organic-d2/follow-unprompted-learned-2026-12-02T20-22-25-351Z.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "tool-organic-d2/profile/learning/board/board-events.ndjson": "0fcd929fa0d14fc1d70db9e4b9ea7f83e63b79a99ec045d680437acac7d0f6f5",
+  "tool-organic-d2/adoption-learned/learning/board/board-events.ndjson": "e2708b3acddbe3c12d8e16401f1eb255c31c4124eca38da6dc344e62a335502f",
+  "tool-organic-d2/adoption-readonly/learning/board/board-events.ndjson": "b2771ae0b04a3d4c3c1bff41ae5834d20e894bc248aed8a5925c802d8e4efe69",
+  "tool-organic-tally/measurement-tally-foreground.json": "25ad84b64e788da253417e1dde4c72dd85ed32ec90e3df20b6832b1cd350cf75",
+  "tool-organic-tally/organic-tally-2026-12-02T20-42-07-076Z.run.json": "798ed5d367a25d3f2b7c3e522c22009391f2f93c9985338003f51bde5eafe222",
+  "tool-organic-tally/organic-tally-2026-12-02T20-42-07-076Z.stdout": "a9feb969be40e19c9553219f9ad0ef4a395d6f8959fb1e9a89e474b3d5316f88",
+  "tool-organic-tally/profile/learning/board/board-events.ndjson": "ee453160d4747db8a639353d08146ac8e3f67d8a6ce2f46edfc06141c03922a9",
+  "tool-organic-h/organic-continue-2026-12-02T19-12-12-389Z.run.json": "bbfacf2ccc96de34d7d5b63a415fc6b475266aac09a4ef5920bae74d9760ec35",
+  "tool-organic-h/organic-continue-2026-12-02T19-12-12-389Z.stdout": "8fb3e8e04d08e8458ade316b8463700cf72232e3836b91d8148ef4a14c1ddeb2",
+  "tool-organic-h/organic-contract-2026-12-02T19-05-33-005Z.run.json": "40b633335c84d6e753b156223d3e6bcadca1c9dd2bf3f16d8d9e7f907d16281e",
+  "tool-organic-h/organic-contract-2026-12-02T19-05-33-005Z.stdout": "3c0c11e401f5541fb0f2696ce2ed01eae869db96b30acc339d09a4de36eb2a69",
+  "tool-organic-h/profile/learning/board/board-events.ndjson": "e67b187df721fa14a5197e73d69712b94b1de5dac018139741834ad2447be3ef",
+  "tool-organic-d2/case/source-g.json": "c19874e14d72f19ae5ad5db4958f6d67e69c23fb9da30d299893cb681191fc09",
+  "tool-organic-tally/case/weekly-receipts.json": "c66fb71d9c2eed918bab2df8e0ae9e388185bf5597866fef303a752c510840c6"
+};

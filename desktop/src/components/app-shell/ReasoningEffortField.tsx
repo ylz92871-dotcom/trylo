@@ -1,4 +1,5 @@
 import type { TryloSettings } from '../../settings/settings-store'
+import { modelReasoningEffort } from '../../settings/model-reasoning'
 import {
   parseReasoningEffort,
   reasoningChoices,
@@ -13,10 +14,9 @@ export function ReasoningEffortField({
   form: TryloSettings
   onChange: (value: TryloSettings['reasoningEffort']) => void
 }): JSX.Element {
-  const choices = reasoningChoices(form.apiModel)
-  const invalid = reasoningSelectionProblem(form)
-  const unlisted =
-    form.reasoningEffort !== undefined && !choices.levels.includes(form.reasoningEffort)
+  const choices = reasoningChoices(form.apiModel, form.apiHost)
+  const effort = modelReasoningEffort({ ...form, poolModel: '' })
+  const invalid = reasoningSelectionProblem({ ...form, reasoningEffort: effort })
   return (
     <div className="settings-modal__field">
       <label className="settings-modal__label" htmlFor="primary-reasoning-effort">
@@ -25,15 +25,15 @@ export function ReasoningEffortField({
       <select
         id="primary-reasoning-effort"
         className="settings-modal__input"
-        value={form.reasoningEffort ?? ''}
+        value={effort ?? ''}
         aria-invalid={!!invalid}
         aria-describedby="primary-reasoning-hint primary-reasoning-scope"
         onChange={(event) => onChange(parseReasoningEffort(event.target.value))}
       >
         <option value="">跟随服务商（默认）</option>
-        {unlisted && form.reasoningEffort && (
-          <option value={form.reasoningEffort} disabled>
-            {REASONING_LABELS[form.reasoningEffort]}（当前模型不支持）
+        {invalid && effort && (
+          <option value={effort} disabled>
+            {REASONING_LABELS[effort]}（当前模型不支持）
           </option>
         )}
         {choices.levels.map((level) => (

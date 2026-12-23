@@ -26,7 +26,7 @@ const DEPENDENCIES = { type: "array", maxItems: 16, items: { type: "string", min
 export const SPAWN_AGENT_BINDING: ToolBinding = {
   name: SPAWN_AGENT_TOOL,
   description:
-    "Start a subagent and return its execution agent_id, stable task_id, tools and usage. No cumulative token budget or execution deadline is imposed unless supplied. Idle waiting releases the slot after 30000ms; send_input continues the same automatically parked task. fork_context includes completed parent tool results and images.",
+    "Start a subagent. Use its stable task_id for wait_agent and send_input. The execution agent_id can change after a restart or resume. No cumulative token budget is imposed; an execution deadline applies only when timeout_ms is supplied. Idle waiting releases the slot after 30000ms; send_input continues the same automatically parked task. fork_context includes completed parent tool results and images.",
   sideEffect: "read_only",
   needsApproval: false,
   timeoutMs: 10_000,
@@ -47,7 +47,6 @@ export const SPAWN_AGENT_BINDING: ToolBinding = {
       },
       model: { type: "string", description: "Model override for this subagent." },
       allowed_tools: { type: "array", items: { type: "string" }, description: "Optional subset of the parent's available tools; the role may narrow it further." },
-      token_budget: { type: "integer", minimum: 1, description: "Optional cumulative task input plus output allowance. Omission is unlimited; explicit allowances include repeated context and continuation." },
       timeout_ms: { type: "integer", minimum: 1, description: "Optional active execution deadline in milliseconds. Omission is unlimited; time waiting for input is excluded." },
       idle_timeout_ms: { type: "integer", minimum: 1, description: "Release the execution slot after this much idle time. Default 30000; later input continues the same task." },
     },
@@ -118,7 +117,7 @@ export const CLOSE_AGENT_BINDING: ToolBinding = {
 
 export const RESUME_AGENT_BINDING: ToolBinding = {
   name: RESUME_AGENT_TOOL,
-  description: "Continue a terminal task or an explicitly selected durable checkpoint. Waits for old task resource cleanup; returns a new agent_id with the same task_id and nickname. After process exit, canonical history is replayed through a fresh provider under current role policy and permissions; opaque provider state, queued input and old approvals are not restored. Interrupted checkpoints require an explicit message after inspecting existing effects, plus explicit token_budget and timeout_ms because usage after the boundary is unknown. No automatic retry or exactly-once guarantee. Use list_agents when durable recovery is available.",
+  description: "Continue a terminal task or an explicitly selected durable checkpoint. Waits for old task resource cleanup; returns a new agent_id with the same task_id and nickname. After process exit, canonical history is replayed through a fresh provider under current role policy and permissions; opaque provider state, queued input and old approvals are not restored. Interrupted checkpoints require an explicit message after inspecting existing effects, plus explicit timeout_ms when the saved task had a deadline because time after the boundary is unknown. No automatic retry or exactly-once guarantee. Use list_agents when durable recovery is available.",
   sideEffect: "read_only",
   needsApproval: false,
   timeoutMs: 10_000,
@@ -127,14 +126,13 @@ export const RESUME_AGENT_BINDING: ToolBinding = {
     type: "object",
     properties: { target: { type: "string", description: "The execution or task id to continue from." },
       message: { type: "string", description: "Optional next instruction; verify recorded effects before repeating actions." },
-      token_budget: { type: "integer", minimum: 1, description: "Explicit replacement for the remaining token budget. Omit to retain the task's remaining allowance." },
       timeout_ms: { type: "integer", minimum: 1, description: "Explicit replacement for remaining active time. Omit to retain the task's remaining allowance." } },
     required: ["target"],
   },
 };
 
 export const LIST_AGENTS_BINDING: ToolBinding = {
-  name: LIST_AGENTS_TOOL, description: "List bounded live tasks and durable recovery candidates without starting any work. Recovery candidates are historical checkpoints, never currently running workers. Invalid or unavailable context cannot be resumed. Use resume_agent explicitly. Cold recovery returns cursor_reset=true: discard prior wait_agent.after cursors for that task.",
+  name: LIST_AGENTS_TOOL, description: "Find current task_id and agent_id by member_id without starting work. Live rows include retained tasks. Collect answers with wait_agent. For follow-ups use send_input when input_state is open or parked. If closed, wait for terminal phase before resume_agent. Where supported, recoverable lists historical checkpoints. Invalid or unavailable context cannot be resumed. Cold recovery returns cursor_reset=true: discard prior wait_agent.after cursors for that task.",
   sideEffect: "read_only", needsApproval: false, timeoutMs: 10_000, outputLimits: LIMITS,
   parameters: { type: "object", properties: { offset: { type: "integer", minimum: 0, maximum: 128,
     description: "Default 0. Read at most 8 tasks per bounded page; pass next_offset to continue, until null. This is a live listing, not a frozen snapshot." } }, additionalProperties: false },
@@ -154,7 +152,6 @@ export const RECONFIGURE_AGENT_BINDING: ToolBinding = {
   parameters: { type: "object", additionalProperties: false, properties: {
     target: { type: "string", minLength: 1 }, configuration_ref: { type: "string", minLength: 1, maxLength: 512 },
     message: { type: "string", minLength: 1 }, handoff: HANDOFF_SCHEMA,
-    token_budget: { type: "integer", minimum: 1, description: "Explicit task allowance replacement; omission preserves the remaining budget." },
     timeout_ms: { type: "integer", minimum: 1, maximum: 900000 },
   }, required: ["target", "configuration_ref", "message", "handoff"] },
 };

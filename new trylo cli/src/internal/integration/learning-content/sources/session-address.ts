@@ -1,6 +1,6 @@
 import type { SessionRecordView } from "../../../ports/session.js";
 import { canonicalJson } from "../../../learning/control/hash.js";
-import { parseEnvelope } from "../../../protocol/validate.js";
+import { parseJournalEnvelope } from "../../../protocol/validate.js";
 import type { ValidateFailureCode } from "../../../protocol/result.js";
 import { createPublicToolResultReader, isPublicToolResultPart, isPublicToolResultManifest, PublicToolResultError,
   type PublicToolResultFailureCode } from "../../../protocol/public-tool-result.js";
@@ -91,7 +91,7 @@ export function sessionContentLocators(view: SessionRecordView, sessionId: strin
     let eventId: string | undefined, attemptId: string | undefined, toolCallId: string | undefined, eventSequence: number | undefined;
 
     if (record.type === "envelope") {
-      const parsed = parseEnvelope(record.payload.envelope);
+      const parsed = parseJournalEnvelope(record.payload.envelope);
       if (!parsed.ok) throw new SessionContentEnvelopeError(sessionId, record.sequence, parsed.code);
 
       const event = parsed.envelope;

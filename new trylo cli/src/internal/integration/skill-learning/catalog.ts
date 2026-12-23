@@ -87,7 +87,7 @@ export function learnedSkillCatalog(input: LearnedSkillCatalogInput): LearnedSki
       variantId: variant.id, contentHash: asset.contentHash };
 
     descriptors.push({ name, description: `${content.draft.name} v${content.draft.version} (${activation.pointer})`,
-      whenToUse: content.draft.trigger, source: "project", skillRoot: input.contentRoot, path: input.contentRoot,
+      whenToUse: `exact task conditions ${JSON.stringify(variant.taskFamily)}`, source: "project", skillRoot: input.contentRoot, path: input.contentRoot,
       contentHash: asset.contentHash, body: renderSelected(content, variant, load),
       userInvocable: true, disableModelInvocation: false, forkExecution: false });
     loads.set(name, load);

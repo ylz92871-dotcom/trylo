@@ -9,6 +9,7 @@ import type { ProviderEvent, ProviderPort, ProviderRequest } from "../../ports/p
 import type { WarmRegistry } from "../../adapters/provider/warm.js";
 import { createFakePermission, createFakeTools } from "../../loop/fakes.js";
 import { reportBeat, teachingFor } from "../../loop/method-signal.js";
+import { REPORT_TOOLS } from "../../loop/budget-final-report.js";
 import { DEFAULT_METHOD_GRANT } from "../../learning/agent/subsystems/method/index.js";
 import { executeTurn, isTurnFailure, type TurnHostInput } from "../../surface/cli/host.js";
 import { topicRuntimeFor } from "../../surface/cli/topic-wiring.js";
@@ -89,14 +90,25 @@ async function hostFixture(t: TestContext) {
   return { input, root, home, requests, output, observed, boardRoot: methodBoardRoot(home, env) };
 }
 
-test("the ordinary topic slot prescribes a closed envelope and its no_topic channel leaves only the requested JSON answer", async t => {
+for (const feedbackOnly of [false, true]) test(`${feedbackOnly ? "the tool-free report with method feedback" : "the ordinary topic slot"} leaves only the requested JSON answer`, async t => {
   const root = await temporary(t, "semantic-envelope"), boardRoot = path.join(root, "board"), notices: Envelope["payload"][] = [];
   const runtime = createTopicLearningRuntime({ boardRoot, scope: "semantic-envelope", sessionId: "session", turnId: "turn", enabled: () => true,
     emit: (_kind, payload) => { notices.push(payload); },
     projectEvidence: () => ({ origin: "user_statement", text: "Check the supplied conditions before choosing a reader." }) });
 
   runtime.capture(events()("turn_start", { text: "public fixture" }));
-  const port = runtime.attach(undefined), tools = createFakeTools([]), teaching = await teachingFor(port, undefined, "turn", 1, tools);
+  const executedMethod: LearningPortShape | undefined = feedbackOnly ? {
+    intentOn: () => false,
+    requestSlot: async request => {
+      assert.equal(request.feedbackOnly, true);
+      assert.deepEqual(request.toolNames, []);
+      return { message: { role: "system", content: "[method feedback only]\n- [m1] Read the declared schema before projection." },
+        receipts: [{ ref: "m1", versionId: "executed-method", nicheId: "method-scope", proposalId: "method-proposal" }] };
+    },
+    observe: async () => {}, recordFielding: async () => {}, recordFeedback: async () => {}, endTurn: async () => {},
+  } : undefined;
+  const port = runtime.attach(executedMethod), tools = feedbackOnly ? REPORT_TOOLS : createFakeTools([]);
+  const teaching = await teachingFor(port, undefined, "turn", 1, tools, undefined, feedbackOnly);
 
   assert.ok(teaching.slot);
   assert.ok(teaching.slot.message.content.length <= DEFAULT_METHOD_GRANT.slotChars);
@@ -104,8 +116,10 @@ test("the ordinary topic slot prescribes a closed envelope and its no_topic chan
   assert.match(teaching.slot.message.content, /no_topic/);
   const channel = teaching.channel;
   assert.ok(channel);
-  const answer = '{"answer":"已收到"}', proposal = JSON.stringify({ schemaVersion: 1, decision: "no_topic", reason: "No unresolved question in this bounded window" });
-  const raw = `${answer}\n\`\`\`trylo-learning\n${proposal}\n\`\`\``;
+  const answer = '{"answer":"已收到"}', reason = "No unresolved question in this bounded window";
+  const proposal = JSON.stringify(feedbackOnly ? { kind: "no_topic", reason } : { schemaVersion: 1, decision: "no_topic", reason });
+  const feedback = feedbackOnly ? '\n```trylo-method-feedback\n{"items":[{"ref":"m1","helped":true}]}\n```' : "";
+  const raw = `${answer}${feedback}\n\`\`\`trylo-learning\n${proposal}\n\`\`\``;
   const response: ProviderEvent[] = [
     { type: "text_start", blockId: "answer" },
     ...(raw.match(/.{1,13}/gs) ?? []).map(text => ({ type: "text_delta" as const, blockId: "answer", text })),
@@ -113,11 +127,14 @@ test("the ordinary topic slot prescribes a closed envelope and its no_topic chan
   ];
   let visible = "";
 
-  for (const event of response) for (const rewritten of channel.rewrite(event)) if (rewritten.type === "text_delta") visible += rewritten.text;
+  for (const event of response) for (const rewritten of channel.rewrite(event).flatMap(item => teaching.feedbackChannel?.rewrite(item) ?? [item])) {
+    if (rewritten.type === "text_delta") visible += rewritten.text;
+  }
 
   assert.equal(visible.trim(), answer);
   assert.deepEqual(JSON.parse(visible), { answer: "已收到" });
-  assert.doesNotMatch(visible, /trylo-learning|no_topic/);
+  assert.doesNotMatch(visible, /trylo-learning|no_topic|trylo-method-feedback/);
+  assert.deepEqual(teaching.feedbackChannel?.take().items, feedbackOnly ? [{ versionId: "executed-method", helped: true }] : undefined);
   assert.deepEqual(channel.take(), { proposal });
   await reportBeat({ port, turnId: "turn", beat: 1, transcript: [], tools, take: channel.take(), emit: (_kind, payload) => { notices.push(payload); } });
   assert.ok(notices.some(notice => notice.decision === "proposal_no_topic"), "the actual Intake abstention must be observed, not merely stripped");

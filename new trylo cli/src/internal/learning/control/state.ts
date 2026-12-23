@@ -30,7 +30,7 @@ import { validCoordinationState } from "./coordination-state.js";
 import { validCollaborationRuntimeReceipts } from "./apply-collaboration-runtime.js";
 import type { CollaborationRuntimeReceipt } from "../../protocol/collaboration-resource.js";
 import { isMethodExperienceFact, type MethodExperienceFact } from "../agent/subsystems/method/domain/experience-facts.js";
-import { isMethodObservation } from "../agent/subsystems/method/domain/inference.js";
+import { canonicalObservations, isMethodObservation } from "../agent/subsystems/method/domain/inference.js";
 import { validExperienceSnapshot } from "../agent/subsystems/method/domain/experience-source.js";
 import type { CentralLearningBudget } from "./central-budget-contract.js";
 
@@ -182,6 +182,13 @@ function decodeArray<T>(value: unknown, guard: (item: unknown) => item is T): Re
   }
 
   return decoded;
+}
+
+/** Resolve revisions for readers only. Replay and snapshot validation require the full history. */
+export function currentMethodObservations(
+  state: Pick<BoardState, "feedbacks">,
+): ReadonlyArray<NonNullable<MethodFeedback["observation"]>> {
+  return canonicalObservations(state.feedbacks.flatMap(row => row.observation === undefined ? [] : [row.observation]));
 }
 
 export function findProposal(

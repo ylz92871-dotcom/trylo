@@ -92,6 +92,41 @@ test("PA assessments bind frozen expectation IDs, actual dispatched versions and
   assert.ok(normalizeBoardState(h.state()));
 });
 
+test("reciting an unchanged contradicted practice with new references cannot silently clear its warning", async () => {
+  const h = await fixture(), published = await h.store.publishExperience(h.input);
+  assert.ok(published.ok);
+  const versionIds = [published.versionId];
+  const boundary = { executionId: "run:merge", taskId: "task:merge", role: "personal_agent",
+    configurationRef: "personal-agent:v1", requestId: "request:merge", round: 1 };
+  assert.ok((await h.store.recordDispatch({ receiptId: "dispatch:merge", owner, versionIds, boundary, recordedAt: NOW })).ok);
+  const sourceRefs = ["artifact:handoff"];
+  assert.ok((await h.store.recordUseFeedback({ receiptId: "feedback:merge", usageReceiptId: "dispatch:merge", owner, versionIds,
+    sourceRefs, outcome: "not_helped", recordedAt: NOW, summary: "A second writer repeated the operation.",
+    assessments: [{ versionId: published.versionId, diagnosis: "practice_defect",
+      observations: [{ expectationId: "receiver-continues", result: "contradicted", sourceRefs }] }] })).ok);
+
+  const retry = await h.store.publishExperience(h.input);
+  assert.ok(retry.ok);
+  assert.equal(retry.versionId, published.versionId);
+  const changedReferences = { ...h.input, sourceRefs };
+  for (const proposal of [changedReferences, { ...changedReferences, parentVersion: published.versionId }]) {
+    assert.deepEqual(await h.store.preflightExperience(proposal), { ok: false, reason: "experience_revision_unchanged" });
+    assert.equal((await h.store.publishExperience(proposal)).ok, false);
+  }
+  const prior = await h.store.prepareExperience({ owner, maxChars: 600 });
+  assert.ok(prior.ok);
+  assert.match(prior.text, /做法存在反例/);
+  assert.equal(h.state().assets.length, 1);
+
+  const revised = await h.store.publishExperience({ ...changedReferences, parentVersion: published.versionId,
+    practice: "Require a single owner for outstanding items and the original operation ID." });
+  assert.ok(revised.ok);
+  const next = await h.store.prepareExperience({ owner, maxChars: 600 });
+  assert.ok(next.ok);
+  assert.deepEqual(next.versionIds, [revised.versionId]);
+  assert.doesNotMatch(next.text, /做法存在反例/);
+});
+
 test("optional assessment transport rejects unsupported observations and cross-version/source claims before persistence", () => {
   const feedback = { receiptId: "feedback:1", usageReceiptId: "dispatch:1", owner, versionIds: ["version:1"],
     summary: "Observed a specific receiver behavior.", sourceRefs: ["consumer:1"], outcome: "helped" };

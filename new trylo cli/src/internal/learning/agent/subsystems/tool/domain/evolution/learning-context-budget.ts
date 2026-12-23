@@ -5,9 +5,15 @@ import { toolConstructionReserve } from "./learning-resources.js";
 import { contentHashOf } from "../../../../../control/hash.js";
 import type { ToolParentUsageHistory } from "./parent-usage.js";
 
-/** Keep mandatory task/parent constraints intact; optional retrieval context fills remaining room. */
 export function boundToolLearningContext(input: ToolLearningContext): ToolLearningContext | undefined {
+  const packed = packToolLearningContext(input);
+  return packed.ok ? packed.context : undefined;
+}
+
+/** Keep mandatory task/parent constraints intact; optional retrieval context fills remaining room. */
+export function packToolLearningContext(input: ToolLearningContext) {
   const limit = input.allowance.maxPromptChars;
+  const { observedInputs, previousEvidenceRequest, ...baseline } = input;
   const grounding = input.plan.opportunity?.grounding;
   const plan = input.plan.opportunity === undefined ? input.plan : {
     ...input.plan, opportunity: { reportId: input.plan.opportunity!.reportId, source: input.plan.opportunity!.source,
@@ -32,7 +38,7 @@ export function boundToolLearningContext(input: ToolLearningContext): ToolLearni
     if (group === undefined || context.parentUsage?.parents.some(parent => parent.parentVersionId === parentVersionId)) return context;
     return { ...context, parentUsage: usageView([...(context.parentUsage?.parents ?? []), group]) };
   };
-  let result: ToolLearningContext = { ...input, plan, availableTools: [], priorVersions: mandatoryPrior,
+  let result: ToolLearningContext = { ...baseline, plan, availableTools: [], priorVersions: mandatoryPrior,
     ...(input.reuseEvidence === undefined ? {} : { reuseEvidence: [] }),
     ...(input.parentUsage === undefined ? {} : { parentUsage: usageView([]) }),
     ...(input.npmParents === undefined ? {} : { npmParents: mandatoryNpm }),
@@ -54,15 +60,28 @@ export function boundToolLearningContext(input: ToolLearningContext): ToolLearni
       prompt: toolLearningPlanningPrompt(without),
       route: (context.npmParents?.length ?? 0) > 0 || context.priorVersions.length === 0 ? "npm_tool" : "pure_tool" }) };
   };
-  const fits = (context: ToolLearningContext) => {
+  const measure = (context: ToolLearningContext) => {
     const resourced = withResources(context);
-    const prompt = toolLearningPlanningPrompt(resourced);
     // Packing owns the caller's material envelope. The funded provider quotes
     // actual input/output against the original remaining grant at dispatch;
     // a historical cost estimate is not another request ceiling.
-    return jsonBytes(resourced) <= limit && TOOL_PLANNING_INSTRUCTION.length + prompt.length <= limit;
+    const promptChars = TOOL_PLANNING_INSTRUCTION.length + toolLearningPlanningPrompt(resourced).length;
+    const contextBytes = jsonBytes(resourced);
+    return { promptChars, contextBytes, required: Math.max(promptChars, contextBytes) };
   };
-  if (!fits(result)) return undefined;
+  const mandatory = measure(result);
+  if (mandatory.required > limit) {
+    // The limit appears in the JSON itself. Recheck only the mandatory packet
+    // and its reserve at the proposed width, without reading host material again.
+    let sufficientMaxPromptChars = limit, required = mandatory.required;
+    while (required > sufficientMaxPromptChars) {
+      sufficientMaxPromptChars = required;
+      required = measure({ ...result, allowance: { ...result.allowance, maxPromptChars: sufficientMaxPromptChars } }).required;
+    }
+    return { ok: false as const, capacity: { promptChars: mandatory.promptChars, contextBytes: mandatory.contextBytes,
+      maxPromptChars: limit, sufficientMaxPromptChars } };
+  }
+  const fits = (context: ToolLearningContext) => measure(context).required <= limit;
 
   for (const failure of input.acquisitionFailures ?? []) {
     if (result.acquisitionFailures?.some(previous => previous.ref === failure.ref)) continue;
@@ -81,6 +100,23 @@ export function boundToolLearningContext(input: ToolLearningContext): ToolLearni
     if (result.productionFailures?.some(previous => previous.reportVersionId === failure.reportVersionId)) continue;
     const next = { ...result, productionFailures: [...(result.productionFailures ?? []), failure] };
     if (fits(next)) result = next;
+  }
+
+  for (const observation of observedInputs ?? []) {
+    const next = { ...result, observedInputs: [...(result.observedInputs ?? []), observation] };
+    if (fits(next)) result = next;
+  }
+
+  // Prior questions never displace original observations or force a larger grant.
+  // Keep the whole group, or disclose its location without a misleading partial list.
+  if (previousEvidenceRequest !== undefined) {
+    const next = { ...result, previousEvidenceRequest };
+    if (fits(next)) result = next;
+    else if ("neededEvidence" in previousEvidenceRequest) {
+      const { neededEvidence: _questions, ...identity } = previousEvidenceRequest;
+      const summary = { ...result, previousEvidenceRequest: { ...identity, disclosure: "omitted_capacity" as const } };
+      if (fits(summary)) result = summary;
+    }
   }
 
   const called = new Set(input.plan.opportunity?.executions.map(fact => fact.tool) ?? []);
@@ -167,7 +203,7 @@ export function boundToolLearningContext(input: ToolLearningContext): ToolLearni
     if (fits(next)) result = next;
   }
 
-  return withResources(result);
+  return { ok: true as const, context: withResources(result) };
 }
 
 function planningSourceView(prior: ToolLearningContext["priorVersions"][number]): ToolLearningContext["priorVersions"][number] {

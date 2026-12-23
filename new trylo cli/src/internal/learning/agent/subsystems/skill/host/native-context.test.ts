@@ -58,6 +58,22 @@ test("dependency errors expose a fixed diagnostic without leaking raw messages",
   assert.deepEqual(warnings, ["hermes_native_context_unavailable"]);
 });
 
+test("optional evidence cannot crowd out exclusions and the native tool table at the stdin limit", async () => {
+  const child = new FixtureChild(), warnings: string[] = [];
+  const client = createHermesNativeContext({ pythonBinary: "python", capabilitiesDir: "capabilities", hermesHome: "home",
+    env: {}, warn: code => warnings.push(code), spawn: () => child });
+  let request = "";
+  child.stdin.on("data", (part: Buffer) => { request += part.toString(); });
+  const withheld = [{ name: "obsolete", instructionHash: "a".repeat(64) }];
+  const passed = Array.from({ length: 11000 }, (_, i) => ({ name: `branch-${i}`, instructionHash: "b".repeat(64) }));
+  const reading = client.context({ withheld, passed, availableTools: ["reader"] });
+  child.reply({ success: true, prompt: "eligible skills", upstreamPromptHash: "sha256:" + "c".repeat(64) });
+  assert.equal((await reading).ok, true);
+  assert.ok(request.length < 1024 * 1024);
+  assert.deepEqual(JSON.parse(request), { op: "context", withheld, availableTools: ["reader"] });
+  assert.deepEqual(warnings, ["hermes_native_context_history_omitted"]);
+});
+
 test("usage uses its own native operation and cancellation prevents starting another child", async () => {
   const child = new FixtureChild(), warnings: string[] = [];
   let request = "", starts = 0;

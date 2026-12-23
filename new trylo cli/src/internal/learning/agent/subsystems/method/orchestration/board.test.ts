@@ -693,6 +693,23 @@ test("a dormant variant comes back on its own once it earns a support", async ()
   assert.equal(slot?.message.content.includes(`- [m1] ${HINT}`), true);
 });
 
+test("a hook cannot qualify a guarded card on later beats or another turn", async () => {
+  const archive = memoryArchive();
+  const { board } = boardOn(archive.port);
+  const input = { turnId: "origin", failures: [FAILURE], succeededTools: [], toolNames: TOOLS };
+  await board.observe({ ...input, beat: 1 });
+  await board.observe({ ...input, beat: 2 });
+  await board.observe({ ...input, beat: 3, failures: [], proposal: proposalJson(HINT, {
+    appliesWhen: { tools: TOOLS, labels: ["containment"] },
+    hook: { labels: ["containment"], need: "check path" },
+  }) });
+  const next = { turnId: input.turnId, beat: 4, toolNames: TOOLS };
+  assert.equal((await board.requestSlot(next))?.receipts.length, 1);
+  assert.equal(await board.requestSlot({ ...next, beat: 5 }), undefined);
+  assert.equal(await board.requestSlot({ ...next, turnId: "other" }), undefined);
+  assert.equal(archive.variants().length, 1);
+});
+
 test("an unreadable archive fails closed: no slot, no intent, no write", async () => {
   const cases: ReadonlyArray<{
     readonly name: string;

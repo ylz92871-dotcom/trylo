@@ -8,7 +8,6 @@ import type { Envelope, JsonObject } from "../../protocol/envelope.js";
 import type { Transcript, TranscriptItem } from "../../protocol/transcript.js";
 import { sessionPayload } from "./session-payload.js";
 import type { TurnRecorder } from "./turn-recorder.js";
-import { ExecutionProgressError } from "../../ports/execution-progress.js";
 import { accountingToCli } from "./host-status.js";
 import type { PromptInputCheckpoint } from "../../ports/prompt-input.js";
 import { promptInputCheckpointForCompletion } from "../../loop/prompt-input-records.js";
@@ -18,8 +17,9 @@ import { promptInputCheckpointForCompletion } from "../../loop/prompt-input-reco
  *
  * Only facts the run actually produced are written; nothing is inferred and
  * nothing is back-filled from a UI projection. A write failure is returned as a
- * warning on the legacy bulk API. Live recording awaits each fact and fails
- * closed through ExecutionProgressError, including compact tail records.
+ * warning on both the legacy bulk API and live recording: losing durability of
+ * a finished turn's bookkeeping (terminal record, compaction window) does not
+ * erase the answer the user already received.
  */
 
 export type PersistTurnInput = {
@@ -240,7 +240,7 @@ export async function persistTurnResult(
   const clock = (): string => new Date(host.now()).toISOString();
   const accounting = accountingToCli(result);
   const details = Object.keys(accounting).length === 0 ? {} : { accounting };
-  const warnings = host.recorder === undefined ? await persistTurn(session, {
+  const warnings: string[] = host.recorder === undefined ? [...await persistTurn(session, {
     ...(host.toolCatalogHash === undefined ? {} : { toolCatalogHash: host.toolCatalogHash }),
     sessionId: host.sessionId,
     turnId: host.turnId,
@@ -261,15 +261,16 @@ export async function persistTurnResult(
     ...(host.projectContext === undefined
       ? {}
       : { projectInstructionSources: host.projectContext.sources }),
-  }) : [];
+  })] : [];
 
   if (host.recorder !== undefined) {
-    await host.recorder.finish({ status, finishReason: result.state.finishReason, usage, ...details });
+    const terminal = await host.recorder.finish({ status, finishReason: result.state.finishReason, usage, ...details });
+    if (!terminal.ok) warnings.push(`session_append_failed:terminal:${terminal.code}`);
   }
 
-  // A failed append is reported, never swallowed: a turn whose window never
-  // reached disk must not read as a complete success.
-  const stored = await storeCompactions(session, result, host.recorder === undefined ? "legacy" : "live");
+  // A failed append is reported, never swallowed: a window that never reached
+  // disk is simply not stored and the loop's own bounds are not carried forward.
+  const stored = await storeCompactions(session, result);
 
   return {
     warnings: [...warnings, ...stored.warnings],
@@ -294,7 +295,6 @@ export async function persistTurnResult(
 async function storeCompactions(
   session: SessionPort,
   result: RunTurnResult,
-  mode: "legacy" | "live",
 ): Promise<Persisted> {
   const drafts = result.compactions;
   const warnings: string[] = [];
@@ -304,7 +304,7 @@ async function storeCompactions(
   }
 
   const read = await session.readRecords();
-  if (!read.ok && mode === "live") throw new ExecutionProgressError("compact_read", read.code);
+  if (!read.ok) warnings.push(`session_append_failed:compact_read:${read.code}`);
 
   const records = read.ok ? read.view.records : [];
   let view: CompactWindow | undefined;
@@ -312,7 +312,6 @@ async function storeCompactions(
   for (const draft of drafts) {
     const payload = windowOnJournal(draft.payload, records, result.compactionSourceRecords);
     if (payload === undefined) {
-      if (mode === "live") throw new ExecutionProgressError("compact", "window_not_on_journal");
       warnings.push(`session_append_failed:${draft.type}:window_not_on_journal`);
       continue;
     }
@@ -324,7 +323,6 @@ async function storeCompactions(
       payload,
     });
     if (!appended.ok) {
-      if (mode === "live") throw new ExecutionProgressError("compact", appended.code);
       warnings.push(`session_append_failed:${draft.type}:${appended.code}`);
       continue;
     }

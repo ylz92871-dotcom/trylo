@@ -28,6 +28,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import qrcodeModule from 'qrcode';
+import { createGatewayTransport } from './gateway-transport.mjs';
+import { createMutationReceipts } from './mutation-receipts.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -99,6 +101,9 @@ export function createRemoteAdapter(options) {
   }
   const qrcode = options.seam?.qrcode ?? null;
 
+  const once = identity.filePath && createMutationReceipts(path.join(path.dirname(identity.filePath), 'mutation-receipts'));
+  const managesTransport = seamGateway === undefined && Boolean(once);
+  let transport = null;
   let gateway = null;
   let enabled = false;
   let reasonCode = '';
@@ -178,7 +183,10 @@ export function createRemoteAdapter(options) {
       const error = params?.error && typeof params.error === 'object'
         ? params.error
         : { code: 'REMOTE_HANDLER_ERROR', message: String(params?.error?.message ?? params?.error ?? 'handler failed') };
-      entry.reject(Object.assign(new Error(error.message || 'handler failed'), { statusCode: error.statusCode || 500 }));
+      entry.reject(Object.assign(new Error(error.message || 'handler failed'), {
+        statusCode: error.statusCode || 500,
+        ...(typeof error.code === 'string' ? { code: error.code } : {}),
+      }));
     }
     return { ok: true };
   }
@@ -215,7 +223,10 @@ export function createRemoteAdapter(options) {
         };
         continue;
       }
-      handlers[name] = (payload, onEmit) => forward(name, payload, onEmit);
+      handlers[name] = (payload, onEmit) => forward(name, payload, emitted => {
+        onEmit?.(emitted);
+        transport?.events.action(name, emitted);
+      });
     }
     return handlers;
   }
@@ -245,8 +256,9 @@ export function createRemoteAdapter(options) {
     // off another program merely because it occupies the preferred port.
     for (let attempt = 0; attempt < 8; attempt++) {
       port = attempt === 0 ? preferredPort : attempt === 1 && preferredPort < 65535 ? preferredPort + 1 : await availablePort();
+      const privatePort = managesTransport ? await availablePort() : port;
       const candidate = gatewayModule.createRemoteGateway({
-        port,
+        port: privatePort,
         host: '127.0.0.1',
         authToken: identityValue.pairingToken,
         workspaceName,
@@ -254,11 +266,21 @@ export function createRemoteAdapter(options) {
         deviceSeed: identityValue.deviceSeed,
         handlers: buildHandlers(),
       });
+      const delivery = managesTransport ? createGatewayTransport({
+        token: identityValue.pairingToken,
+        privatePort,
+        snapshot: () => candidate.getSnapshot(),
+        forward,
+        once,
+      }) : null;
       try {
         await candidate.start();
+        await delivery?.start(port);
         gateway = candidate;
+        transport = delivery;
         break;
       } catch (error) {
+        await delivery?.stop();
         await candidate.stop().catch(() => {});
         // Windows excluded port ranges can reject a nearby port with EACCES.
         // Ask the OS for an available listener after the first nearby retry.
@@ -318,9 +340,12 @@ export function createRemoteAdapter(options) {
       tunnelRunning = false;
     }
     const active = gateway;
+    const delivery = transport;
+    transport = null;
     gateway = null;
     enabled = false;
     publicUrl = '';
+    await delivery?.stop();
     if (active) {
       await active.stop().catch(() => {});
     }
@@ -338,6 +363,7 @@ export function createRemoteAdapter(options) {
   async function publish(event) {
     if (!gateway || !enabled) return { ok: false, error: 'Remote gateway is not running.' };
     gateway.publish(event);
+    transport?.events.update();
     return { ok: true };
   }
 
@@ -386,7 +412,7 @@ export function createRemoteAdapter(options) {
     // Private composition boundary. Never exposed as an RPC method.
     relayTarget() {
       if (!gateway?.listening || !enabled) throw new Error('Remote gateway is not running.');
-      return gateway.getPairingInfo(`http://127.0.0.1:${port}`);
+      return { ...gateway.getPairingInfo(`http://127.0.0.1:${port}`), ...(transport ? { streamVersion: 2 } : {}) };
     },
     enable,
     disable,

@@ -13,7 +13,10 @@ import {
   type VariantRecord,
 } from "../domain/contracts.js";
 import { nicheOf } from "../domain/niche.js";
+import { scoreOf } from "../domain/slot-evidence.js";
 import { isCentralResearchMethodOrigin } from "../domain/research-origin.js";
+
+export { scoreOf };
 
 /**
  * 变体档案：入档、记账、上帽、选择。纯函数，全部只吃 `VariantRecord[]`。
@@ -27,10 +30,8 @@ import { isCentralResearchMethodOrigin } from "../domain/research-origin.js";
  *
  *  - `MAX_VARIANTS_PER_NICHE = 8`：同 niche 的非 dormant 变体上限；超帽把分数
  *    最低者标 `archived`（**保留、不进候选**）。
- *  - `DORMANT_COUNTEREXAMPLES = 2` / `DORMANT_SUPPORTS = 0`：满足即 `dormant`
- *    （不进候选，不删）。
- *  - 分数 = `supports - counterexamples`，只用于上帽取舍；**上场排序的第一键是
- *    匹配，不是它**（`compile.ts`）。
+ *  - 反例净差或连续反例达线即暂停。最新支持允许重试，不冲销历史计数。
+ *  - 分数 = `supports - counterexamples`，用于上帽取舍。休眠不删档。
  *
  * 「指针」在这里是**派生**的：入档即 shadow 区，从不 active，所以
  * `MethodPointer` 只有 `"shadow"` 一个值，`"active"` 在类型上不可表达。Board 上
@@ -144,6 +145,7 @@ export function variantOf(input: {
   readonly proposalId: string;
   readonly card: MethodCard;
   readonly accounting: ReadonlyArray<AccountingEvent["outcome"]>;
+  readonly lastAccountSeq?: number;
 }): VariantRecord {
   let ledger = emptyLedger();
 
@@ -156,7 +158,7 @@ export function variantOf(input: {
     proposalId: input.proposalId,
     nicheId: nicheOf(input.card),
     card: input.card,
-    ledger,
+    ledger: input.lastAccountSeq === undefined ? ledger : { ...ledger, lastAccountSeq: input.lastAccountSeq },
     layer: "working",
     retention: "retained",
   };
@@ -176,7 +178,7 @@ export function withVariant(
 /**
  * 记账：`supports` 与 `counterexamples` 各自加一。
  *
- * 加完之后重算状态，所以 dormant 是一条由计数**派生**的事实，而不是一次需要
+ * 加完之后重算状态，所以 dormant 是一条由有序证据**派生**的事实，而不是一次需要
  * 有人记得去写的状态迁移。
  */
 export function withAccount(
@@ -205,26 +207,28 @@ export function withUse(
 }
 
 function nextLedger(ledger: MethodLedger, outcome: AccountingEvent["outcome"]): MethodLedger {
-  const counted: MethodLedger =
-    outcome === "supports"
-      ? { ...ledger, supports: ledger.supports + 1 }
-      : { ...ledger, counterexamples: ledger.counterexamples + 1 };
+  const run = ledger.accountRun ?? 0;
+  const accountRun = outcome === "supports" ? Math.max(0, run) + 1 : Math.min(0, run) - 1;
+  // An in-memory update has no global ordinal. The Board restores it on load.
+  const { lastAccountSeq: _order, ...prior } = ledger;
+  const counted = { ...prior, [outcome]: ledger[outcome] + 1, accountRun };
   return { ...counted, state: stateAfter(counted) };
 }
 
 /**
- * 状态由计数派生。
+ * 只根据原有记账事件重放。曝光和自报帮助不改变休眠状态。
  *
  * `archived` 只由 niche 上帽产生，所以它在这里不进不出：一次记账不会把一张
  * 被上帽的卡拿回候选池。反过来说，`dormant` 是可逆的——一张被标 dormant 的卡
- * 只要又攒到支持，就会自己回到候选池，不需要谁去「唤醒」它。
+ * 有新支持即可重试。若旧反例净差仍大，再遇反例立刻暂停。
  */
 function stateAfter(ledger: MethodLedger): MethodVariantState {
   if (ledger.state === "archived") {
     return "archived";
   }
-  const dormant =
-    ledger.counterexamples >= DORMANT_COUNTEREXAMPLES && ledger.supports <= DORMANT_SUPPORTS;
+  const run = ledger.accountRun ?? 0;
+  const dormant = run <= -DORMANT_COUNTEREXAMPLES ||
+    (run <= 0 && scoreOf(ledger) <= DORMANT_SUPPORTS - DORMANT_COUNTEREXAMPLES);
   return dormant ? "dormant" : "active_pool";
 }
 
@@ -271,11 +275,6 @@ function applyNicheCap(
       ? { ...variant, ledger: { ...variant.ledger, state: "archived" } }
       : variant,
   );
-}
-
-/** 排序用的分数：支持减反例。只在同 niche 的取舍里用，**不是**上场的第一键。 */
-export function scoreOf(ledger: MethodLedger): number {
-  return ledger.supports - ledger.counterexamples;
 }
 
 function rank(archive: ReadonlyArray<VariantRecord>, versionId: string): number {

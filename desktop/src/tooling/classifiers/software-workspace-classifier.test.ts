@@ -67,3 +67,20 @@ describe('software workspace permission chain', () => {
     expect(result.command).toContain('review this code')
   })
 })
+
+describe('extended software inputs', () => {
+  const router = createToolRiskClassifier()
+  const request = {
+    projectRoot: 'D:/project', conversationId: 'conversation', profileId: 'code.core.v1',
+    managedPackageIds: ['software-workspace'], toolName: 'mcp__trylo-software__software_input',
+  }
+  it('keeps semantic actions on the write path and treats closing a window as destructive', () => {
+    const semantic = { kind: 'semantic', controlId: 'uia:123', pattern: 'setValue', text: 'fixture text' }
+    expect(router.classify({ ...request, input: semantic, permissionLevel: 'read_only' }).behavior).toBe('deny')
+    const ask = router.classify({ ...request, input: semantic, permissionLevel: 'ask' })
+    expect(ask).toMatchObject({ behavior: 'prompt', risk: 'sensitive' })
+    expect(JSON.stringify(ask)).not.toContain('fixture text')
+    expect(router.classify({ ...request, input: { kind: 'key', key: 'Alt+F4' }, permissionLevel: 'ask' }))
+      .toMatchObject({ behavior: 'prompt', risk: 'destructive' })
+  })
+})

@@ -23,10 +23,17 @@ export function bindToolOpportunity(input: ToolOpportunityInput, observed: reado
   catalog?: readonly ToolObservedCapability[], task?: ToolTaskText): ToolOpportunityEvidence | ToolOpportunityResult {
   if (!textOf(input.turnId, 160) || !textOf(input.reportId, 160) || !isOpportunitySource(input.source)) return { kind: "invalid", code: "invalid_opportunity" };
 
-  const assessment = decodeToolOpportunityReport(input.report);
-  if (assessment === undefined) return { kind: "invalid", code: "invalid_opportunity" };
+  const reported = decodeToolOpportunityReport(input.report);
+  if (reported === undefined) return { kind: "invalid", code: "invalid_opportunity" };
 
-  if (assessment.existingCapability === "configuration_sufficient") return { kind: "ignored", reason: "existing_configuration_sufficient" };
+  if (reported.existingCapability === "configuration_sufficient") return { kind: "ignored", reason: "existing_configuration_sufficient" };
+
+  // A desired name supplied with no claimed calls can describe an absent capability.
+  // Persist the catalog-backed hypothesis without turning the name into a mounted target.
+  const { tool, ...catalogHypothesis } = reported;
+  const unmountedName = input.source === "model" && reported.existingCapability === "insufficient"
+    && reported.toolCallIds.length === 0 && tool !== undefined && catalog !== undefined && !catalog.some(binding => binding.tool === tool);
+  const assessment = unmountedName ? catalogHypothesis : reported;
 
   // Model supplied copies of facts are never authoritative; explicit external sources may carry host evidence.
   const available = input.source === "model" ? observed : input.executions ?? observed;

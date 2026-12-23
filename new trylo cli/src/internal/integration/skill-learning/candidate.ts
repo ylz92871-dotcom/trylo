@@ -1,13 +1,16 @@
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
 import type { BoardState } from "../../learning/control/state.js";
-import { induceSkill } from "../../learning/domains/skill/inducer.js";
+import { induceFirstSkillTrial, induceSkill } from "../../learning/domains/skill/inducer.js";
+import { skillTaskFamilyKey } from "../../learning/domains/skill/conditions.js";
 import { parseSkillExperience } from "./experience-file.js";
 import { projectionScope } from "../content/scope.js";
 import { shortId } from "../../learning/domains/shared/hash.js";
 import { submitDraftCommand } from "../../learning/domains/shared/board-command.js";
 import { ruleIdentity } from "../../learning/domains/shared/dual-save.js";
-import { skillEvidenceWindow } from "./evidence-window.js";
-import { skillTrialJobId } from "./trial-job.js";
+import { skillEvidenceWindow, skillWithdrawalWindow } from "./evidence-window.js";
+import { firstTrialSource } from "./first-trial.js";
+import { skillTrialCheckpoint, skillTrialJobId } from "./trial-job.js";
+import { skillFeedbackTargets } from "./board.js";
 import type { LearnedSkillContent } from "./contracts.js";
 import { decodeLearnedSkillContent } from "./catalog.js";
 import type { SkillCandidate, SkillExperience, SkillLearningGrant, SkillOpportunity } from "./runtime-contract.js";
@@ -45,101 +48,126 @@ export function selectSkillCandidate(opportunity: SkillOpportunity, state: Board
     groups.set(key, group);
   }
 
-  let reason = "needs_more_evidence";
-  let changed = false;
-  let waiting: CandidateSelection | undefined;
-
-  for (const [key, facts] of [...groups].sort(([a, left], [b, right]) =>
-    Number(hasPendingWithdrawal(right, state)) - Number(hasPendingWithdrawal(left, state)) || a.localeCompare(b))) {
+  const families = [...groups].map(([key, facts]) => {
     const full = [...facts].sort((a, b) => a.episode.id.localeCompare(b.episode.id));
-    const latest = latestSkill(state, opportunity.workspaceId, key);
-    const digest = contentHashOf(full);
-    const window = skillEvidenceWindow(full, grant.allowance, latest?.content.draft);
-    if (!window.ok) {
-      reason = window.reason;
-      changed = true;
-      continue;
-    }
-
-    const sorted = window.experiences, inputBytes = window.inputBytes;
-
-    if (latest?.content.experienceDigest === digest) {
-      const proposal = state.proposals.find(item => item.proposalId === latest.content.draft.id);
-      if (proposal !== undefined && ["draft", "quarantined", "evaluating"].includes(proposal.lifecycle)) {
-        return { kind: "candidate", candidate: { content: latest.content, draft: latest.content.draft, versionId: latest.versionId,
-          ...(latest.parentVersionId === undefined ? {} : { baselineVersionId: latest.parentVersionId }) }, experiences: sorted, inputBytes };
-      }
-
-      if (proposal?.lifecycle !== "rejected") continue;
-
-      const attempts = state.assets.filter(asset => {
-        const content = decodeLearnedSkillContent(asset.content);
-        return content?.workspaceId === opportunity.workspaceId && content.experienceDigest === digest;
-      });
-      const sameOpportunity = latest.content.sourceOpportunityId === opportunity.opportunityId
-        && (opportunity.trialRevision === undefined || state.jobs.some(job => job.jobId === skillTrialJobId(latest.versionId, opportunity)));
-      if (sameOpportunity || attempts.length >= 3) {
-        waiting ??= { kind: "waiting", reason: "rejected_waiting_new_evidence" };
-        continue;
-      }
-    }
-
-    changed = true;
-    // One run is one successful demonstration. Late feedback may refer to that
-    // same run, but duplicate success summaries cannot manufacture support.
-    const successes = sorted.filter(fact => fact.episode.outcome === "success");
-    if (new Set(successes.map(fact => fact.runId)).size !== successes.length) return { kind: "failed", reason: "duplicate_run_evidence" };
-
-    const induced = induceSkill(sorted.map(fact => fact.episode), latest === undefined ? [] : [latest.content.draft.version]);
-    if (induced.kind !== "draft") {
-      reason = induced.code;
-      if (hasPendingWithdrawal(sorted, state)) return { kind: "waiting", reason, experiences: sorted, inputBytes };
-      waiting ??= { kind: "waiting", reason, experiences: sorted, inputBytes };
-      continue;
-    }
-
-    const rejectedVariants = new Set(state.assets.flatMap(asset => {
-      const content = decodeLearnedSkillContent(asset.content);
-      const proposal = state.proposals.find(item => item.proposalId === asset.createdFromProposalId);
-      return content?.workspaceId === opportunity.workspaceId && content.experienceDigest === digest && proposal?.lifecycle === "rejected"
-        ? [content.draft.variants[0]?.id ?? ""] : [];
-    }));
-    const preferred = induced.draft.variants.find(variant => !rejectedVariants.has(variant.id)) ?? induced.draft.variants[0]!;
-    const alternatives = { ...induced.draft, taskFamily: preferred.taskFamily, steps: preferred.steps, checks: preferred.checks,
-      positiveRules: preferred.steps.map(step => `do: ${step}`), identity: ruleIdentity(preferred.steps),
-      variants: [preferred, ...induced.draft.variants.filter(variant => variant.id !== preferred.id)] };
-    const scopedId = `${shortId("workspace", [opportunity.workspaceId])}/${induced.draft.scope.id}`;
-    const id = shortId("skill", [scopedId, induced.draft.id, digest, preferred.id]);
-    const draft = { ...alternatives, id, scope: { ...induced.draft.scope, id: scopedId }, command: submitDraftCommand("skill", id) };
-    const content: LearnedSkillContent = { kind: "learned_skill", schemaVersion: 1, workspaceId: opportunity.workspaceId,
-      sourceOpportunityId: opportunity.opportunityId, experienceDigest: digest, draft,
-      sourceWindow: { inputDigest: digest, selectedEpisodeIds: sorted.map(fact => fact.episode.id),
-        omittedCount: full.length - sorted.length, sourceRefs: sorted.map(fact => fact.sourceRef) } };
-
-    return { kind: "candidate", candidate: { content, draft, versionId: `skill-version:${id}`,
-      ...(latest === undefined ? {} : { baselineVersionId: latest.versionId }) }, experiences: sorted, inputBytes };
+    const targeted = full.filter(fact => skillFeedbackTargets(state, fact).length > 0);
+    return { key, full, targeted };
+  });
+  let waiting: CandidateSelection | undefined;
+  for (const family of families.sort((a, b) => Number(b.targeted.length > 0) - Number(a.targeted.length > 0) || a.key.localeCompare(b.key))) {
+    const result = selectFamily(family, opportunity, state, grant.allowance);
+    if (result === undefined) continue;
+    if (result.kind !== "waiting" || family.targeted.length > 0 && result.experiences !== undefined) return result;
+    waiting ??= result;
   }
 
-  return waiting ?? { kind: changed ? "waiting" : "unchanged", reason: changed ? reason : "no_new_qualified_experience" };
+  return waiting ?? { kind: "unchanged", reason: "no_new_qualified_experience" };
 }
 
-/** Safety feedback takes precedence over unrelated new candidates inside this domain. */
-function hasPendingWithdrawal(facts: readonly SkillExperience[], state: BoardState): boolean {
-  return facts.some(fact => fact.episode.outcome === "failure" && fact.episode.correction?.scope !== "task"
-    && state.activations.some(activation => {
-      if (activation.pointer !== "shadow" && activation.pointer !== "active") return false;
+type Family = { readonly key: string; readonly full: readonly SkillExperience[]; readonly targeted: readonly SkillExperience[] };
+type Previous = { readonly content: LearnedSkillContent; readonly versionId: string; readonly parentVersionId?: string };
 
-      const asset = state.assets.find(item => item.versionId === activation.versionId);
-      const proposal = state.proposals.find(item => item.proposalId === asset?.createdFromProposalId);
-      if (proposal?.lifecycle !== activation.pointer) return false;
+function selectFamily({ key, full, targeted }: Family, opportunity: SkillOpportunity, state: BoardState,
+  allowance: SkillLearningGrant["allowance"]): CandidateSelection | undefined {
+  const latest = latestSkill(state, opportunity.workspaceId, key);
+  const digest = contentHashOf(full);
+  const prior = latest?.content.experienceDigest === digest ? latest : undefined;
+  const lifecycle = latest && state.proposals.find(item => item.proposalId === latest.content.draft.id)?.lifecycle;
+  const expansion = prior && lifecycle === "shadow" ? prior.content : undefined;
+  const saved = expansion?.sourceWindow;
+  if (expansion && (!saved?.omittedCount || saved.selectedEpisodeIds.length >= allowance.maxEpisodes)) return undefined;
 
-      if (fact.usedSkill?.versionId === activation.versionId) return true;
+  const window = skillEvidenceWindow(full, allowance, latest?.content.draft, saved?.selectedEpisodeIds);
+  if (!window.ok) {
+    const withdrawal = window.reason === "family_exceeds_allowance" && targeted.length > 0
+      ? skillWithdrawalWindow(full, allowance, targeted) : undefined;
+    return { kind: "waiting", reason: window.reason,
+      ...(withdrawal && { experiences: withdrawal.experiences, inputBytes: withdrawal.inputBytes }) };
+  }
 
-      const content = decodeLearnedSkillContent(asset?.content);
+  const { experiences, inputBytes } = window;
+  // An arrival outside the grant cannot justify repeating the exact
+  // comparison. The complete digest remains different for a wider grant.
+  if (!prior && lifecycle === "shadow" && targeted.length === 0 && experiences.length < full.length
+    && contentHashOf(experiences) === latest?.content.experienceDigest) return undefined;
 
-      return content !== undefined && fact.episode.correction !== undefined
-        && content.draft.positiveExamples.some(example => fact.episode.correction?.targetEpisodeIds.includes(example.episodeId));
-    }));
+  const first = firstTrialSource(full, opportunity.trialRevision);
+  if (prior && lifecycle !== "rejected") {
+    if (lifecycle === "draft" || lifecycle === "quarantined" || lifecycle === "evaluating") {
+      if (full.length === 1 && !first) return undefined;
+      const proof = prior.content.sourceWindow?.selectedEpisodeIds;
+      const included = new Set(experiences.map(fact => fact.episode.id));
+      if (proof?.some(id => !included.has(id))) return { kind: "waiting", reason: "family_exceeds_allowance" };
+      const candidate = { content: prior.content, draft: prior.content.draft, versionId: prior.versionId,
+        ...(first && { firstComparisonRef: first.firstComparisonRef }),
+        ...(prior.parentVersionId === undefined ? {} : { baselineVersionId: prior.parentVersionId }) };
+      if (first && skillTrialCheckpoint(state, candidate, opportunity).waiting) {
+        return { kind: "waiting", reason: "trial_waiting_new_opportunity" };
+      }
+      return { kind: "candidate", candidate, experiences, inputBytes };
+    }
+    if (lifecycle !== "shadow" || !addsCondition(prior.content, experiences)) return undefined;
+  }
+  if (prior && lifecycle === "rejected" && (full.length === 1 || retryBlocked(prior, state, opportunity))) {
+    return { kind: "waiting", reason: "rejected_waiting_new_evidence" };
+  }
+
+  // Repeated reports of the same successful run never multiply support.
+  const successes = experiences.filter(fact => fact.episode.outcome === "success");
+  if (new Set(successes.map(fact => fact.runId)).size !== successes.length) return { kind: "failed", reason: "duplicate_run_evidence" };
+  const initial = latest === undefined ? first : undefined;
+  const induced = initial ? induceFirstSkillTrial(initial.episode)
+    : induceSkill(experiences.map(fact => fact.episode), latest === undefined ? [] : [latest.content.draft.version]);
+  if (induced.kind !== "draft") return { kind: "waiting", reason: induced.code, experiences, inputBytes };
+
+  const draft = bindVariant(state, opportunity.workspaceId, digest, induced.draft);
+  const content: LearnedSkillContent = { kind: "learned_skill", schemaVersion: 1, workspaceId: opportunity.workspaceId,
+    sourceOpportunityId: opportunity.opportunityId, experienceDigest: digest, draft,
+    sourceWindow: { inputDigest: digest, selectedEpisodeIds: experiences.map(fact => fact.episode.id),
+      omittedCount: full.length - experiences.length, sourceRefs: experiences.map(fact => fact.sourceRef) } };
+  return { kind: "candidate", candidate: { content, draft, versionId: `skill-version:${draft.id}`,
+    ...(initial && { firstComparisonRef: initial.firstComparisonRef }),
+    ...(latest && { baselineVersionId: latest.versionId }) }, experiences, inputBytes };
+}
+
+function retryBlocked(prior: Previous, state: BoardState, opportunity: SkillOpportunity) {
+  const attempts = state.assets.filter(asset => {
+    const content = decodeLearnedSkillContent(asset.content);
+    return content?.workspaceId === opportunity.workspaceId && content.experienceDigest === prior.content.experienceDigest;
+  });
+  const sameOpportunity = prior.content.sourceOpportunityId === opportunity.opportunityId
+    && (opportunity.trialRevision === undefined || state.jobs.some(job => job.jobId === skillTrialJobId(prior.versionId, opportunity)));
+  return sameOpportunity || attempts.length >= 3;
+}
+
+function bindVariant(state: BoardState, workspaceId: string, digest: string, draft: LearnedSkillContent["draft"]) {
+  const rejected = new Set(state.assets.flatMap(asset => {
+    const content = decodeLearnedSkillContent(asset.content);
+    const proposal = state.proposals.find(item => item.proposalId === asset.createdFromProposalId);
+    return content?.workspaceId === workspaceId && content.experienceDigest === digest && proposal?.lifecycle === "rejected"
+      ? [content.draft.variants[0]?.id ?? ""] : [];
+  }));
+  const preferred = draft.variants.find(variant => !rejected.has(variant.id)) ?? draft.variants[0]!;
+  const scopedId = `${shortId("workspace", [workspaceId])}/${draft.scope.id}`;
+  const id = shortId("skill", [scopedId, draft.id, digest, preferred.id]);
+  return { ...draft, taskFamily: preferred.taskFamily, steps: preferred.steps, checks: preferred.checks,
+    positiveRules: preferred.steps.map(step => `do: ${step}`), identity: ruleIdentity(preferred.steps),
+    variants: [preferred, ...draft.variants.filter(variant => variant.id !== preferred.id)],
+    id, scope: { ...draft.scope, id: scopedId }, command: submitDraftCommand("skill", id) };
+}
+
+/** The full-history digest alone cannot prove that a rare condition reached
+ * the trial. Reopen only on strict expansion, never by swapping old support. */
+function addsCondition(content: LearnedSkillContent, facts: readonly SkillExperience[]): boolean {
+  const prior = content.sourceWindow;
+  if (!prior?.omittedCount || prior.selectedEpisodeIds.length >= facts.length) return false;
+  const now = new Set(facts.map(fact => fact.episode.id));
+  if (!prior.selectedEpisodeIds.every(id => now.has(id))) return false;
+
+  const before = new Set(prior.selectedEpisodeIds);
+  const known = new Set(content.draft.variants.map(variant => skillTaskFamilyKey(variant.taskFamily)));
+  return facts.some(({ episode }) => !before.has(episode.id) && episode.outcome === "success"
+    && !known.has(skillTaskFamilyKey(episode.taskFamily)));
 }
 
 function validSkillHistory(state: BoardState): boolean {
@@ -156,8 +184,8 @@ function validSkillHistory(state: BoardState): boolean {
   });
 }
 
-function latestSkill(state: BoardState, workspaceId: string, key: string): { content: LearnedSkillContent; versionId: string; parentVersionId?: string } | undefined {
-  let latest: { content: LearnedSkillContent; versionId: string; parentVersionId?: string } | undefined;
+function latestSkill(state: BoardState, workspaceId: string, key: string): Previous | undefined {
+  let latest: Previous | undefined;
 
   for (const asset of state.assets) {
     if (asset.kind !== "skill") continue;

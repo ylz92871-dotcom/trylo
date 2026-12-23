@@ -27,6 +27,7 @@ export function toolEvolutionExecution(ctx: CliContext, run: RunCommandOptions, 
       const answer = await permission.awaitDecision(ticket.ticketId, { signal });
       if (signal.aborted || answer.resolution !== "approved") return {
         verdict: signal.aborted || answer.resolution === "cancelled" ? "cancelled" : "unavailable", candidateHash, samplesHash, checks: [],
+        ...(answer.resolution === "denied" || answer.resolution === "expired" ? { permissionBlocked: answer.resolution } : {}),
       };
 
       return createToolEvolutionVerifier({ isolation: createPlatformIsolation(ctx.env),

@@ -63,3 +63,57 @@ it('retries a failed open using the same mounted native media element', async ()
   expect(mock.open).toHaveBeenCalledTimes(2);
   view.unmount(); expect(release).toHaveBeenCalledTimes(1);
 });
+
+it('makes an ordered local edit list from review marks and drops it on a project switch', async () => {
+  mock.open.mockResolvedValue({ url: 'https://media.invalid/reader', release: vi.fn() });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  try {
+    const path = 'D:\\工作区\\素材\\短片.mp4';
+    const view = render(<MediaPreview path={path} allowedRoot="D:/工作区" kind="video" />);
+    const video = view.container.querySelector('video')!;
+    await waitFor(() => expect(video.src).toContain('reader'));
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    fireEvent.loadedMetadata(video);
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    click('选段剪辑');
+    const region = screen.getByRole('region', { name: '视频预览' });
+    for (const [start, end] of [[1.25, 3], [6, 7.5]] as const) {
+      video.currentTime = start;
+      fireEvent.keyDown(region, { key: 'i' });
+      video.currentTime = end;
+      fireEvent.keyDown(region, { key: 'o' });
+      click('加入剪辑');
+    }
+    click('上移第 2 段');
+    click('复制剪辑单');
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const result = writeText.mock.calls[0]?.[0] as string;
+    expect(result).not.toContain('D:');
+    expect(JSON.parse(result)).toEqual({ saveProject: true, clips: [
+      { path: '素材/短片.mp4', start: 6, duration: 1.5 }, { path: '素材/短片.mp4', start: 1.25, duration: 1.75 },
+    ] });
+    click('定位第 1 段');
+    fireEvent.change(screen.getByLabelText('区间批注'), { target: { value: '保留这一拍' } });
+    video.currentTime = 7.125;
+    fireEvent.keyDown(region, { key: 'O' });
+    click('更新片段');
+    click('复制批注');
+    expect(writeText.mock.calls[1]?.[0]).toContain('00:06.000–00:07.125  保留这一拍');
+    click('复制剪辑单');
+    const changes = JSON.parse(writeText.mock.calls[2]?.[0] as string);
+    expect(changes.clips).toHaveLength(2);
+    expect(changes.clips[0].duration).toBe(1.125);
+    click('撤销上次剪辑');
+    expect(screen.queryByText('保留这一拍')).toBeNull();
+    click('移除第 1 段');
+    expect(screen.queryByRole('button', { name: '移除第 2 段' })).toBeNull();
+    view.rerender(<MediaPreview path="film.mp4" allowedRoot="D:/other" kind="video" />);
+    expect(screen.queryByRole('button', { name: '移除第 1 段' })).toBeNull();
+    await waitFor(() => expect(mock.open).toHaveBeenCalledTimes(2));
+  } finally {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});

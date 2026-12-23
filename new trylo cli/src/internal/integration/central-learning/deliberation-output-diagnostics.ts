@@ -54,14 +54,21 @@ export function isCentralDeliberationOutputDiagnostics(value: unknown): value is
     && typeof value.usageObserved === "boolean" && typeof value.streamExhausted === "boolean" && typeof value.usageTailComplete === "boolean";
 }
 
-/** A completely observed exhausted response with no decision tool is a known
- * negative result. Missing tails and partly emitted tools retain their owners. */
-export function isCompleteCentralOutputCapacityRejection(value: unknown): value is CentralDeliberationOutputDiagnostics {
-  return isCentralDeliberationOutputDiagnostics(value) && value.rejectionReason === "central_deliberation_incomplete"
-    && value.cause === "length_termination" && value.finishReason === "length" && value.requestedOutputTokens !== null
-    && value.toolStarts === 0 && value.argumentChars === 0 && value.invalidTools === 0
-    && value.usageObserved && value.streamExhausted && value.usageTailComplete
-    && (value.schemaVersion === 1 || value.unparseableSseFrames === 0);
+/** The original rejection can corroborate capacity exhaustion only when its
+ * own settled output reaches the requested cap. This checks the stream facts. */
+export function isCompleteCentralOutputCapacityRejection(value: unknown, reason: unknown): value is CentralDeliberationOutputDiagnostics {
+  if (!isCentralDeliberationOutputDiagnostics(value) || value.rejectionReason !== reason
+    || value.finishReason !== "length" || value.requestedOutputTokens === null
+    || !value.usageObserved || !value.streamExhausted || !value.usageTailComplete
+    || value.schemaVersion === 2 && value.unparseableSseFrames !== 0) return false;
+
+  if (value.rejectionReason === "central_deliberation_incomplete") {
+    return value.cause === "length_termination" && value.toolStarts === 0 && value.argumentChars === 0 && value.invalidTools === 0;
+  }
+
+  return value.rejectionReason === "central_deliberation_tool_invalid" && value.cause === "open_json"
+    && value.toolStarts === 1 && value.argumentChars > 0 && value.invalidTools === 1
+    && (value.schemaVersion === 1 || value.mode === "tool");
 }
 
 /** Describe syntax without inferring why generation stopped or exposing input.

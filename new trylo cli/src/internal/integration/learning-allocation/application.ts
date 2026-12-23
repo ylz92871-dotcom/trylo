@@ -6,6 +6,8 @@ import { centralBudgetProjection } from "../../learning/control/central-budget-s
 import { centralLearningSpent, type CoordinateLearningCommand, type CoordinationAction } from "../../learning/control/coordination-contract.js";
 import { contentHashOf } from "../../learning/control/hash.js";
 import type { BoardStore } from "../../learning/control/store-port.js";
+import type { CentralResponseStudy } from "./response-study.js";
+import { registerCentralResponse } from "./response-submission.js";
 
 type Options = { readonly boardRoot: string; readonly now: () => string; readonly enabled?: () => boolean };
 
@@ -51,6 +53,10 @@ export function createLearningAllocationApplication(options: Options) {
       const result = await withBoardWriter(options.boardRoot, store => captured.submit({ store, now: options.now, enabled }, signal));
 
       return "ok" in result ? { status: "unconfirmed", confirmedGrantIds: [], decisionConfirmed: false, reason: result.reason } : result;
+    },
+
+    registerResponse(study: CentralResponseStudy, signal?: AbortSignal) {
+      return registerCentralResponse(options.boardRoot, enabled, study, signal);
     },
 
     async reconcile(input: InvestmentControl) {

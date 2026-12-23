@@ -108,6 +108,12 @@ export type RunTurnRequest = {
    */
   readonly now?: () => number;
   /**
+   * Abortable wait between a provider rate-limit recovery hint and the retry
+   * of the same request. Absent waits on a real timer; hermetic tests inject a
+   * recorder so lifecycle tests never race wall time.
+   */
+  readonly providerWait?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /**
    * An observer of this turn's journal (WP D1). Present, it is called once
    * per envelope in emit order; absent — every caller before this field
    * existed — means the turn runs exactly as it did without it. It is an
@@ -164,6 +170,12 @@ export type RunTurnRequest = {
    * existed.
    */
   readonly responseSchema?: JsonObject;
+  /**
+   * Consecutive cap on automatic continuations injected by `prematureStopGuard`
+   * when a response stops with `finishReason="stop"` and zero tool calls while
+   * unfinished signals exist. Defaults to `DEFAULT_MAX_PREMATURE_STOP_CONTINUATIONS` (3).
+   */
+  readonly maxPrematureStopContinuations?: number;
 };
 
 export type RunTurnResult = ParentUsageAccounting & {

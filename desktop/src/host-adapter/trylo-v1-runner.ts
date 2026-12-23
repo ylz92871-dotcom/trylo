@@ -43,7 +43,9 @@ import { cliSpawnCommand } from './cli-runtime-path'
 import { buildUserPrompt, type ControlFrame } from './control-protocol'
 import { readV1Control, usesV1ApprovalTransport } from './trylo-v1-control'
 import { desktopSystemPrompt } from './trylo-system-prompt'
+import { DEFAULT_SUBAGENT_MODE, type SubagentMode } from '../settings/subagent-mode'
 import { reasoningSelectionProblem, type ReasoningEffort } from '../settings/reasoning-effort'
+import { amdReasoningChoices } from '../settings/model-reasoning'
 import {
   registerSubagentInputProcess,
   closeSubagentInputProcess,
@@ -79,12 +81,14 @@ export interface TryloV1CliArgsInput {
   readonly endpoint?: string
   readonly model?: string
   readonly reasoningEffort?: ReasoningEffort
+  readonly platformModel?: string
   readonly contextTokenLimit?: number
   readonly modelContextWindow?: number
   /** Desktop instructions appended to the CLI-owned system seeds. */
   readonly systemPrompt?: string
   readonly permissionLevel?: PermissionLevel
   readonly teamMode?: boolean
+  readonly subagentMode?: SubagentMode
   /**
    * WP-CL / B: forwarded verbatim as `--learning=<value>`. Absent keeps the
    * argv unchanged — the CLI's default is "learning off", and a Desktop that
@@ -155,11 +159,17 @@ export function buildTryloV1Args(
   // P08 §WP6: one helper decides the interpreter, so no module here
   // re-tests the extension and falls back to plain `node`.
   const { command, prefix } = cliSpawnCommand(input.cliPath, input.nodeProgram)
-  const problem = reasoningSelectionProblem({
-    apiModel: input.model,
-    reasoningEffort: input.reasoningEffort,
-  })
-  if (problem) throw new TryloV1UnsupportedError(problem)
+  if (input.platformModel && input.reasoningEffort !== undefined) {
+    if (!amdReasoningChoices(input.platformModel).levels.includes(input.reasoningEffort))
+      throw new TryloV1UnsupportedError('当前免费模型不支持所选思考强度，请重新选择档位。')
+  } else {
+    const problem = reasoningSelectionProblem({
+      apiModel: input.model,
+      apiHost: input.endpoint,
+      reasoningEffort: input.reasoningEffort,
+    })
+    if (problem) throw new TryloV1UnsupportedError(problem)
+  }
   const args = [...prefix, 'run', '--format', 'stream-json', '--workspace', input.cwd]
   // P08 §6.2: `--resume` once the CLI owns the context, `--session` while
   // it is being created, nothing at all for an ephemeral turn.
@@ -169,7 +179,13 @@ export function buildTryloV1Args(
     // The picker supplies an explicit destination model. Keep the CLI-owned
     // history and record its model migration instead of starting a new journal.
     if (input.model) args.push('--migrate=model')
-  } else if (session && session.kind === 'session') args.push('--session', session.sessionId)
+  } else if (session && session.kind === 'session') {
+    args.push('--session', session.sessionId)
+    // First turn of a new conversation: let the CLI summarize the first
+    // prompt into a short title (emitted as `session_title` before the run
+    // closes; the fallback title already shown stays until then).
+    args.push('--session-title')
+  }
   if (input.providerId) args.push('--provider', input.providerId)
   if (input.endpoint) args.push('--endpoint', input.endpoint)
   if (input.model) args.push('--model', input.model)
@@ -232,7 +248,8 @@ export function buildTryloV1Args(
       `--collaboration-learning=${input.collaborationLearning.enabled ? input.collaborationLearning.tokenBudget : 'off'}`,
     )
   }
-  args.push('--append-system-prompt', desktopSystemPrompt(input.systemPrompt))
+  const subagentMode = input.teamMode ? undefined : input.subagentMode ?? DEFAULT_SUBAGENT_MODE
+  args.push('--append-system-prompt', desktopSystemPrompt(input.systemPrompt, subagentMode))
   args.push('--subagent')
   if (input.teamMode && input.permissionLevel === 'workspace_write') args.push('--allow-writes')
   args.push(...permissionFlagsForV1(input.permissionLevel ?? 'read_only'))
@@ -378,6 +395,8 @@ export interface StartTryloV1Args {
   /** Native ownership is available before the first, possibly blocked write. */
   readonly onSpawn?: (handle: ProcessHandle) => void
   readonly teamMode?: boolean
+  readonly subagentMode?: SubagentMode
+  readonly platformModel?: string
   readonly reasoningEffort?: ReasoningEffort
   readonly spawnEnv?: Readonly<Record<string, string>>
   /** Carries the owner id even when the child answers before start returns. */
@@ -457,6 +476,7 @@ export async function startTryloV1(
     ...(args.providerId ? { providerId: args.providerId } : {}),
     ...(args.endpoint ? { endpoint: args.endpoint } : {}),
     ...(args.model ? { model: args.model } : {}),
+    ...(args.platformModel ? { platformModel: args.platformModel } : {}),
     ...(args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort }),
     ...(args.contextTokenLimit === undefined ? {} : { contextTokenLimit: args.contextTokenLimit }),
     ...(args.modelContextWindow === undefined
@@ -465,6 +485,7 @@ export async function startTryloV1(
     ...(args.systemPrompt ? { systemPrompt: args.systemPrompt } : {}),
     permissionLevel: args.permissionLevel ?? 'read_only',
     ...(args.teamMode === undefined ? {} : { teamMode: args.teamMode }),
+    ...(args.subagentMode === undefined ? {} : { subagentMode: args.subagentMode }),
     ...(args.learning === undefined ? {} : { learning: args.learning }),
     ...(args.skillLearningAllowance === undefined
       ? {}

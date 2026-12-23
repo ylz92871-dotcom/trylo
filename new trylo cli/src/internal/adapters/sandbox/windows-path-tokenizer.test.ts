@@ -176,3 +176,8 @@ test("a pipeline of real drive paths keeps every path whole", () => {
     assert.deepEqual(planned.segments[1]?.argv, ["C:\\tools\\b.exe"]);
   }
 });
+
+test("a double-quoted UNC path preserves its leading separators, Chinese, and spaces", () => {
+  const path = "\\\\server\\共享资料\\new trylo cli\\文件.txt";
+  assert.deepEqual(words(`tool "${path}"`), ["tool", path]);
+});

@@ -11,7 +11,7 @@ import {
 import { probeConnection } from "../connection-probe.js";
 import { saveConnection, type ConnectionSaveResult } from "../connection-save.js";
 import { EXIT_CODES, type ExitCode } from "../../../protocol/cli-stream.js";
-import { reviewConnection, type ConnectionFormResult } from "./connection-review.js";
+import { readConnectionKey, reviewConnection, type ConnectionFormResult } from "./connection-review.js";
 import type { RunFailure, RunScaffold } from "../run-command.js";
 
 type OpenSessionResult =
@@ -42,7 +42,7 @@ export async function runConnectionStartup(
     if (status.kind === "failed") {
       io.write(`${status.failure.message}\n`);
       io.write(`${status.failure.hint}\n`);
-      const choice = await askChoice(io, "[r]etry  [q]uit", ["r", "q"]);
+      const choice = await askChoice(io, "[r] 重试   [q] 退出", ["r", "q"]);
       if (choice === undefined || choice === "q") return { kind: "stop", exitCode: status.failure.exitCode };
       continue;
     }
@@ -52,7 +52,7 @@ export async function runConnectionStartup(
       if (opened.kind === "failure") {
         io.write(`${opened.failure.message}\n`);
         io.write(`${opened.failure.hint}\n`);
-        const choice = await askChoice(io, "[r]etry  [q]uit", ["r", "q"]);
+        const choice = await askChoice(io, "[r] 重试   [q] 退出", ["r", "q"]);
         if (choice === undefined || choice === "q") return { kind: "stop", exitCode: opened.failure.exitCode };
         continue;
       }
@@ -61,8 +61,7 @@ export async function runConnectionStartup(
     }
 
     if (status.kind === "needs_connection") {
-      io.write("No provider is configured yet. Add one to use a real model.\n");
-      const choice = await askChoice(io, "[a]dd connection  [o]ffline demo (fixture, not a model)  [q]uit", ["a", "o", "q"]);
+      const choice = await welcomeChoice(io);
       if (choice === undefined || choice === "q") return { kind: "stop", exitCode: EXIT_CODES.OK };
 
       if (choice === "o") {
@@ -73,7 +72,7 @@ export async function runConnectionStartup(
           continue;
         }
 
-        io.write("starting offline demo (fixture provider)\n");
+        if (io.choose === undefined) io.write("starting offline demo (fixture provider)\n");
 
         return { kind: "opened", scaffold: opened.scaffold };
       }
@@ -86,13 +85,13 @@ export async function runConnectionStartup(
         continue;
       }
 
-      io.write(`saved connection ${result.id}${result.accountId !== undefined ? ` (account ${result.accountId})` : ""}\n`);
+      io.write(`已保存连接 ${result.id}${result.accountId !== undefined ? `（账号 ${result.accountId}）` : ""}\n`);
       continue;
     }
 
     // needs_credential
-    io.write(`Connection ${status.provider.providerId}/${status.provider.model} is selected, but no credential is ready.\n`);
-    const choice = await askChoice(io, "[a]dd or bind credential  [q]uit", ["a", "q"]);
+    io.write(`当前连接 ${status.provider.providerId}/${status.provider.model} 缺少凭据。\n`);
+    const choice = await askChoice(io, "[a] 添加或关联凭据   [q] 退出", ["a", "q"]);
     if (choice === undefined || choice === "q") return { kind: "stop", exitCode: EXIT_CODES.AUTH };
 
     const providers = listConnections(ctx);
@@ -112,19 +111,36 @@ export async function runConnectionStartup(
       continue;
     }
 
-    io.write(`saved connection ${result.id}${result.accountId !== undefined ? ` (account ${result.accountId})` : ""}\n`);
+    io.write(`已保存连接 ${result.id}${result.accountId !== undefined ? `（账号 ${result.accountId}）` : ""}\n`);
   }
 }
 
+async function welcomeChoice(io: TuiIo): Promise<string | undefined> {
+  if (io.choose === undefined) {
+    io.write("No provider is configured yet. Add one to use a real model.\n");
+    return askChoice(io, "[a]dd connection  [o]ffline demo (fixture, not a model)  [q]uit", ["a", "o", "q"]);
+  }
+
+  return io.choose({
+    welcome: true,
+    title: "尚未连接模型",
+    items: [
+      { id: "a", label: "连接模型", detail: "添加模型服务和凭据" },
+      { id: "o", label: "离线演示", detail: "内置示例，不调用模型" },
+      { id: "q", label: "退出" },
+    ],
+  });
+}
+
 function reportSaveFailure(io: TuiIo, result: Extract<ConnectionSaveResult, { ok: false }>): void {
-  io.write(`save failed at stage ${result.stage}: ${result.code}: ${result.detail}\n`);
+  io.write(`保存失败（${result.stage}）  ${result.code}  ${result.detail}\n`);
 
   if (result.committed.length > 0) {
-    io.write(`already committed: ${result.committed.join(", ")}\n`);
+    io.write(`已写入  ${result.committed.join(", ")}\n`);
   }
 
   if (result.accountId !== undefined) {
-    io.write(`account id: ${result.accountId}\n`);
+    io.write(`账号 ID  ${result.accountId}\n`);
   }
 }
 
@@ -142,22 +158,22 @@ export async function runConnectForm(
 
   // A form that starts mid-question leaves the person unsure what they are
   // inside; one line names the operation before the first prompt.
-  io.write(`${operation === "edit" ? `edit connection ${existingId ?? "?"}` : "add a connection"}\n`);
-  io.write("输入 /cancel 可随时取消；草稿在保存前不会写入配置。\n");
+  const title = operation === "edit" ? `编辑连接  ${existingId ?? ""}` : "添加模型连接";
+  io.write(`${io.paint?.("accent", title) ?? title}\n`);
+  io.write("输入 /cancel 可随时取消，保存前不会写入配置。\n\n");
 
   let id: string | undefined = operation === "edit" ? existingId : undefined;
 
   if (operation === "add") {
-    const displayName = await askLine(io, "display name (used to generate the id)");
+    const displayName = await askLine(io, "连接名称");
     if (displayName === undefined) return undefined;
 
     const generated = generateId(displayName);
 
-    io.write(`suggested id: ${generated}\n`);
-    const confirmed = await askLine(io, "id (press enter to keep the suggestion)");
+    const confirmed = await askLine(io, "连接 ID（Enter 采用建议）", generated);
     if (confirmed === undefined) return undefined;
 
-    id = confirmed.trim().length === 0 ? generated : confirmed.trim();
+    id = confirmed;
   }
 
   if (id === undefined) return undefined;
@@ -167,12 +183,12 @@ export async function runConnectForm(
   // printed the same address twice on an edit.
   let address = await askLine(
     io,
-    defaultAddress.length > 0 ? "address" : "address (https://...)",
+    defaultAddress.length > 0 ? "服务地址" : "服务地址（https://…）",
     defaultAddress,
   );
   if (address === undefined) return undefined;
 
-  const kind = await askChoice(io, "address kind: [b]ase-url  [e]ndpoint", ["b", "e"]);
+  const kind = await askChoice(io, "地址类型  [b] Base URL   [e] 完整请求地址", ["b", "e"]);
   if (kind === undefined) return undefined;
 
   const addressKind: "base-url" | "endpoint" = kind === "b" ? "base-url" : "endpoint";
@@ -187,7 +203,7 @@ export async function runConnectForm(
   }
 
   const defaultModel = existing?.model ?? "";
-  const model = await askLine(io, "model id", defaultModel);
+  const model = await askLine(io, "模型 ID", defaultModel);
   if (model === undefined) return undefined;
 
   // "skip" is only true when there is nothing to keep: on an edit, Enter
@@ -195,7 +211,7 @@ export async function runConnectForm(
   const contextDefault = existing?.contextWindow?.toString() ?? "";
   let contextWindowInput = await askLine(
     io,
-    contextDefault.length > 0 ? "context window" : "context window (enter to skip)",
+    contextDefault.length > 0 ? "上下文窗口" : "上下文窗口（Enter 跳过）",
     contextDefault,
   );
   if (contextWindowInput === undefined) return undefined;
@@ -203,8 +219,8 @@ export async function runConnectForm(
   let contextWindow = parseOptionalPositiveInt(contextWindowInput);
 
   while (contextWindowInput.trim().length > 0 && contextWindow === undefined) {
-    io.write("context window must be a positive integer\n");
-    contextWindowInput = await askLine(io, "上下文窗口（正整数；/cancel 取消）", contextDefault);
+    io.write("上下文窗口需要填入正整数。\n");
+    contextWindowInput = await askLine(io, "上下文窗口（/cancel 取消）", contextDefault);
     if (contextWindowInput === undefined) return undefined;
     contextWindow = parseOptionalPositiveInt(contextWindowInput);
   }
@@ -253,32 +269,32 @@ async function askCredential(
   io: TuiIo,
   accounts: ReadonlyArray<{ readonly accountId: string; readonly label?: string }>,
 ): Promise<ConnectionCredential | undefined> {
-  const kind = await askChoice(io, "credential: [s]ecret  [a]ccount  [e]nvironment", ["s", "a", "e"]);
+  const kind = await askChoice(io, "凭据来源  [s] API Key   [a] 已有账号   [e] 环境变量", ["s", "a", "e"]);
   if (kind === undefined) return undefined;
 
   if (kind === "s") {
-    const secret = await ctx.readSecret();
+    const secret = await readConnectionKey(ctx, io);
     if (secret === undefined) return undefined;
-    const label = await askLine(io, "label (optional)");
+    const label = await askLine(io, "凭据标签（可选）");
     if (label === undefined) return undefined;
     return { kind: "secret", secret, ...(label.trim().length === 0 ? {} : { label: label.trim() }) };
   }
 
   if (kind === "a") {
     if (accounts.length === 0) {
-      io.write("no stored accounts; use `trylo login` first or choose a secret\n");
+      io.write("没有已保存的账号。请使用 trylo login 登录或改用 API Key。\n");
       return undefined;
     }
 
     accounts.forEach((account, index) => {
       io.write(`${index + 1}. ${account.accountId}${account.label !== undefined ? ` (${account.label})` : ""}\n`);
     });
-    const input = await askLine(io, "select account by number or id");
+    const input = await askLine(io, "账号编号或 ID");
     if (input === undefined) return undefined;
 
     const account = findAccount(accounts, input);
     if (account === undefined) {
-      io.write("account not found\n");
+      io.write("没有找到该账号。\n");
       return undefined;
     }
 
@@ -321,8 +337,8 @@ function parseOptionalPositiveInt(text: string): number | undefined {
 }
 
 async function askLine(io: TuiIo, prompt: string, defaultValue = ""): Promise<string | undefined> {
-  io.write(`${prompt}${defaultValue.length > 0 ? ` [${defaultValue}]` : ""}: `);
-  const answer = await io.readLine();
+  const label = defaultValue ? `${prompt}  [${defaultValue}]` : prompt;
+  const answer = await io.readLine(`${label}  › `);
   if (answer === undefined) {
     io.write("\n");
     return undefined;
@@ -340,8 +356,7 @@ async function askChoice(
   valid: ReadonlyArray<string>,
 ): Promise<string | undefined> {
   for (;;) {
-    io.write(`${prompt}: `);
-    const answer = await io.readLine();
+    const answer = await io.readLine(`${prompt}  › `);
     if (answer === undefined) {
       io.write("\n");
       return undefined;
@@ -354,7 +369,7 @@ async function askChoice(
 
     if (valid.includes(normalized)) return normalized;
 
-    io.write(`choose one of: ${valid.join(", ")}\n`);
+    io.write(`请输入以下选项之一  ${valid.join(" / ")}\n`);
   }
 }
 

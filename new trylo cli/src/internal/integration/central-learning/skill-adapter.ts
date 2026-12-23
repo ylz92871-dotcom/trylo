@@ -19,9 +19,15 @@ type Options = {
   readonly runtime: SkillManagedRuntime;
 };
 
-/** A later explicit focus can commission another review after a known failure.
- * The old grant and its receipts remain immutable. Unknown work and existing
- * native proposals must still be reconciled by their original owner. */
+/** Older runtimes closed unsent reviews with exactly one skip receipt. */
+function isUnsentSkillReviewReceipt(refs: readonly string[] | undefined): boolean {
+  return refs?.length === 1 && (refs[0] === "hermes-review:skipped:SINGLE_FLIGHT"
+    || refs[0] === "hermes-review:skipped:SOURCE_NOT_SETTLED");
+}
+
+/** A later explicit focus can commission another review after a known failure
+ * or a historically closed unsent review. Existing native proposals and
+ * unknown work stay with their original owner. */
 function reviewOwnership(board: BoardState, issue: LearningIssue) {
   const previous = board.centralLearningGrants?.find(item => item.grantId === issue.grantId);
   const job = board.jobs.find(item => item.jobId === issue.jobId);
@@ -29,10 +35,21 @@ function reviewOwnership(board: BoardState, issue: LearningIssue) {
     && issue.decision.revision > previous.focusRevision && previous.claim === undefined
     && previous.closedReason !== "hermes_review_reconciliation_required"
     && previous.reservations.every(item => item.state === "settled" && item.usage?.kind === "reported")
-    && job !== undefined && ["failed", "cancelled", "expired"].includes(job.state)
+    && job !== undefined && (["failed", "cancelled", "expired"].includes(job.state)
+      || job.state === "succeeded" && previous.reservations.length === 0 && isUnsentSkillReviewReceipt(job.coordination?.resultRefs))
     && !job.coordination?.resultRefs?.some(ref => ref.startsWith("hermes-pending:skills:"));
 
   return { refocused, grant: refocused ? undefined : previous, job: refocused ? undefined : job };
+}
+
+/** A queued original review with a cleared claim and no provider reservation
+ * can resume with a new stage identity under its existing grant. */
+function resumedSkillStageRef(stageRef: string, ownership: ReturnType<typeof reviewOwnership>) {
+  const { job, grant } = ownership;
+  if (job?.state !== "queued" || job.attempt === 0 || grant?.status !== "open" || grant.claim !== undefined || grant.reservations.length !== 0) {
+    return stageRef;
+  }
+  return `hermes-review-resume:${contentHashOf([stageRef, grant.grantId, job.attempt])}`;
 }
 
 function policyRef(reserve: { readonly tokens: number; readonly calls: number; readonly steps: number }, maxPromptChars: number): string {
@@ -111,7 +128,7 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
         if (issue.decision.kind !== "focused_learning") return unavailable("learning_issue_not_focused");
       }
 
-      const { grant, job, refocused } = reviewOwnership(loaded.state, issue);
+      const ownership = reviewOwnership(loaded.state, issue), { grant, job, refocused } = ownership;
       const refs = issue.reports.flatMap(report => report.evidenceRefs);
 
       if (grant !== undefined && (grant.status === "closed" || job !== undefined
@@ -138,7 +155,8 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
         maxPromptChars: Math.min(operation.maxPromptChars, input.authorizedAllowance.maxPromptChars) };
       if (!isCentralLearningAllowance(reviewAllowance)) return unavailable("learning_grant_exhausted", refs);
 
-      const source = prepared.source, offer = offerFor(issue.issueId, source, reviewAllowance);
+      const stageRef = resumedSkillStageRef(prepared.source.stageRef, ownership);
+      const source = { ...prepared.source, stageRef }, offer = offerFor(issue.issueId, source, reviewAllowance);
 
       return { status: "ready", stageRef: source.stageRef, policyRef: offer.policyRef, offer,
         ...(source.sourceContext === undefined ? {} : { sourceContext: source.sourceContext }),
@@ -147,7 +165,8 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
           issueId: issue.issueId, grantId: refocused
             ? `central-skill-grant:${contentHashOf([options.scope, issue.issueId, source.stageRef, issue.decision.revision])}`
             : issue.grantId ?? `central-skill-grant:${contentHashOf([options.scope, issue.issueId, source.stageRef])}`,
-          sourceBindingRef: source.sourceBindingRef, domainStage: { stageRef: source.stageRef, kind: "initial",
+          sourceBindingRef: source.sourceBindingRef, domainStage: { stageRef: source.stageRef,
+            kind: stageRef === prepared.source.stageRef ? "initial" : "continuation",
             policyRef: offer.policyRef, sourceReportId: source.sourceReportId,
             readiness: { kind: "ready", evidenceRefs: source.sourceRefs } },
         } };
@@ -175,7 +194,8 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
       const source = await options.runtime.prepareManaged(input.issueId, signal, sourceContext);
       if (source.status !== "ready") return { ok: false, reason: source.reason };
 
-      if (source.source.sourceBindingRef !== input.sourceBindingRef || source.source.stageRef !== input.stageRef
+      const ownership = reviewOwnership(loaded.state, current.issue);
+      if (source.source.sourceBindingRef !== input.sourceBindingRef || resumedSkillStageRef(source.source.stageRef, ownership) !== input.stageRef
         || input.offer.offerId !== `hermes-offer:${contentHashOf([input.issueId, input.stageRef, input.policyRef])}`) {
         return { ok: false, reason: "hermes_managed_source_changed" };
       }
@@ -183,6 +203,7 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
       // The dispatcher and claimed worker recheck the exact grant/revision/source.
       return options.runtime.runManaged({ issueId: input.issueId, grantId: input.grantId,
         expectedIssueRevision: input.expectedIssueRevision, sourceBindingRef: input.sourceBindingRef,
+        ...(ownership.job === undefined ? {} : { expectedJobAttempt: ownership.job.attempt }),
         stageResources: input.offer.reserve, maxPromptChars: input.offer.maxPromptChars,
         ...(sourceContext === undefined ? {} : { sourceContext }) }, signal);
     },
@@ -223,6 +244,10 @@ export function createCentralSkillExecution(options: Options): CentralLearningEx
         && grant.closedReason !== "hermes_review_reconciliation_required") {
         return { outcome: "closed_no_result", resultRefs: refs, sourceRefs,
           reason: "hermes_native_closed_failed_without_confirmed_proposal" };
+      }
+
+      if (grant.status === "closed" && job.state === "succeeded" && isUnsentSkillReviewReceipt(refs)) {
+        return { ...pending("hermes_original_review_not_sent"), sourceRefs };
       }
 
       if (grant.status === "closed" && job.state === "succeeded" && completeCosts

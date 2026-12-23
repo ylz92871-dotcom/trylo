@@ -1,14 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import {
-  dismissTeamRun,
-  getComposerSnapshot,
-  hasComposerDraft,
-  isTeamRunDismissed,
-  openComposerWithProfile,
-  setComposerDraft,
-  subscribeComposerDraft,
-} from './composer/composer-draft';
+import { TeamComposerSession } from './composer/composer-draft';
+import type { SubagentDrafts } from '../../components/chat/subagent-drafts';
 import { idleRowsFromProfiles, rosterAllowsNoWorker } from './composer/composer-store';
 import { TeamComposer } from './composer/TeamComposer';
 import { TeamIdle } from './composer/TeamIdle';
@@ -24,7 +17,8 @@ export interface TeamSurfaceProps {
   readonly personView?: ReactNode;
   readonly approvals?: ReactNode;
   readonly hostedApprovals?: readonly HostedApprovalIdentity[];
-  readonly memberDrafts?: Map<string, string>;
+  readonly memberDrafts?: SubagentDrafts;
+  readonly composer?: TeamComposerSession;
   readonly onMemberInput?: import('../../host-adapter/subagent-contract').SendSubagentInput;
   /** Null = no run yet → idle. */
   readonly run: TeamRun | null;
@@ -54,10 +48,11 @@ export interface TeamSurfaceProps {
 
 type TeamView = 'run' | 'idle' | 'composer';
 
-function initialView(run: TeamRun | null): TeamView {
+function initialView(run: TeamRun | null, composer: TeamComposerSession): TeamView {
+  const { draft, dismissedRunId } = composer.getSnapshot();
   if (run && isTeamRunActive(run)) return 'run';
-  if (hasComposerDraft()) return 'composer';
-  if (run && run.seats.length > 0 && !isTeamRunDismissed(run.id)) return 'run';
+  if (draft) return 'composer';
+  if (run && run.seats.length > 0 && run.id !== dismissedRunId) return 'run';
   return 'idle';
 }
 
@@ -65,27 +60,28 @@ function initialView(run: TeamRun | null): TeamView {
  * Team page shell (Foundation spec §10.2 / §10.5):
  *   - live run → run view (composer hidden while running, §11.5)
  *   - terminal run → stays in the run view with muted 「新团队」
- *   - no run → idle, or the composer when the singleton holds a draft
+ *   - no run → idle, or the composer when the conversation holds a draft
  *     (the draft survives CollaborationSwitch flips — Pitfall 18).
  */
 export function TeamSurface(props: TeamSurfaceProps): ReactElement {
   const { run, onSelectSeat } = props;
-  const { draft, launchError } = useSyncExternalStore(
-    subscribeComposerDraft,
-    getComposerSnapshot,
-    getComposerSnapshot,
+  const [composer] = useState(() => props.composer ?? new TeamComposerSession());
+  const { draft, launchError, launching, dismissedRunId } = useSyncExternalStore(
+    composer.subscribe,
+    composer.getSnapshot,
+    composer.getSnapshot,
   );
-  const [view, setView] = useState<TeamView>(() => initialView(run));
-  const [launching, setLaunching] = useState(false);
+  const [view, setView] = useState<TeamView>(() => initialView(run, composer));
 
   const isActiveRun = isTeamRunActive(run) && (run?.seats.length ?? 0) > 0;
-  const hasVisibleHistory = run !== null && run.seats.length > 0 && !isTeamRunDismissed(run.id);
+  const hasVisibleHistory = run !== null && run.seats.length > 0 && run.id !== dismissedRunId;
   const runId = run?.id;
   useEffect(() => {
     // A terminal history can arrive after this surface mounted from a saved
     // team preference. Treat it like initialView without replacing a draft.
-    if (isActiveRun || (hasVisibleHistory && !hasComposerDraft())) setView('run');
-  }, [isActiveRun, hasVisibleHistory, runId]);
+    if (isActiveRun || (hasVisibleHistory && !draft)) setView('run');
+    else if (draft) setView('composer');
+  }, [isActiveRun, hasVisibleHistory, runId, draft]);
   const hasRun = run !== null;
   useEffect(() => {
     if (!hasRun) setView((v) => (v === 'run' ? 'idle' : v));
@@ -122,7 +118,7 @@ export function TeamSurface(props: TeamSurfaceProps): ReactElement {
             {...(props.onStopRun ? { onStopRun: props.onStopRun } : {})}
             {...(props.onOpenPerson ? { onOpenPerson: props.onOpenPerson } : {})}
             onNewTeam={() => {
-              dismissTeamRun(run.id);
+              composer.dismiss(run.id);
               setView('idle');
             }}
           />
@@ -144,12 +140,9 @@ export function TeamSurface(props: TeamSurfaceProps): ReactElement {
             inFlight={launching}
             canOverwriteSaved={draft.profileId !== null}
             {...(launchError ? { errorText: launchError } : {})}
-            onChange={(next) => setComposerDraft(next)}
-            onStart={(goal) => {
-              setLaunching(true);
-              void Promise.resolve(props.onStartTeam?.(goal)).finally(() => {
-                setLaunching(false);
-              });
+            onChange={(next) => composer.edit(next)}
+            onStart={() => {
+              if (props.onStartTeam) void composer.launch(props.onStartTeam);
             }}
             onSaveAs={(name) => props.onSaveProfileAs?.(name)}
             onBackToIdle={() => setView('idle')}
@@ -174,7 +167,7 @@ export function TeamSurface(props: TeamSurfaceProps): ReactElement {
   const openFromProfiles = (profiles: readonly TeamProfile[], id: string): void => {
     const profile = profiles.find((p) => p.id === id);
     if (!profile) return;
-    openComposerWithProfile(profile, props.lastPrompt);
+    composer.open(profile, props.lastPrompt);
     setView('composer');
   };
 
@@ -189,17 +182,7 @@ export function TeamSurface(props: TeamSurfaceProps): ReactElement {
           onOpenComposer={(templateId) => openFromProfiles(props.templateProfiles ?? [], templateId)}
           onOpenProfile={(profileId) => openFromProfiles(props.customProfiles ?? [], profileId)}
           {...(props.onDeleteProfile ? { onDeleteProfile: props.onDeleteProfile } : {})}
-          {...(props.onSuggest
-            ? {
-              onSuggest: () => {
-                // App seeds the draft from the mapped template (PR-8);
-                // the surface then shows the composer. Still no spawn —
-                // the user edits and clicks 开始 themselves (§8.5).
-                props.onSuggest?.();
-                if (hasComposerDraft()) setView('composer');
-              },
-            }
-            : {})}
+          onSuggest={props.onSuggest}
           {...(props.canSuggest !== undefined ? { canSuggest: props.canSuggest } : {})}
           {...(props.lastPrompt ? { lastPrompt: props.lastPrompt } : {})}
         />

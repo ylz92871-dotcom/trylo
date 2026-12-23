@@ -44,11 +44,20 @@ import { applyCollaborationRuntime } from "./apply-collaboration-runtime.js";
 import { applyMethodExperience } from "./apply-method-experience.js";
 
 export function reduce(state: BoardState, command: BoardCommand): ReduceResult {
+  return reduceCommand(state, command, "live");
+}
+
+/** Only for commands already persisted in the Board log. */
+export function reduceRecordedCommand(state: BoardState, command: BoardCommand): ReduceResult {
+  return reduceCommand(state, command, "recorded");
+}
+
+function reduceCommand(state: BoardState, command: BoardCommand, origin: "live" | "recorded"): ReduceResult {
   if (wasApplied(state, command.commandId)) {
     return replayMethodCommand(state, command);
   }
 
-  const result = reduceNew(state, command);
+  const result = reduceNew(state, command, origin);
   const payloadHash = methodPayloadHash(command);
   if (!result.ok || payloadHash === undefined) return result;
 
@@ -56,7 +65,7 @@ export function reduce(state: BoardState, command: BoardCommand): ReduceResult {
     item.commandId === command.commandId ? { ...item, payloadHash } : item) } };
 }
 
-function reduceNew(state: BoardState, command: BoardCommand): ReduceResult {
+function reduceNew(state: BoardState, command: BoardCommand, origin: "live" | "recorded"): ReduceResult {
   switch (command.type) {
     case "record_method_experience": return applyMethodExperience(state, command);
     case "record_collaboration_runtime": return applyCollaborationRuntime(state, command);
@@ -122,7 +131,7 @@ function reduceNew(state: BoardState, command: BoardCommand): ReduceResult {
     case "record_method_feedback":
       return applyRecordMethodFeedback(state, command);
     case "set_method_retention":
-      return applySetMethodRetention(state, command);
+      return applySetMethodRetention(state, command, origin);
     default: {
       const _never: never = command;
       return fail(state, "unknown_command", JSON.stringify(_never));

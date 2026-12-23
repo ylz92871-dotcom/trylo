@@ -10,14 +10,17 @@ import { parseCheckerRunOutcome, parseCheckerRunRequest, runRequest, sameRunRequ
 
 export type CheckerRunReservation = { readonly ok: true; readonly claimed: true; readonly claim: CheckerRunClaim }
   | { readonly ok: true; readonly claimed: false; readonly previous?: CheckerRun;
-    readonly reason: "completed" | "waiting" | "turn_budget_exhausted" | "outcome_unknown" | "not_applicable" };
+    readonly reason: "completed" | "waiting" | "completion_slot_reserved" | "turn_budget_exhausted" | "outcome_unknown" | "not_applicable" };
+
+type CheckerReservationPolicy = { readonly reserveCompletion?: boolean };
 
 export type ClaimedCheckerResult = { readonly ok: true; readonly claimed: boolean; readonly run?: CheckerRun; readonly reason?: string } | CheckerFailure;
 
 type OwnerState = "alive" | "dead" | "unknown";
 
 /** Claim and quota are persisted together before the executor can see the input. */
-export async function reserveCheckerRun(options: CheckerEngineOptions, raw: CheckerRunRequest): Promise<CheckerRunReservation | CheckerFailure> {
+export async function reserveCheckerRun(options: CheckerEngineOptions, raw: CheckerRunRequest,
+  policy?: CheckerReservationPolicy): Promise<CheckerRunReservation | CheckerFailure> {
   const parsed = parseCheckerRunRequest(raw);
   if (!parsed.ok) return parsed;
 
@@ -56,7 +59,7 @@ export async function reserveCheckerRun(options: CheckerEngineOptions, raw: Chec
       return saved.ok ? { ok: true as const, claimed: false as const, reason: "outcome_unknown" as const, previous: recovered } : saved;
     }
 
-    return claimFreshRun(store, options, request, decoded.catalog);
+    return claimFreshRun(store, options, request, decoded.catalog, policy);
   });
 
   return "reason" in result && !result.ok ? failure(result.reason, result.detail) : result;
@@ -64,12 +67,12 @@ export async function reserveCheckerRun(options: CheckerEngineOptions, raw: Chec
 
 /** Completion replay never spends quota again; cancellation after claim consumes that reservation. */
 export async function runClaimedChecker(options: CheckerEngineOptions, request: CheckerRunRequest,
-  execute: () => Promise<CheckerOutcome>, signal?: AbortSignal): Promise<ClaimedCheckerResult> {
+  execute: () => Promise<CheckerOutcome>, signal?: AbortSignal, policy?: CheckerReservationPolicy): Promise<ClaimedCheckerResult> {
   if (options.collection() === "disabled") return { ok: true, claimed: false, reason: "collection_disabled" };
 
   if (signal?.aborted) return { ok: true, claimed: false, reason: "cancelled" };
 
-  const reservation = await reserveCheckerRun(options, request);
+  const reservation = await reserveCheckerRun(options, request, policy);
   if (!reservation.ok) return reservation;
 
   if (!reservation.claimed) return { ok: true, claimed: false, reason: reservation.reason,
@@ -108,7 +111,8 @@ export async function recoverCheckerRuns(options: CheckerEngineOptions) {
   return { ok: true as const, recovered };
 }
 
-async function claimFreshRun(store: BoardStore, options: CheckerEngineOptions, request: CheckerRunRequest, catalog: CheckerCatalog) {
+async function claimFreshRun(store: BoardStore, options: CheckerEngineOptions, request: CheckerRunRequest, catalog: CheckerCatalog,
+  policy?: CheckerReservationPolicy) {
   const version = catalog.versions.find(entry => entry.versionId === request.versionId);
   if (version === undefined || version.value.requirements.ref !== request.requirements.ref
     || version.value.requirements.digest !== request.requirements.digest || version.value.checker.applicability.scope !== request.scope) {
@@ -119,6 +123,10 @@ async function claimFreshRun(store: BoardStore, options: CheckerEngineOptions, r
 
   const turnClaims = catalog.runClaims.filter(claim => claim.scope === request.scope && claim.sessionId === request.sessionId && claim.turnId === request.turnId);
   if (turnClaims.length >= CHECKER_RUNS_PER_TURN) return { ok: true as const, claimed: false as const, reason: "turn_budget_exhausted" as const };
+  if (policy?.reserveCompletion === true && request.input.phase === "after_tool" && turnClaims.length === CHECKER_RUNS_PER_TURN - 1
+    && !turnClaims.some(claim => claim.input.phase === "before_completion")) {
+    return { ok: true as const, claimed: false as const, reason: "completion_slot_reserved" as const };
+  }
 
   const claim: CheckerRunClaim = { schemaVersion: 2, type: "checker_run_claim", ...request, ownerId: options.owner.id };
   const saved = await appendCheckerRecord(store, claim, new Date(options.now()).toISOString());

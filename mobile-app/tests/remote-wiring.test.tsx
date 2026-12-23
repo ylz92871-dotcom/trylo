@@ -253,6 +253,7 @@ beforeEach(() => {
   h.states = null;
   Object.assign(h.client, {
     isDemo: false,
+    requiresPairing: false,
     currentConfig: { deviceId: "pc", deviceName: "开发电脑" },
     initialize: vi.fn(async () => {}),
     getSnapshot: vi.fn(async () => clone(h.snapshot)),
@@ -602,7 +603,7 @@ test("team selection is explicit and members remain separate from assistant repl
   expect(h.client.sendChat).not.toHaveBeenCalled();
   await input("请完成移动端优化");
   await click("发送消息");
-  expect(h.client.sendChat).toHaveBeenCalledWith("请完成移动端优化", [], { surface: "code", teamProfileId: "team-profile" });
+  expect(h.client.sendChat).toHaveBeenCalledWith("请完成移动端优化", [], { surface: "code", teamProfileId: "team-profile", projectId: "p1", sessionId: "s1" });
   await click("成员1");
   const row = container.querySelector<HTMLButtonElement>(".rw-member-row")!;
   await act(async () => row.click());
@@ -655,4 +656,24 @@ test("a canonical resumed member updates the open detail without adding another 
   expect(container.textContent).toContain("续跑回复");
   expect(container.textContent).toContain("进行中");
   expect(container.querySelectorAll(".rw-member-row")).toHaveLength(0);
+});
+
+
+test.each(['code', 'work'] as const)('%s expired pairing preserves the draft and routes recovery to pairing', async surface => {
+  const onPair = vi.fn();
+  const onReconnect = vi.fn();
+  const state = snapshot();
+  state.sessions[0].surface = surface;
+  const props = { ...workbench(state).props, onPair, onReconnect };
+  await render(<RemoteWorkbench {...props} />);
+  await input('保留待发送草稿');
+  h.client.requiresPairing = true;
+  await render(<RemoteWorkbench {...props} state="offline" />);
+  expect(container.textContent).toContain('配对已失效，请重新连接电脑');
+  expect(container.textContent).toContain('需要重新配对');
+  expect(button('发送消息')?.disabled).toBe(true);
+  expect(draft()).toBe('保留待发送草稿');
+  await click('重新配对');
+  expect(onPair).toHaveBeenCalledTimes(1);
+  expect(onReconnect).not.toHaveBeenCalled();
 });

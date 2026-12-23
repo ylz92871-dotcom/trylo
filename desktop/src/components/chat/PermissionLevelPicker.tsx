@@ -1,285 +1,265 @@
-// Trylo Desktop — PermissionLevelPicker (P2, spec §3.2 / §7).
-//
-// A controlled, four-level permission chip shared by Code and Work
-// composers. PURE UI — it does not read any runtime, does not know
-// what `codeMode` is, does not write settings, does not decide
-// whether the next run is in flight. The parent owns the effective
-// level + the change handler; this component only renders and
-// routes user input.
-//
-// Invariants:
-//   - one chip on the action row, opens a 4-item menu;
-//   - the chip's label comes from the controlled `level`, NOT from
-//     anything the picker derives itself;
-//   - `pendingNextTurn` makes the chip visually append "下轮生效"
-//     without changing the controlled `level` value;
-//   - full keyboard support (ArrowUp/Down, Home/End, Enter, Space,
-//     Escape) + outside click + focus restore.
-//
-// The component is a button + listbox because the spec calls out
-// the wrong-ARIA risk for menu vs listbox when a single selection
-// is the only outcome.
-
+// Shared Code and Work control. The composer supplies the effective level and
+// applies changes to the active conversation.
 import {
-  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactElement,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Check,
+  ChevronDown,
   Eye,
+  Hand,
   ShieldAlert,
-  ShieldCheck,
-  Wrench,
   SlidersHorizontal,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import {
+  describeLevel,
   PERMISSION_LEVELS,
   type PermissionLevel,
-  type PermissionLevelDescriptor,
 } from '../../permission/permission-policy';
 import { usePresenceTransition } from '../../utils/use-presence-transition';
 
 const ICONS: Readonly<Record<PermissionLevel, LucideIcon>> = {
   read_only: Eye,
-  ask: ShieldAlert,
+  ask: Hand,
   workspace_write: Wrench,
-  unrestricted: ShieldCheck,
+  unrestricted: ShieldAlert,
 };
 
 export interface PermissionLevelPickerProps {
-  /** The currently-effective level (snapshot or live, parent's choice). */
   readonly level: PermissionLevel;
-  /** Where the effective value came from. Used to show "当前会话"/"设置默认"
-   *  in the menu. */
   readonly source: 'settings' | 'conversation';
-  /** True when a run is in flight AND the next turn will use a
-   *  different level. Renders "下轮生效" hint without changing the
-   *  controlled `level`. */
+  /** The selected permission will take effect once the current turn ends. */
   readonly pendingNextTurn?: boolean;
-  /** Disable all interaction (e.g. while the daemon is reconnecting). */
   readonly disabled?: boolean;
-  /** Called with the new level on user confirmation. The picker is
-   *  controlled: the parent decides whether to apply it now or
-   *  queue it for the next turn. */
   readonly onChange: (level: PermissionLevel) => void;
-  /** Optional aria-label override; defaults to a stable string. */
   readonly ariaLabel?: string;
+  /** Monotonic request counter: a `/permissions` command opens this picker once per bump. */
+  readonly openRequest?: number;
 }
 
-export function PermissionLevelPicker(
-  props: PermissionLevelPickerProps,
-): ReactElement {
+export function PermissionLevelPicker(props: PermissionLevelPickerProps): ReactElement {
   const [open, setOpen] = useState(false);
-  const menuPresence = usePresenceTransition(open, 110);
-  const [focusIndex, setFocusIndex] = useState<number>(() =>
-    Math.max(0, PERMISSION_LEVELS.findIndex((d) => d.value === props.level)),
-  );
+  const handledOpenRequest = useRef(props.openRequest ?? 0);
+  useEffect(() => {
+    const request = props.openRequest ?? 0;
+    if (request === handledOpenRequest.current) return;
+    handledOpenRequest.current = request;
+    if (!props.disabled) setOpen(true);
+  }, [props.openRequest, props.disabled]);
+  const presence = usePresenceTransition(open, 110);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  const labelId = useId();
+  const id = useId();
+  const current = describeLevel(props.level) ?? describeLevel('read_only');
 
-  const current = describeLevel(props.level);
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const popup = popupRef.current;
+    const trigger = triggerRef.current;
+    if (!popup || !trigger) return undefined;
 
-  const closeAndRestore = useCallback((): void => {
-    setOpen(false);
-    // restore focus to the trigger; matches the a11y contract the
-    // Run-workflow picker established.
-    triggerRef.current?.focus();
-  }, []);
+    const viewportInset = 8;
+    const gap = 8;
+    const place = (event?: Event): void => {
+      if (event?.target instanceof Node && popup.contains(event.target)) return;
+      const anchor = trigger.getBoundingClientRect();
+      const above = anchor.top - gap - viewportInset;
+      const below = window.innerHeight - anchor.bottom - gap - viewportInset;
+      const fitsAbove = popup.scrollHeight + popup.offsetHeight - popup.clientHeight <= above;
+      const opensBelow = !fitsAbove && below > above;
+      const left = Math.min(anchor.left, window.innerWidth - popup.offsetWidth - viewportInset);
+      popup.dataset.placement = opensBelow ? 'below' : 'above';
+      popup.style.left = `${Math.max(viewportInset, left)}px`;
+      popup.style.top = opensBelow ? `${anchor.bottom + gap}px` : '';
+      popup.style.bottom = opensBelow ? '' : `${window.innerHeight - anchor.top + gap}px`;
+      popup.style.maxHeight = `${Math.max(0, opensBelow ? below : above)}px`;
+    };
 
-  const onTriggerKey = useCallback(
-    (e: KeyboardEvent<HTMLButtonElement>): void => {
-      if (props.disabled) return;
-      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        setFocusIndex(
-          Math.max(0, PERMISSION_LEVELS.findIndex((d) => d.value === props.level)),
-        );
-        setOpen(true);
-      }
-    },
-    [props.disabled, props.level],
-  );
+    place();
+    listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
 
-  // Document-level handlers while the menu is open. Bound once per
-  // open transition (the deps do not include focusIndex; the keydown
-  // handler reads it from a ref so a stale closure can never dismiss
-  // a follow-up ArrowDown).
   useEffect(() => {
     if (!open) return undefined;
-    const onDown = (e: MouseEvent): void => {
-      const t = e.target as Node | null;
-      if (!t) return;
-      if (triggerRef.current?.contains(t)) return;
-      if (listRef.current?.contains(t)) return;
+    const onOutsidePointer = (event: PointerEvent): void => {
+      if (!(event.target instanceof Node)) return;
+      if (triggerRef.current?.contains(event.target) || popupRef.current?.contains(event.target)) return;
       setOpen(false);
     };
-    const onKey = (e: globalThis.KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-        return;
-      }
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setFocusIndex((i) => (i + 1) % PERMISSION_LEVELS.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setFocusIndex((i) => (i - 1 + PERMISSION_LEVELS.length) % PERMISSION_LEVELS.length);
-        return;
-      }
-      if (e.key === 'Home') {
-        e.preventDefault();
-        setFocusIndex(0);
-        return;
-      }
-      if (e.key === 'End') {
-        e.preventDefault();
-        setFocusIndex(PERMISSION_LEVELS.length - 1);
-        return;
-      }
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        const choice = PERMISSION_LEVELS[focusIndexRef.current];
-        if (choice) {
-          props.onChange(choice.value);
-          setOpen(false);
-          triggerRef.current?.focus();
-        }
-      }
-    };
-    const focusIndexRef = { current: focusIndex };
-    // Mirror focusIndex into a ref the document handler reads — keeps
-    // the listener single-bound for the menu's lifetime.
-    const mirror = (): void => {
-      focusIndexRef.current = focusIndex;
-    };
-    // Force the ref to update on every render — a fresh closure each
-    // render keeps the value live without re-binding the listener.
-    mirror();
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open, focusIndex, props]);
+    document.addEventListener('pointerdown', onOutsidePointer);
+    return () => document.removeEventListener('pointerdown', onOutsidePointer);
+  }, [open]);
 
-  const onSelect = useCallback(
-    (level: PermissionLevel): void => {
-      props.onChange(level);
-      closeAndRestore();
-    },
-    [props, closeAndRestore],
-  );
+  useEffect(() => {
+    if (props.disabled) setOpen(false);
+  }, [props.disabled]);
+
+  const closeAndRestore = (): void => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const select = (level: PermissionLevel): void => {
+    props.onChange(level);
+    closeAndRestore();
+  };
+
+  const onOptionKeyDown = (event: KeyboardEvent<HTMLLIElement>, index: number): void => {
+    const options = listRef.current?.children;
+    if (!options) return;
+
+    let nextIndex = index;
+    switch (event.key) {
+      case 'Tab':
+        // Resume the natural tab order from the trigger, outside the portal.
+        closeAndRestore();
+        return;
+      case 'Escape':
+        event.preventDefault();
+        event.stopPropagation();
+        closeAndRestore();
+        return;
+      case 'Enter':
+      case ' ':
+        event.preventDefault();
+        select(PERMISSION_LEVELS[index]!.value);
+        return;
+      case 'ArrowDown':
+        nextIndex = (index + 1) % options.length;
+        break;
+      case 'ArrowUp':
+        nextIndex = (index - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = options.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    (options[nextIndex] as HTMLElement | undefined)?.focus();
+  };
 
   return (
     <div className="permission-picker">
       <button
         ref={triggerRef}
         type="button"
-        className={
-          'permission-picker__trigger'
-          + (props.pendingNextTurn ? ' permission-picker__trigger--pending' : '')
-          + (props.disabled ? ' permission-picker__trigger--disabled' : '')
-          + ` permission-picker__trigger--${current.risk}`
-        }
-        onClick={() => {
-          if (props.disabled) return;
-          setOpen((v) => !v);
-        }}
-        onKeyDown={onTriggerKey}
+        className="permission-picker__trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={open ? labelId : undefined}
-        aria-label={
-          props.ariaLabel
-            ?? `Permission level: ${current.label}`
-        }
+        aria-controls={open ? id : undefined}
+        aria-label={props.ariaLabel ?? `Permission level: ${current.label}`}
+        aria-describedby={props.pendingNextTurn ? `${id}-pending` : undefined}
         disabled={props.disabled}
+        onClick={() => setOpen((value) => !value)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
       >
-        <SlidersHorizontal size={14} strokeWidth={1.65} aria-hidden="true" />
-        <span className="permission-picker__trigger-label">{current.value === 'workspace_write' ? '自动编辑' : current.label}</span>
-        {props.pendingNextTurn ? (
-          <span className="permission-picker__pending" aria-label="下轮生效">
-            下轮生效
-          </span>
-        ) : null}
-        <span aria-hidden="true" className="permission-picker__caret">▾</span>
+        <SlidersHorizontal size={14} strokeWidth={1.7} aria-hidden="true" />
+        <span className="permission-picker__trigger-label">{current.shortLabel}</span>
+        {props.pendingNextTurn && (
+          <span id={`${id}-pending`} className="permission-picker__pending">下轮生效</span>
+        )}
+        <ChevronDown size={12} strokeWidth={1.7} aria-hidden="true" className="permission-picker__caret" />
       </button>
-      {menuPresence.mounted ? (
-        <ul
-          ref={listRef}
-          id={labelId}
-          data-motion-state={menuPresence.state}
-          role={menuPresence.state === 'exiting' ? undefined : 'listbox'}
-          aria-label={menuPresence.state === 'exiting' ? undefined : '选择权限等级'}
-          aria-hidden={menuPresence.state === 'exiting' ? true : undefined}
-          className="permission-picker__menu"
-        >
-          {PERMISSION_LEVELS.map((d, i) => {
-            const Icon = ICONS[d.value];
-            const isCurrent = d.value === props.level;
-            const isFocused = i === focusIndex;
-            return (
-              <li
-                key={d.value}
-                role="option"
-                aria-selected={isCurrent}
-                className={
-                  'permission-picker__item'
-                  + (isCurrent ? ' permission-picker__item--current' : '')
-                  + (isFocused ? ' permission-picker__item--focus' : '')
-                  + ` permission-picker__item--${d.risk}`
-                }
-                onMouseEnter={() => setFocusIndex(i)}
-                onClick={() => onSelect(d.value)}
-              >
-                <span className="permission-picker__item-row">
-                  <Icon size={14} strokeWidth={2} aria-hidden="true" />
-                  <span className="permission-picker__item-label">{d.label}</span>
-                  {isCurrent ? (
-                    <span className="permission-picker__item-mark" aria-hidden="true">✓</span>
-                  ) : null}
-                </span>
-                <span className="permission-picker__item-desc">{d.description}</span>
-                {d.risk === 'high' ? (
-                  <span className="permission-picker__item-warn" role="note">
-                    高风险：可能执行任意命令或修改项目外文件
-                  </span>
-                ) : null}
-              </li>
-            );
-          })}
-          <li
-            role="presentation"
-            className="permission-picker__footer"
-            aria-hidden="true"
-          >
-            {props.source === 'conversation'
-              ? '当前会话覆盖设置默认'
-              : '来源：设置默认'}
-          </li>
-        </ul>
-      ) : null}
-    </div>
-  );
-}
 
-function describeLevel(level: PermissionLevel): PermissionLevelDescriptor {
-  // Defensive: the controlled value must be one of the four; we look
-  // it up directly so an unknown future level still falls back to
-  // the recommended default instead of throwing.
-  return (
-    PERMISSION_LEVELS.find((d) => d.value === level) ?? PERMISSION_LEVELS[0]!
+      {presence.mounted && createPortal(
+        <div
+          ref={popupRef}
+          className="permission-picker__menu"
+          data-motion-state={presence.state}
+          aria-hidden={!open || undefined}
+          onBlur={(event) => {
+            const target = event.relatedTarget;
+            if (target && target !== triggerRef.current && !event.currentTarget.contains(target)) {
+              setOpen(false);
+            }
+          }}
+        >
+          <div className="permission-picker__header">
+            <span id={`${id}-title`}>会话权限</span>
+            <span id={`${id}-source`} className="permission-picker__source">
+              {props.source === 'conversation' ? '会话单独设置' : '使用全局默认'}
+            </span>
+          </div>
+          <ul
+            ref={listRef}
+            id={id}
+            role="listbox"
+            aria-labelledby={`${id}-title`}
+            aria-describedby={`${id}-source`}
+            className="permission-picker__list"
+          >
+            {PERMISSION_LEVELS.map((level, index) => {
+              const Icon = ICONS[level.value];
+              const isCurrent = level.value === current.value;
+              const titleId = `${id}-${level.value}-title`;
+              const descriptionId = `${id}-${level.value}-description`;
+              return (
+                <li
+                  key={level.value}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={isCurrent}
+                  aria-labelledby={titleId}
+                  aria-describedby={descriptionId}
+                  className="permission-picker__item"
+                  onClick={() => select(level.value)}
+                  onKeyDown={(event) => onOptionKeyDown(event, index)}
+                >
+                  <Icon className="permission-picker__item-icon" size={16} strokeWidth={1.7} aria-hidden="true" />
+                  <div className="permission-picker__item-content">
+                    <span id={titleId} className="permission-picker__item-label">
+                      {level.shortLabel}
+                      {level.risk === 'recommended' && (
+                        <span className="permission-picker__recommendation">推荐</span>
+                      )}
+                    </span>
+                    <div id={descriptionId} className="permission-picker__item-desc">
+                      {level.description}
+                      {level.risk === 'high' && (
+                        <span className="permission-picker__item-warn">
+                          <span className="permission-picker__risk-label">高风险</span>
+                          <span>可能执行任意命令或修改项目外文件。</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {isCurrent && (
+                    <Check className="permission-picker__item-mark" size={16} strokeWidth={2} aria-hidden="true" />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>,
+        document.body,
+      )}
+    </div>
   );
 }

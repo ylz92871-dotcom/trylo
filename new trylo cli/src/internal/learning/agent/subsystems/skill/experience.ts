@@ -6,7 +6,8 @@ import { toolCallIndexByResult } from "../../../../protocol/tool-pairing.js";
 const MAX_SKILL_READ_CALL_ID_CHARS = 256;
 
 /** Hermes reviews visible conversation history. Tool exchanges remain causally paired. */
-export function skillExperience(transcript: Transcript, maxChars = 40_000): JsonObject {
+export function skillExperience(transcript: Transcript, maxChars = 40_000,
+  turns?: ReadonlyMap<number, string | undefined>): JsonObject {
   if (!Number.isSafeInteger(maxChars) || maxChars < 1024 || maxChars > 48_000) throw new Error("hermes_experience_budget_invalid");
 
   const calls = toolCallIndexByResult(transcript);
@@ -23,6 +24,9 @@ export function skillExperience(transcript: Transcript, maxChars = 40_000): Json
     } else if (item.kind === "tool_result") {
       const call = transcript[calls.get(index) ?? -1];
       if (call?.kind !== "tool_call" || call.name !== item.name) continue; // Never borrow a future or differently named call.
+
+      // A reused id cannot turn a failed earlier turn into a later load.
+      if (turns && (!turns.get(call.sequence) || turns.get(call.sequence) !== turns.get(item.sequence))) continue;
 
       const args = JSON.stringify(call.arguments);
 
@@ -75,19 +79,33 @@ export function skillExperience(transcript: Transcript, maxChars = 40_000): Json
     clipped = true;
   }
 
+  // Prefer the latest visible user input to bulky later tool results. Its
+  // transport role still does not authenticate a correction or permission.
+  let latestInput = messages.filter(item => item.role === "user").at(-1);
   while (JSON.stringify(result()).length > maxChars) {
-    if (messages.length > 0) {
-      messages = messages.slice(1);
+    if (messages.length > 1 || messages.length === 1 && messages[0] !== latestInput) {
+      messages.splice(messages[0] === latestInput ? 1 : 0, 1);
       omitted += 1;
     }
-    else if (skillReads.length > 0) {
+    else if (latestInput && typeof latestInput.text === "string" && latestInput.text.length > 64
+      && skillReads.length <= 1 && loaded.size <= 1) {
+      // Preserve a marked excerpt alongside the newest digest, accounting
+      // for JSON escaping in the same outer budget check.
+      latestInput = { ...latestInput, text: latestInput.text.slice(0, Math.ceil(latestInput.text.length / 2)), compacted: true };
+      messages = [latestInput];
+    }
+    else if (skillReads.length > 1 || skillReads.length > 0 && loaded.size <= 1) {
       skillReads.shift();
       omittedSkillReads += 1;
     }
     else {
       const oldest = loaded.values().next().value;
-      if (oldest === undefined) break;
-      loaded.delete(oldest);
+      if (oldest !== undefined) loaded.delete(oldest);
+      else if (messages.length === 1) {
+        messages.pop();
+        omitted += 1;
+      }
+      else break;
     }
     clipped = true;
   }

@@ -1,3 +1,4 @@
+import type { planOptions } from "./ark-plan.js";
 import { mediaApiUrl, type MediaConnection } from "./config.js";
 import { imageUrl, list, mediaJson, record, text, MediaFailure, type MediaHttp } from "./http.js";
 
@@ -5,12 +6,12 @@ export type VideoProgress = { readonly status: "pending" | "running" | "succeede
   readonly taskId: string; readonly url?: string };
 
 export async function createVideo(http: MediaHttp, connection: MediaConnection,
-  input: { readonly prompt: string; readonly size?: string; readonly seconds?: number }, signal: AbortSignal): Promise<string> {
+  input: { readonly prompt: string; readonly size?: string; readonly seconds?: number; readonly plan?: Awaited<ReturnType<typeof planOptions>> }, signal: AbortSignal): Promise<string> {
   const size = input.size ? { size: input.size } : {}, duration = input.seconds === undefined ? {} : { duration: input.seconds };
   let data: Record<string, unknown>;
-  if (connection.protocol === "ark-video") {
+  if (connection.protocol === "ark-video" || connection.protocol === "ark-agent-plan") {
     data = await mediaJson(http, mediaApiUrl(connection, "contents/generations/tasks"), connection, signal,
-      { model: connection.model, content: [{ type: "text", text: input.prompt }], ...duration,
+      { model: connection.model, content: [{ type: "text", text: input.prompt }, ...(input.plan?.images ?? [])], ...duration, ...input.plan?.options,
         ...(input.size ? { resolution: input.size } : {}) });
   } else if (connection.protocol === "dashscope-video") {
     data = await mediaJson(http, mediaApiUrl(connection, "services/aigc/video-generation/video-synthesis"), connection, signal,
@@ -26,11 +27,11 @@ export async function createVideo(http: MediaHttp, connection: MediaConnection,
 }
 
 export async function getVideo(http: MediaHttp, connection: MediaConnection, taskId: string, signal: AbortSignal): Promise<VideoProgress> {
-  const suffix = connection.protocol === "ark-video" ? "contents/generations/tasks/" : connection.protocol === "dashscope-video" ? "tasks/" : "predictions/";
+  const suffix = connection.protocol === "ark-video" || connection.protocol === "ark-agent-plan" ? "contents/generations/tasks/" : connection.protocol === "dashscope-video" ? "tasks/" : "predictions/";
   const data = await mediaJson(http, mediaApiUrl(connection, suffix + encodeURIComponent(taskId)), connection, signal);
   const output = record(data.output);
   const raw = (text(data.status) ?? text(output.task_status) ?? "").toLowerCase();
-  const status = ["succeeded", "completed"].includes(raw) ? "succeeded" : raw === "failed" ? "failed"
+  const status = ["succeeded", "completed"].includes(raw) ? "succeeded" : raw === "failed" || raw === "expired" ? "failed"
     : ["cancelled", "canceled"].includes(raw) ? "cancelled" : ["pending", "queued", "starting"].includes(raw) ? "pending"
       : ["running", "processing", "in_progress"].includes(raw) ? "running" : undefined;
   if (!status) throw new MediaFailure("unknown_media_task_status");

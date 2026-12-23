@@ -96,9 +96,7 @@ describe('read tools auto-allow at every level (§6.5 snapshot/console/network �
     ['browser_find', { text: 'error' }],
     ['browser_wait_for', { time: 2 }],
     ['browser_take_screenshot', { scale: 'css' }],
-    ['browser_hover', { element: 'header logo', target: 'img' }],
     ['browser_resize', { width: 1280, height: 720 }],
-    ['browser_close', {}],
     ['browser_navigate_back', {}],
   ];
 
@@ -235,12 +233,12 @@ describe('navigate × permission level (§6.5: 首次访问新域审批，域内
       { allowedOrigins: ['https://inside.example.com'] },
     );
     expect(outside.behavior).toBe('prompt');
-    // A 完全自动下 outside 也放行
+    // An explicit origin list applies in every permission mode.
     expect(
       classifyPlaywrightTool(ctx('browser_navigate', { url: 'https://outside.example.com/' }, 'unrestricted'), {
         allowedOrigins: ['https://inside.example.com'],
       }).behavior,
-    ).toBe('auto_allow');
+    ).toBe('prompt');
   });
 
   it('tabs: list/select are reads, a blank new tab is automatic, close is a prompt except in unrestricted', () => {
@@ -368,13 +366,13 @@ describe('input hardening (§14.2: 未知值、缺字段、类型错误、超大
 });
 
 describe('safe preview (§6.2: 不展示键入文本/表单值/脚本)', () => {
-  it('navigate preview shows origin+path but strips the query string', () => {
+  it('navigation preview displays only the origin', () => {
     const preview = buildPlaywrightApprovalPreview(
       ctx('browser_navigate', { url: 'https://shop.example.com/cart?session=SECRET#pay' }),
       '需审批',
     );
     expect(preview.kind).toBe('summary');
-    expect(preview.target).toContain('https://shop.example.com/cart');
+    expect(preview.target).toBe('https://shop.example.com');
     expect(JSON.stringify(preview)).not.toContain('SECRET');
   });
 

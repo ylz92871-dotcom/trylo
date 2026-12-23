@@ -58,6 +58,10 @@ export type LspRegistryOptions = {
   readonly onReleased?: (serverName: string) => void;
 };
 
+type PooledConnection =
+  | { readonly phase: "active"; readonly port: LanguageServerPort }
+  | { readonly phase: "closing"; readonly closed: Promise<void> };
+
 /**
  * The pool. One instance per process, owned by whoever wired the CLI — not a
  * module-level singleton, because the thing that has to be true is "exactly one
@@ -69,7 +73,7 @@ export type LspRegistryOptions = {
  * not get two.
  */
 export class LanguageServerPool implements LanguageServerRegistry {
-  private readonly connections = new Map<string, LanguageServerPort>();
+  private readonly connections = new Map<string, PooledConnection>();
 
   constructor(private readonly options: LspRegistryOptions) {}
 
@@ -169,9 +173,11 @@ export class LanguageServerPool implements LanguageServerRegistry {
     }
 
     const key = connectionKey(resolved.spec.serverName, workspaceRoot);
+    const retiring = this.connections.get(key);
+    if (retiring?.phase === "closing") await retiring.closed;
     const existing = this.connections.get(key);
-    if (existing !== undefined) {
-      return { ok: true, port: existing };
+    if (existing?.phase === "active") {
+      return { ok: true, port: existing.port };
     }
 
     if (this.connections.size >= (this.options.limits ?? DEFAULT_LSP_LIMITS).maxServers) {
@@ -198,16 +204,26 @@ export class LanguageServerPool implements LanguageServerRegistry {
     });
     // Ceilings belong to the pool, not to each caller: every consumer of this
     // connection — the tool today, anyone tomorrow — shares one enforcement.
-    const limited = withQueryLimits(port, this.options.limits ?? DEFAULT_LSP_LIMITS);
-
-    this.connections.set(key, limited);
+    const limited = withQueryLimits(port, this.options.limits ?? DEFAULT_LSP_LIMITS, closing => {
+      if (this.connections.get(key) !== entry) return;
+      const retiring: PooledConnection = {
+        phase: "closing",
+        closed: this.closeConnection(key, () => closing).then(() => {
+          if (this.connections.get(key) === retiring) this.connections.delete(key);
+        }),
+      };
+      this.connections.set(key, retiring);
+    });
+    const entry: PooledConnection = { phase: "active", port: limited };
+    this.connections.set(key, entry);
 
     return { ok: true, port: limited };
   }
 
   /** Running servers, for `doctor` and for the cost report. */
   running(): ReadonlyArray<string> {
-    return [...this.connections.entries()].filter(([, port]) => port.isRunning()).map(([key]) => key);
+    return [...this.connections.entries()]
+      .filter(([, entry]) => entry.phase === "active" && entry.port.isRunning()).map(([key]) => key);
   }
 
   /** Release everything. The owner calls this at session end, not module unload. */
@@ -216,16 +232,18 @@ export class LanguageServerPool implements LanguageServerRegistry {
 
     this.connections.clear();
 
-    for (const [key, port] of entries) {
-      try {
-        await port.close();
-      } catch (error) {
-        // Teardown of every remaining server still happens; one stubborn
-        // connection must not strand the others as child processes.
-        this.options.deps.log({ serverName: key, phase: "closed", detail: error instanceof Error ? error.message : String(error) });
-      }
-      this.options.onReleased?.(key);
+    await Promise.all(entries.map(([key, entry]) => entry.phase === "closing"
+      ? entry.closed : this.closeConnection(key, () => entry.port.close())));
+  }
+
+  private async closeConnection(key: string, close: () => Promise<void>): Promise<void> {
+    try {
+      await close();
+    } catch (error) {
+      // Every other connection still reaches teardown if one close fails.
+      this.options.deps.log({ serverName: key, phase: "closed", detail: error instanceof Error ? error.message : String(error) });
     }
+    this.options.onReleased?.(key);
   }
 }
 

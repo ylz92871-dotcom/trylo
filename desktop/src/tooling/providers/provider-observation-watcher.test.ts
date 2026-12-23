@@ -165,7 +165,7 @@ describe('observe/verify over the event stream', () => {
         t.appClass === 'browser'
           ? { confidence: 'exact', reason: 'x' }
           : { confidence: 'no', reason: 'no' },
-      capabilities: () => [],
+      capabilities: () => new BrowserCdpProvider().capabilities(),
       observe: async () => ({
         providerId: 'broken',
         matched: true,
@@ -184,7 +184,7 @@ describe('observe/verify over the event stream', () => {
     const outcome = await watcher.ingest([toolResult('tu-9', 'text')], 'conv-1')
     // Observation + routing survive; the failed verification is contained.
     expect(outcome.observation?.providerId).toBe('broken')
-    expect(outcome.routings).toHaveLength(0)
+    expect(outcome.routings).toHaveLength(1)
     expect(outcome.verifications).toHaveLength(0)
     expect(watcher.recentEvidence()).toHaveLength(0)
   })

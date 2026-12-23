@@ -5,12 +5,23 @@ import { keysAre, recordOf } from "../domain/evolution/parse.js";
 import { toolLearningParentFromBoard } from "./learning-parent.js";
 import { pipelineFailure } from "./pipeline-assets.js";
 
-/** Model-facing parent references become canonical full-source requests exactly once.
- * Never overwrite a supplied mismatch or resolve a version omitted from the model's context. */
+/** Bind model-facing requests to the current job and resolve exact offered parent source. */
 export function normalizeToolPlanningDecision(raw: unknown, context: ToolLearningContext, state: BoardState) {
-  if (!recordOf(raw) || raw.action !== "improve" || !recordOf(raw.request) || !recordOf(raw.request.prior)) return { ok: true as const, value: raw };
+  if (!recordOf(raw) || !recordOf(raw.request)
+    || (raw.action !== "create" && raw.action !== "improve" && raw.action !== "compose")) return { ok: true as const, value: raw };
 
+  const { scope, capability } = context.plan;
+  if (Object.hasOwn(raw.request, "scope") && raw.request.scope !== scope) {
+    return pipelineFailure("planning_request_scope_mismatch", "request.scope must match the selected job scope. Omit the field to use the job scope.");
+  }
+  if (Object.hasOwn(raw.request, "capability") && raw.request.capability !== capability) {
+    return pipelineFailure("planning_request_capability_mismatch", "request.capability must match the selected job capability. Omit the field to use the job capability.");
+  }
+
+  const request = { ...raw.request, scope, capability };
   const prior = raw.request.prior;
+  if (raw.action !== "improve" || !recordOf(prior)) return { ok: true as const, value: { ...raw, request } };
+
   if (!keysAre(prior, ["versionId"], ["source", "sourceHash"]) || typeof prior.versionId !== "string") return pipelineFailure("planning_parent_mismatch", "improvement requires an exact archived parent reference");
 
   const offered = context.priorVersions.find(item => item.versionId === prior.versionId);
@@ -26,5 +37,5 @@ export function normalizeToolPlanningDecision(raw: unknown, context: ToolLearnin
   if (offeredHash !== sourceHash || (prior.sourceHash !== undefined && prior.sourceHash !== sourceHash)
     || (prior.source !== undefined && prior.source !== source)) return pipelineFailure("planning_parent_mismatch", "a supplied source/hash or offered immutable parent no longer matches");
 
-  return { ok: true as const, value: { ...raw, request: { ...raw.request, prior: { versionId: prior.versionId, source } } } };
+  return { ok: true as const, value: { ...raw, request: { ...request, prior: { versionId: prior.versionId, source } } } };
 }

@@ -267,12 +267,28 @@ test("prompt exposure and peer claims cannot become adoption; actual operation r
   assert.equal((await service.observe({ ...base, kind: "outcome", factId: "checked-negative", adoptionIds: ["adopted"], episodeIds: [],
     metrics: { delivery: "failed", reworkCount: 1 }, source: "external_checker", evidenceRefs: ["checker:actual-failure"] })).ok, true);
   assert.deepEqual(await service.prepareActions(context, "member", 3000), { kind: "skip", reason: "negative_outcome" });
+  const otherSetting = await service.prepareActions({ ...context, taskId: "parallel-task", coordinationMode: "parallel" }, "member", 3000);
+  assert.equal(otherSetting.kind, "selected");
   const learned = await service.invoke(invocation);
   assert.ok(learned.ok);
   const refined = await selected(service);
   assert.notEqual(refined.versionId, selection.versionId);
   const child = h.state().assets.find(a => a.versionId === refined.versionId);
   assert.equal(child?.parentVersionId, selection.versionId);
+});
+
+test("withdrawing the most recent V2 trial does not restore the earlier superseded version", async () => {
+  const h = memory(), model = analyst(), service = createCollaborationSubsystemV2({ board: h.board, analyzer: model.analyzer, now: () => NOW });
+  await service.observe(event());
+  await service.invoke(invocation);
+  const old = await selected(service);
+  await service.observe(event("replacement-observation"));
+  await service.invoke(invocation);
+  const revision = await selected(service);
+  assert.notEqual(revision.versionId, old.versionId);
+  assert.ok((await h.board.apply({ type: "tombstone", entityId: revision.versionId, entityType: "asset",
+    issuedAt: NOW, commandId: "withdraw:latest", reason: "Retire this practice." })).ok);
+  assert.equal((await service.prepareActions(context, "member", 3000)).kind, "skip");
 });
 
 test("corrections suspend the issue family, require scoped restoration and survive new versions", async () => {

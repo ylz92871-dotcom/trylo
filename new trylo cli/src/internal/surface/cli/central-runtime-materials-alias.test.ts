@@ -105,6 +105,28 @@ test("two real Windows case callers read only witnessed legacy IDs or explicit s
   assert.equal(readdirSync(sessionsDir(f.ctx.homeDir, f.ctx.env)).some(name => name.endsWith(".lock")), false);
 });
 
+test("addressed reads keep a sibling root witness for a legacy ID without making unrelated headers mandatory for known IDs", { skip: path.sep !== "\\" }, async t => {
+  const f = fixture(t), native = realpathSync.native(f.workspace);
+  const alias = native.replace("MixedWorkspace", "mIxEdWoRkSpAcE");
+  const identity = await resolveCentralRuntimeWorkspaceIdentity({ ...f.ctx, cwd: native }, native, { allowBudgetLookup: false });
+  assert.ok(identity.ok);
+  const ctx = { ...f.ctx, cwd: identity.value.workspaceRoot, workspaceIdentity: identity.value };
+  const id = workspaceIdentity(alias);
+  assert.ok(!identity.value.compatibleWorkspaceIds.includes(id));
+
+  const source = createCentralRuntimeMaterials({ ctx, workspaceId: identity.value.workspaceId, enabled: () => true });
+  const legacy = await f.journal("legacy-report", id, "Public historical requirement.");
+  const read = (sessionId: string) => source.read(ctx.cwd, [sessionContentAddress({ sessionId, journalSequence: 2 })], 4096, signal);
+  await assert.rejects(read(legacy.id), /scope/u);
+  const rooted = await f.journal("root-witness", id, "Witnessed original requirement.", alias);
+  assert.equal(JSON.parse((await read(legacy.id))[0]!.text).text, legacy.text);
+
+  const bad = await f.journal("unrelated-header", identity.value.workspaceId, "Other session");
+  writeFileSync(bad.filename, "invalid-header\n");
+  assert.equal(JSON.parse((await read(rooted.id))[0]!.text).text, rooted.text);
+  await assert.rejects(read(bad.id), /session_header_invalid/u);
+});
+
 test("the original session reader accepts only host-verified cross-task IDs and retains each source's original coverage", { skip: path.sep !== "\\" }, async t => {
   const f = fixture(t), native = realpathSync.native(f.workspace), caller = native.toLowerCase();
   const identity = await resolveCentralRuntimeWorkspaceIdentity({ ...f.ctx, cwd: caller }, caller, { allowBudgetLookup: false });

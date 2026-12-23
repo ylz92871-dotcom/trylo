@@ -92,7 +92,8 @@ export function readSessionPublicTurnMaterial(input: Pick<SessionContentInput, "
 
   if (page.value.ref !== ref || page.value.contentHash !== address.sourceHash) return { ok: false, reason: "content_material_conflict" };
 
-  return { ok: true, value: { ref, sessionId: input.sessionId, journalSequence: through, sourceHash: page.value.contentHash,
+  return { ok: true, publicTurnRecords: records.map(row => ({ ref: row.ref, ...row.coordinate, origin: row.origin, sourceHash: row.sourceHash })),
+    value: { ref, sessionId: input.sessionId, journalSequence: through, sourceHash: page.value.contentHash,
     start: page.value.start, end: page.value.end, totalChars: page.value.totalChars, text: page.value.text,
     origin: "execution_result", originalScope: input.scope, sourceRecordType: "public_turn_collection", coordinate: page.value.coordinate } };
 }

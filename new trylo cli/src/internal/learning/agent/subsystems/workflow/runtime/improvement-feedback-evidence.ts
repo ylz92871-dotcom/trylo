@@ -2,6 +2,8 @@ import type { WorkflowImprovementFeedback, WorkflowImprovementEvidence } from ".
 import { parseWorkflowImprovementEvidence } from "../improvement/index.js";
 import { workflowImprovementRecordId } from "./improvement-identities.js";
 import { contentHashOf } from "../../../../control/hash.js";
+import { workflowAssessmentChanges } from "../improvement/assessments.js";
+import { pairedWorkflowObservation } from "../improvement/reputation.js";
 
 function feedbackSummary(item: WorkflowImprovementFeedback, observation: string): string {
   const proof = item.processEvidence;
@@ -28,9 +30,33 @@ function feedbackSummary(item: WorkflowImprovementFeedback, observation: string)
     selfReportedExplanation: item.explanation.slice(0, 512), explanationAbbreviated: item.explanation.length > 512 });
 }
 
+/** Preserve the latest observation plus a counterexample of each kind before
+ * filling the remaining context with recent records in Board order. */
+export function workflowFeedbackWindow(feedback: readonly WorkflowImprovementFeedback[], limit = 16) {
+  const capacity = Math.min(limit, 16);
+  if (capacity <= 0) return [];
+  const { retired } = workflowAssessmentChanges(feedback);
+  const current = feedback.filter(item => !retired.has(item.feedbackId));
+  if (current.length <= capacity) return current;
+
+  const recent = [...current].reverse();
+  const picked = new Set([recent[0]!]);
+  const correction = recent.find(item => item.userAssessment?.judgment === "harmed");
+  const failed = recent.find(item => item.quality === "failed");
+  const regression = recent.find(item => pairedWorkflowObservation(item) === "regression");
+  const gain = recent.find(item => pairedWorkflowObservation(item) === "gain");
+  const checked = recent.find(item => item.quality === "passed" && item.processEvidence?.kind === "complete");
+  for (const item of [correction, failed, regression, gain, checked, ...recent]) {
+    if (picked.size >= capacity) break;
+    if (item !== undefined) picked.add(item);
+  }
+
+  return current.filter(item => picked.has(item));
+}
+
 /** Board feedback is a distinct observation with its real task context, never a fabricated tool receipt. */
 export function projectWorkflowImprovementFeedback(feedback: readonly WorkflowImprovementFeedback[], limit = 16) {
-  const evidence: WorkflowImprovementEvidence[] = feedback.slice(-Math.min(limit, 16)).map(item => {
+  const evidence: WorkflowImprovementEvidence[] = workflowFeedbackWindow(feedback, limit).map(item => {
     const kind: WorkflowImprovementEvidence["kind"] = item.userAssessment?.judgment === "harmed" ? "user_correction"
       : item.quality === "failed" ? "quality_failure" : "context";
     return { ref: item.feedbackId, kind, executionId: item.executionId,

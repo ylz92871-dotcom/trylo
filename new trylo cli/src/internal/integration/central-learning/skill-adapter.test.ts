@@ -113,6 +113,51 @@ test("the skill execution adapter rejects a substituted grant before invoking it
   assert.equal(JSON.stringify(f.state()), before);
 });
 
+test("an unsent skill review prepares a new stage on the same claimable grant", async () => {
+  const f = await fixture();
+  const yielded = await f.coordination.run({ issueId: f.input.issueId, expectedGrantId: f.input.grantId,
+    expectedIssueRevision: f.input.expectedIssueRevision, signal: signal(),
+    worker: async () => skillReviewWorkResult({ status: "skipped", reasonCode: "SINGLE_FLIGHT" }) });
+
+  assert.ok(yielded.ok && yielded.result?.kind === "yielded", JSON.stringify(yielded));
+  const observation = await f.adapter.observe(f.input, signal());
+  assert.equal(observation.outcome, "pending");
+  const prepared = await f.adapter.prepare({ issueId: f.input.issueId, authorizedAllowance: f.allowance }, signal());
+
+  assert.ok(prepared.status === "ready");
+  assert.equal(prepared.source.grantId, f.input.grantId);
+  assert.equal(prepared.source.sourceBindingRef, f.input.sourceBindingRef);
+  assert.equal(prepared.source.domainStage?.kind, "continuation");
+  assert.notEqual(prepared.stageRef, f.input.stageRef);
+
+  const previous = await f.adapter.dispatch({ ...f.input, expectedIssueRevision: f.state().learningIssues![0]!.revision }, signal());
+  assert.deepEqual(previous, { ok: false, reason: "hermes_managed_source_changed" });
+  assert.equal(f.invoked(), 0);
+});
+
+test("a historically closed busy review stays unqualified and can be explicitly refocused", async () => {
+  const f = await fixture();
+  const closed = await f.coordination.run({ issueId: f.input.issueId, expectedGrantId: f.input.grantId,
+    expectedIssueRevision: f.input.expectedIssueRevision, signal: signal(),
+    worker: async () => ({ kind: "completed", resultRefs: ["hermes-review:skipped:SINGLE_FLIGHT"] }) });
+
+  assert.ok(closed.ok);
+  const observation = await f.adapter.observe(f.input, signal());
+  assert.equal(observation.outcome, "pending");
+  assert.equal(observation.reason, "hermes_original_review_not_sent");
+  assert.equal((await f.adapter.prepare({ issueId: f.input.issueId, authorizedAllowance: f.allowance }, signal())).status, "terminal");
+
+  const old = JSON.stringify(f.state().centralLearningGrants![0]);
+  const issue = f.state().learningIssues![0]!;
+  await f.act({ kind: "decide", issueId: issue.issueId, expectedRevision: issue.revision,
+    decision: "focused_learning", reason: "The original native review was busy and did not run", sourceRefs: ["journal:one"] });
+  const retry = await f.adapter.prepare({ issueId: issue.issueId, authorizedAllowance: f.allowance }, signal());
+
+  assert.ok(retry.status === "ready");
+  assert.notEqual(retry.source.grantId, f.input.grantId);
+  assert.equal(JSON.stringify(f.state().centralLearningGrants![0]), old);
+});
+
 test("a generic completed job is not a qualified Hermes proposal", async () => {
   const f = await fixture();
   const result = await f.coordination.run({ issueId: f.input.issueId, expectedGrantId: f.input.grantId,

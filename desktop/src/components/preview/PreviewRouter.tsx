@@ -14,7 +14,7 @@
 // To add a format: extend `previewKindFor`, add `XxxPreview.tsx`,
 // add one branch below (lazy if the vendor lib is heavy).
 
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import { Suspense, lazy } from 'react';
 import { previewKindFor, type PreviewKind } from './previewKind';
 import { sourceLanguageFor } from '../../preview/languages';
@@ -26,11 +26,24 @@ import { TextPreview } from './TextPreview';
 import { LazyCodePreview } from './LazyCodePreview';
 import { DxfPreview } from './DxfPreview';
 import { MediaPreview } from './MediaPreview';
+import { PreviewFailure } from './PreviewFailure';
+import { useStablePreviewFile } from '../../preview/use-stable-preview-file';
+import { PreviewRecoveryBoundary } from '../../preview/preview-recovery-boundary';
 
 const PdfPreview = lazy(() =>
   import('./PdfPreview').then((m) => ({ default: m.PdfPreview })),
 );
-const OfficePreview = lazy(() => import('./OfficePreview').then((m) => ({ default: m.OfficePreview })));
+interface OfficePreviewBridgeProps {
+  readonly path: string;
+  readonly allowedRoot?: string;
+  readonly kind: 'docx' | 'xlsx' | 'pptx' | 'office';
+}
+
+const OfficePreview = lazy(() =>
+  import('./OfficePreview').then((m) => ({
+    default: m.OfficePreview as ComponentType<OfficePreviewBridgeProps>,
+  })),
+);
 const ModelPreview = lazy(() =>
   import('./ModelPreview').then((m) => ({ default: m.ModelPreview })),
 );
@@ -59,6 +72,13 @@ export interface PreviewRouterProps {
 
 export function PreviewRouter(props: PreviewRouterProps): ReactElement {
   const kind = props.resolvedKind ?? previewKindFor(props.path);
+  const liveFile = kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'office'
+    || kind === 'model3d' || kind === 'audio' || kind === 'video';
+  const file = useStablePreviewFile(props.path, props.allowedRoot, liveFile && !!props.allowedRoot);
+  if (file.status === 'waiting') return <div className="preview__empty" role="status">正在等待文件写入完成…</div>;
+  if (file.status === 'error') return <PreviewFailure error={file.message}>
+    <button type="button" onClick={file.retry}>重试读取文件</button>
+  </PreviewFailure>;
   switch (kind) {
     case 'notebook': return <Suspense fallback={lazyFallback()}><NotebookPreview key={props.path} {...props} /></Suspense>;
     case 'font': return <Suspense fallback={lazyFallback()}><FontPreview key={props.path} path={props.path} allowedRoot={props.allowedRoot} /></Suspense>;
@@ -76,7 +96,9 @@ export function PreviewRouter(props: PreviewRouterProps): ReactElement {
       return <ImagePreview key={props.path} path={props.path} allowedRoot={props.allowedRoot} />;
     case 'audio':
     case 'video':
-      return <MediaPreview key={props.path} path={props.path} allowedRoot={props.allowedRoot} kind={kind} />;
+      return <PreviewRecoveryBoundary key={file.version} onRetry={file.retry}>
+        <MediaPreview path={props.path} allowedRoot={props.allowedRoot} kind={kind} />
+      </PreviewRecoveryBoundary>;
     case 'dxf':
       return <DxfPreview content={props.content} />;
     case 'gerber':
@@ -96,16 +118,24 @@ export function PreviewRouter(props: PreviewRouterProps): ReactElement {
     case 'pptx':
     case 'office':
       return (
-        <Suspense fallback={lazyFallback()}>
-          <OfficePreview key={props.path} path={props.path} allowedRoot={props.allowedRoot} kind={previewKindFor(props.path) as 'docx' | 'xlsx' | 'pptx' | 'office'} />
-        </Suspense>
+        <PreviewRecoveryBoundary key={file.version} onRetry={file.retry}>
+          <Suspense fallback={lazyFallback()}>
+            <OfficePreview
+              path={props.path}
+              allowedRoot={props.allowedRoot}
+              kind={previewKindFor(props.path) as 'docx' | 'xlsx' | 'pptx' | 'office'}
+            />
+          </Suspense>
+        </PreviewRecoveryBoundary>
       );
     case 'unsupported': return <div className="preview__empty">此格式暂不支持应用内预览。请使用右上角的外部打开或文件夹操作查看原文件。</div>;
     case 'model3d':
       return (
-        <Suspense fallback={lazyFallback()}>
-          <ModelPreview path={props.path} allowedRoot={props.allowedRoot} />
-        </Suspense>
+        <PreviewRecoveryBoundary key={file.version} onRetry={file.retry}>
+          <Suspense fallback={lazyFallback()}>
+            <ModelPreview path={props.path} allowedRoot={props.allowedRoot} />
+          </Suspense>
+        </PreviewRecoveryBoundary>
       );
     case 'code':
       if (props.content.includes('\u0000')) return <div className="preview__empty">此文件包含二进制内容，请使用外部应用打开。</div>;

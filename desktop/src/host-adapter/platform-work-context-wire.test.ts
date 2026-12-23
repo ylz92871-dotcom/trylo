@@ -10,6 +10,7 @@ import type { ProcessService } from './process-service'
 import { settingsDefaults } from '../settings/settings-store'
 import { contextModelKey } from '../settings/context-window'
 import { settingsForCodeRun } from '../runtime/conversation-run-supervisor'
+import { resetCliRuntimeResolution, setCliRuntimeResolution } from '../runtime/cli-runtime-resolution'
 import { sendWorkChat } from '../work-chat/work-chat-adapter'
 import { platformModelConnection } from '../account/platform-models'
 import { CodePermissionRegistry } from '../runtime/code-permission-registry'
@@ -54,7 +55,7 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
   vi.mocked(platformModelConnection).mockResolvedValue({
     apiHost: `http://127.0.0.1:${address.port}/v1`,
     apiKey: 'synthetic-model-capability',
-    apiModel: 'Qwen3.8-Flash-Next',
+    apiModel: 'GLM-5.3-Flash',
     providerId: 'openai-compatible',
     apiFormat: 'openai',
     modelContextWindow: 262144,
@@ -72,10 +73,15 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
     onChange() {},
     permissions: new CodePermissionRegistry({ onChange() {}, send: async () => true }),
   })
+  setCliRuntimeResolution({
+    cliScript: resolve('../new trylo cli/dist/cmd/trylo/main.js'),
+    cliSource: 'dev-checkout',
+    nodeProgram: process.execPath,
+    nodeSource: 'env',
+  })
   const settings = {
     ...settingsDefaults,
-    cliPath: resolve('../new trylo cli/dist/cmd/trylo/main.js'),
-    poolModel: 'Qwen3.8-Flash-Next',
+    poolModel: 'GLM-5.3-Flash',
     apiKey: 'private-key-must-stay-private',
     reasoningEffort: 'high' as const,
   }
@@ -83,7 +89,7 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
   const configured = {
     ...settings,
     modelContextPreferences: { [key]: { window: 400000 } },
-    modelReasoningPreferences: { [key]: 'low' as const },
+    modelReasoningPreferences: { [key]: 'medium' as const },
   }
   let finish!: () => void
   const terminal = new Promise<void>((done) => {
@@ -97,11 +103,7 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
         projectKey: 'work',
         conversationId: 'pool-context',
         text: 'Reply WORK_CONTEXT_WIRE_OK, without any tools.',
-        settings: {
-          ...settingsForCodeRun(configured, workspace),
-          cliPath: settings.cliPath,
-          cliNodeProgram: process.execPath,
-        },
+        settings: settingsForCodeRun(configured, workspace),
         permissionLevel: 'read_only',
         priorMessages: [],
         onEvents: (events) => {
@@ -117,7 +119,7 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
     ])
     await Promise.all(service.exits.values())
     expect(payloads).toHaveLength(1)
-    expect(payloads[0]).toMatchObject({ model: 'Qwen3.8-Flash-Next', reasoning_effort: 'low' })
+    expect(payloads[0]).toMatchObject({ model: 'GLM-5.3-Flash', reasoning_effort: 'medium' })
     const frames = service.wire.map((line) => {
       try {
         return JSON.parse(line)
@@ -132,6 +134,7 @@ it('Work adapter → controller → actual CLI sends pool effort and clamps cont
     })
     expect(JSON.stringify(service.argv)).not.toContain('private-key-must-stay-private')
   } finally {
+    resetCliRuntimeResolution()
     clearTimeout(timer)
     for (const id of service.children.keys()) await service.stop(id).catch(() => {})
     server.closeAllConnections()

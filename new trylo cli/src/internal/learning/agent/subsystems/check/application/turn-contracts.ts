@@ -16,8 +16,8 @@ type OperationResult = { readonly ok: true } | OperationFailure;
 export type DailyCheckRuntime = {
   capture(experience: CheckExperience): Promise<OperationResult>;
   check(input: { readonly scope: string; readonly requirements: CheckRequirements; readonly input: CheckInput;
-    readonly runId: string; readonly sessionId: string; readonly turnId: string }, signal: AbortSignal): Promise<
-      { readonly ok: true; readonly runs: readonly DailyCheckRun[] } | OperationFailure>;
+    readonly runId: string; readonly sessionId: string; readonly turnId: string }, signal: AbortSignal, boundary?: "before_completion"): Promise<
+      { readonly ok: true; readonly runs: readonly DailyCheckRun[]; readonly skipped?: "completion_slot_reserved" | "turn_budget_exhausted" } | OperationFailure>;
   learn(dispatch: { readonly subsystem: "verifier"; readonly allowance: CheckLearningAllowance }, signal: AbortSignal): Promise<OperationResult>;
   feedback?(input: { readonly scope: string; readonly sessionId: string; readonly turnId: string; readonly sourceRef: string;
     readonly text: string; readonly runIds: readonly string[] }, signal: AbortSignal): Promise<OperationResult>;

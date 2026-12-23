@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 
 import type { ProcessSessionStart } from "../../ports/process-session.js";
+import { testScratchPath } from "../../testing/scratch.js";
 import { resolvePtyHelper } from "./pty-loader.js";
 import { createPtySessionRegistry } from "./pty-session.js";
 
@@ -139,7 +140,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       assert.equal(final?.ownerId, "member-pty-task");
       assert.equal(registry.list().sessions.find(row => row.id === session.id)?.ownerId, "member-pty-task");
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -161,7 +162,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
         `no ANSI sequences in the output, so this did not go through a terminal: ${JSON.stringify(output.slice(0, 300))}`,
       );
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -190,7 +191,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
 
       assert.notEqual(registry.get(session.id)?.status, "running");
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -209,7 +210,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       assert.equal(listed[0]?.status, "running");
       await registry.stop(session.id);
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -237,7 +238,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       );
       assert.deepEqual(registry.list().sessions, [], "a refused spawn leaves no session behind");
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -249,7 +250,9 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       // A .cmd cannot be CreateProcess'd. WP05 owns the wrapper that runs one,
       // and building a second here would mean a script behaves one way through
       // run_shell and another through a terminal session.
-      const batch = path.join(process.cwd(), "wp06-needs-interpreter.cmd");
+      const scratch = testScratchPath("pty-script-rejection");
+      mkdirSync(scratch, { recursive: true });
+      const batch = path.join(scratch, "wp06-needs-interpreter.cmd");
 
       writeFileSync(batch, "@echo off\r\n");
 
@@ -263,7 +266,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
         rmSync(batch, { force: true });
       }
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -299,7 +302,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
         assert.equal(typed.code, "session_finished");
       }
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -319,7 +322,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
         assert.equal(read.code, "session_not_found");
       }
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -339,7 +342,7 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       );
       await registry.stop(session.id);
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 
@@ -354,12 +357,12 @@ describe("pty sessions over a real ConPTY", { skip: !canRun }, () => {
       // Simulates the helper dying with a program still attached to a console.
       // Claiming an exit code here would be a statement about the user's
       // machine that nothing observed.
-      registry.shutdown();
+      await registry.shutdown();
       const after = registry.get(session.id);
 
       assert.equal(after, undefined, "a shutdown clears the sessions it owned");
     } finally {
-      registry.shutdown();
+      await registry.shutdown();
     }
   });
 });

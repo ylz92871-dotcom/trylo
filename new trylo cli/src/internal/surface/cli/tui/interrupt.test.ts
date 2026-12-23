@@ -39,7 +39,7 @@ test("any other key between interrupts resets the count", () => {
 test("first interrupt during a turn requests the turn's cancellation", () => {
   const next = reduceInterrupt(emptyInterruptState, interrupt("running"));
   assert.equal(next.action.kind, "cancel_turn");
-  assert.match(next.action.kind === "cancel_turn" ? next.action.note : "", /cancel/i);
+  assert.match(next.action.note, /正在停止本轮任务.*再按一次 Ctrl\+C 退出/);
 });
 
 test("second consecutive interrupt during a turn exits", () => {

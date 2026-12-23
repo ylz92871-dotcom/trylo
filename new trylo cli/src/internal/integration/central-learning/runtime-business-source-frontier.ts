@@ -13,7 +13,15 @@ type DeliveryBinding = Pick<Consideration, "operationId" | "deliveryRef" | "resu
 const bindingFailure = (): never => { throw new Error("central_runtime_business_source_consideration_binding"); };
 const versionFailure = (): never => { throw new Error("central_runtime_business_source_version_invalid"); };
 
-function deliveredBusinessVersion(material: CentralRuntimeMaterial, scope: string): string | undefined {
+/** Only bounded provenance survives receipt decoding. No transcript cache. */
+export type BusinessPageSpan = {
+  readonly materialRef: string; readonly ref: string; readonly originalRef: string;
+  readonly start: number; readonly end: number; readonly totalChars: number; readonly sourceHash: string;
+};
+
+type ObserveSpan = (span: BusinessPageSpan) => void;
+
+function deliveredBusinessVersion(material: CentralRuntimeMaterial, scope: string, observe?: ObserveSpan): string | undefined {
   if (material.kind !== "source" || !material.ref.startsWith("central-source-page:")) return undefined;
 
   let header: unknown;
@@ -32,7 +40,12 @@ function deliveredBusinessVersion(material: CentralRuntimeMaterial, scope: strin
     || page.ref.startsWith("session-public-turn:") && direct === undefined) return versionFailure();
 
   const frozen = original ?? direct;
-  if (frozen === undefined) return undefined;
+  const span = { materialRef: material.ref, ref: page.ref, originalRef: page.originalRef, start: page.start,
+    end: page.end, totalChars: page.totalChars, sourceHash: page.sourceHash };
+  if (frozen === undefined) {
+    observe?.(span);
+    return undefined;
+  }
 
   const frozenRef = original === undefined ? page.ref : page.originalRef;
   if (page.origin !== "execution_result" || page.sourceHash !== frozen.sourceHash
@@ -41,13 +54,14 @@ function deliveredBusinessVersion(material: CentralRuntimeMaterial, scope: strin
 
   // Even a closing fragment exposes the exact frozen address. That establishes
   // version consideration without claiming that the rest of its bytes were read.
+  observe?.({ ...span, originalRef: frozenRef });
   return frozenRef;
 }
 
 /** A returned agenda considered this navigable source version. It does not
  * acknowledge any unread bytes, business outcome or independent verification. */
 export function consideredCentralBusinessSourceRefs(delivery: CentralDeliberationDelivery,
-  proof: DeliveryBinding, scope: string): readonly string[] {
+  proof: DeliveryBinding, scope: string, observe?: ObserveSpan): readonly string[] {
   const { request, output } = delivery;
 
   if (delivery.deliveryRef !== proof.deliveryRef || request.scope !== scope || request.state.scope !== scope
@@ -57,7 +71,7 @@ export function consideredCentralBusinessSourceRefs(delivery: CentralDeliberatio
   // Checkpoint material is not an actual-delivery proof. Only the original
   // receipt's visible material collections can establish a source frontier.
   return [...new Set([...request.materials, ...request.organization].flatMap(material => {
-    const ref = deliveredBusinessVersion(material, scope);
+    const ref = deliveredBusinessVersion(material, scope, observe);
     return ref === undefined ? [] : [ref];
   }))];
 }
@@ -65,7 +79,7 @@ export function consideredCentralBusinessSourceRefs(delivery: CentralDeliberatio
 /** Reuse the original receipt decoder once for this verified runtime history;
  * missing, late or mismatched receipts cannot quietly authorize another call. */
 export function readConsideredCentralBusinessSourceRefs(input: {
-  readonly facts: readonly RewardV2Fact[]; readonly boardSequence: number; readonly scope: string;
+  readonly observe?: ObserveSpan; readonly facts: readonly RewardV2Fact[]; readonly boardSequence: number; readonly scope: string;
   readonly considerations: NonNullable<CentralRuntimeHistory["consideredDeliveries"]>; readonly secrets?: readonly string[];
 }): readonly string[] {
   if (input.considerations.length === 0) return [];
@@ -78,7 +92,7 @@ export function readConsideredCentralBusinessSourceRefs(input: {
     const delivery = deliveries[index], manifest = facts.get(proof.deliveryRef), agenda = facts.get(proof.factRef);
     if (delivery === undefined || manifest === undefined || manifest.sequence >= proof.sequence
       || agenda?.scope !== input.scope || agenda.sequence !== proof.sequence) return bindingFailure();
-    for (const ref of consideredCentralBusinessSourceRefs(delivery, proof, input.scope)) refs.add(ref);
+    for (const ref of consideredCentralBusinessSourceRefs(delivery, proof, input.scope, input.observe)) refs.add(ref);
   }
 
   return [...refs];

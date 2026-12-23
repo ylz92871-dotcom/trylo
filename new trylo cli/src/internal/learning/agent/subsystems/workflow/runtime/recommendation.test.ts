@@ -6,7 +6,8 @@ import path from "node:path";
 import type { WorkflowCorrection, WorkflowTask, WorkflowTrace } from "../domain/trace-contracts.js";
 import { runWorkflowLearning } from "./runtime.js";
 import { listWorkflowVersions, readWorkflowVersion, saveWorkflowTrace, saveWorkflowVersion } from "./archive.js";
-import { recommendAutomaticWorkflow } from "./recommendation.js";
+import { explicitWorkflowCorrections, recommendAutomaticWorkflow } from "./recommendation.js";
+import { legacyWorkflowGuidance } from "./legacy-guidance.js";
 import { learnWorkflow, selectWorkflowPath } from "../domain/trace-learn.js";
 
 const at = "2026-11-03T00:00:00.000Z";
@@ -35,6 +36,21 @@ async function fixture() {
 
   return { boardRoot, round, versions, cleanup: () => rm(boardRoot, { recursive: true, force: true }) };
 }
+
+test("reaffirming an overlapping correction updates the actual handoff in Board order", async () => {
+  const fx = await fixture();
+  try {
+    const base = await fx.round("base", undefined, undefined, [trace("seed")]);
+    const broad = { nodeId: "verify", check: "node first.cjs", reason: "New check", when: {} };
+    await fx.round("first", base, broad);
+    await fx.round("second", base, { ...broad, check: "node second.cjs", when: { format: "json" } });
+    const latest = await fx.round("third", base, { ...broad, check: "node third.cjs" });
+    const corrections = explicitWorkflowCorrections(await fx.versions(), task.scope);
+    const guidance = legacyWorkflowGuidance({ kind: "reference", hostTask: { ...task, conditions: { format: "json" } }, corrections });
+    assert.equal(guidance.evidence[0]?.sourceVersionId, latest);
+    assert.match(guidance.prompt, /node third\.cjs/);
+  } finally { await fx.cleanup(); }
+});
 
 test("late old feedback stays historical while the saved correction remains the automatic default", async () => {
   const fx = await fixture();
@@ -175,5 +191,28 @@ test("omitted correction conditions stay bound to their origin across a differen
 
     assert.equal(recommended.correctionVersionId, saved.value.versionId, "materialized inheritance does not become a new explicit intent");
     assert.deepEqual(await readWorkflowVersion(fx.boardRoot, badSaved.value.versionId), oldBytes, "legacy asset bytes are preserved");
+  } finally { await fx.cleanup(); }
+});
+
+test("automatic reuse cannot fall back to an older broad graph around newly observed condition boundaries", async () => {
+  const fx = await fixture();
+  try {
+    await fx.round("original", undefined, undefined, [trace("original")]);
+    const scoped = { format: "json", schema: "signed" };
+    await fx.round("narrow", undefined, undefined, [trace("narrow", scoped)]);
+    const versions = await fx.versions();
+    assert.equal(recommendAutomaticWorkflow(versions, { ...task, conditions: { format: "json", schema: "unsigned" } })
+      .nomination?.versionId, undefined);
+    assert.equal(recommendAutomaticWorkflow(versions, { ...task, conditions: { format: "json" } }).nomination, undefined);
+    assert.ok(recommendAutomaticWorkflow(versions, { ...task, conditions: { ...scoped, taskSize: "large" } }).nomination);
+  } finally { await fx.cleanup(); }
+});
+
+test("a blocked version remains inspectable but is neither nominated nor selected as a new parent", async () => {
+  const fx = await fixture();
+  try {
+    await fx.round("blocked", undefined, undefined, [trace("seed")]);
+    const history = (await fx.versions()).map(item => ({ ...item, visibility: "blocked" as const }));
+    assert.deepEqual(recommendAutomaticWorkflow(history, { ...task, conditions: { format: "json" } }), {});
   } finally { await fx.cleanup(); }
 });

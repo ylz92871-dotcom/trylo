@@ -32,12 +32,19 @@ export interface NormalTaskContentOptions {
   readonly domainFeedback?: ContentDomainFeedbackReader;
 }
 
+/** A source that could not contribute to this turn's packet; references may still be usable. */
+export interface ContentPreparationDegradation {
+  readonly component: "feedback";
+  readonly reason: string;
+}
+
 export interface NormalTaskContentPreparation {
   readonly packet: ContentPacket;
   readonly advisories?: readonly TaskCentralAdvisory[];
   readonly advisoryCatalog?: readonly TaskCentralAdvisory[];
   readonly coverage: { readonly session: SessionContentCoverage; readonly references: ContentTaskReferenceCoverage;
     readonly domainFeedback?: DomainFeedbackMaterialCoverage };
+  readonly degradations?: readonly ContentPreparationDegradation[];
 }
 
 export type NormalTaskContentPrepared = { readonly ok: true; readonly value: NormalTaskContentPreparation }

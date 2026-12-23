@@ -135,6 +135,7 @@ export async function mutateCliMemory(input: {
   readonly cliPath: FilePath;
   readonly nodeProgram?: string;
   readonly cwd: FilePath;
+  readonly env?: Readonly<Record<string, string>>;
   readonly action: 'correct' | 'retract';
   readonly recordId: string;
   readonly expectedVersion: number;
@@ -159,6 +160,7 @@ export async function loadCliMemoryFacts(input: {
   readonly cliPath: FilePath;
   readonly nodeProgram?: string;
   readonly cwd: FilePath;
+  readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
 }): Promise<CliMemoryLoad> {
   const result = await runMemoryCommand({ ...input, args: ['memory', 'list', '--json'] });
@@ -176,6 +178,7 @@ export async function deleteCliUserMemory(input: {
   readonly cliPath: FilePath;
   readonly nodeProgram?: string;
   readonly cwd: FilePath;
+  readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
 }): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
   const result = await runMemoryCommand({ ...input, args: ['memory', 'delete', '--all', '--yes', '--json'] });

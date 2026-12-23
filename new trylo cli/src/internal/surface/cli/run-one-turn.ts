@@ -1,16 +1,18 @@
 import { switchEnablesUser } from "../../integration/user-learning/index.js";
-import { switchEnablesSkill, switchEnablesTool } from "../../integration/user-learning/switch.js";
+import { LEARNING_SWITCH_SKILL, switchEnablesSkill, switchEnablesTool } from "../../integration/user-learning/switch.js";
 import { toolPersonalAgentLearning } from "./tool-personal-agent-wiring.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { refineOverlayFor, toolGapHostFor } from "./tool-learning-config.js";
 import { afterTurnToolCycle } from "./tool-cycle-wiring.js";
+import { notifyQueuedToolRequest } from "./central-runtime-notify.js";
 import { permissionFor } from "./permission-for-run.js";
 import type { PermissionChoice } from "./permission-plan.js";
 import { isTurnFailure, executeTurn, type TurnHostInput, type TurnOutcome } from "./host.js";
 import type { CliContext } from "./context.js";
 import type { CliSink } from "./render.js";
 import { createCliMcpRegistry } from "./mcp-wiring.js";
-import { tryloHome } from "./session-paths.js";
+import { loadSessionMeta, saveSessionMeta } from "../../adapters/session-store/session-meta.js";
+import { sessionsDir, tryloHome } from "./session-paths.js";
 import type { RunFailure, RunScaffold } from "./run-command.js";
 import { EXIT_CODES } from "../../protocol/cli-stream.js";
 import { projectContextFor } from "./project-rules.js";
@@ -21,22 +23,50 @@ import { loadLspServersFile } from "./lsp-config.js";
 import { shellModeFor } from "./shell-mode-wiring.js";
 import type { ShellEnvironment } from "../../adapters/sandbox/shell-detect.js";
 import path from "node:path";
-import { skillsPortFor } from "./skills-wiring.js";
+import { selectedForSkillUse, skillsForTurn } from "./skills-wiring.js";
 import type { AddressedUserInput } from "../../domain/input-queue.js";
 import { createFallbackStream } from "./fallback-stream.js";
 import { productionToolsForTurn } from "./tool-production-wiring.js";
+import { combineEnvelopeObservers } from "./envelope-observers.js";
 import { createHermesSkillRuntime } from "./hermes-skill-runtime.js";
 import { hermesProfileRegistry } from "../../learning/agent/subsystems/skill/host/mcp-profile.js";
-import { hermesProfileClientFor } from "../../learning/agent/subsystems/skill/host/mcp-client-for.js";
+import { hermesProfileClientFor, withoutHermesSkills } from "../../learning/agent/subsystems/skill/host/mcp-client-for.js";
 import { withRuntimeRegistry } from "../../adapters/mcp-registry/runtime-overlay.js";
 import { openWorkflowForTurn } from "./workflow-turn-wiring.js";
 import { workspaceIdentity } from "./wiring-catalog.js";
 import { centralLearningTurnFactory } from "./central-learning-turn.js";
-import { openCentralRuntimeForTurn, type CentralRuntimeTurnScaffold } from "./central-runtime-turn.js";
+import { notifyCentralRuntimeForCommittedTurn, notifyCentralRuntimeForQueuedToolJobs,
+  openCentralRuntimeForTurn, type CentralRuntimeTurnScaffold } from "./central-runtime-turn.js";
 import { centralLearningProviderConnectionRef } from "./central-learning-model.js";
 import { identity } from "../../validation/json-shape.js";
 import { teamUserStandardFor, userLearningTurnMode } from "./user-learning-config.js";
 import { maybeFallbackTurn } from "./fallback-turn.js";
+
+/** Stores a generated title unless the sidecar is corrupt or the user renamed the session. */
+function persistGeneratedSessionTitle(ctx: CliContext, sessionId: string, title: string): void {
+  const dir = sessionsDir(ctx.homeDir, ctx.env);
+  const loaded = loadSessionMeta(dir, sessionId);
+  if (!loaded.ok || loaded.meta.displayName !== undefined) return;
+  if (loaded.meta.title === title) return;
+  saveSessionMeta(dir, sessionId, { ...loaded.meta, title });
+}
+
+type SessionTitleInput = NonNullable<TurnHostInput["sessionTitle"]>;
+
+/** The title layer only runs once, on the first prompt of a freshly opened session. */
+function sessionTitleInputFor(ctx: CliContext, scaffold: RunScaffold, text: string): SessionTitleInput | undefined {
+  if (scaffold.sessionTitle !== true || scaffold.providerId.startsWith("fixture")) return undefined;
+  const prompt = text.trim();
+  if (prompt.length === 0 || prompt.startsWith("/")) return undefined;
+  const dir = sessionsDir(ctx.homeDir, ctx.env);
+  const loaded = loadSessionMeta(dir, scaffold.sessionId);
+  if (!loaded.ok) return undefined;
+  if (loaded.present && (loaded.meta.title !== undefined || loaded.meta.displayName !== undefined)) return undefined;
+  return {
+    prompt,
+    onTitle: (title) => persistGeneratedSessionTitle(ctx, scaffold.sessionId, title),
+  };
+}
 
 /**
  * One turn of a prepared run.
@@ -73,13 +103,15 @@ async function runPreparedTurn(
   // Freeze at the turn boundary; REPL/TUI scaffolds can outlive changes on disk.
   const projectContext = projectContextFor({ ...ctx, cwd: executionRoot }, executionRoot);
   // WP14：技能与项目规则同一批冻结——发现的快照只活这一轮，卸载即失效。
-  const skills = skillsPortFor(ctx.homeDir, ctx.env, executionRoot);
+  const skills = skillsForTurn(ctx.homeDir, ctx.env, executionRoot,
+    ctx.userSourceAvailable === false || scaffold.centralRuntimePolicy === "pause" ? undefined : text);
   // C44/L27: roles freeze at the same boundary and for the same reason —
   // deleting a role file takes it out of the next run with nothing to clear.
-  const roles = rolesFor(ctx.homeDir, ctx.env, executionRoot);
+  let roles = rolesFor(ctx.homeDir, ctx.env, executionRoot);
+
   const useTeamUserStandard = scaffold.centralRuntimePolicy !== "pause" && ctx.userSourceAvailable !== false
     && scaffold.learning !== undefined && switchEnablesUser(scaffold.learning);
-  const team = await teamProfileForTurn(ctx, scaffold, skills.catalog, cancelSignal, undefined,
+  const team = await teamProfileForTurn(ctx, scaffold, skills.teamCatalog, cancelSignal, undefined,
     useTeamUserStandard ? surface => teamUserStandardFor({
       homeDir: ctx.homeDir, env: ctx.env, workspaceId: scaffold.workspaceId, now: ctx.now,
       warn: message => ctx.stderr(`warning: ${message}\n`),
@@ -138,12 +170,15 @@ async function runPreparedTurn(
 
   const fallbackStream = scaffold.format === "stream-json" && scaffold.fallbackModel !== undefined && permissionMode === "non_interactive"
     ? createFallbackStream(sink) : undefined;
-  const learningSwitch = scaffold.centralLearning === undefined ? scaffold.learning ?? (scaffold.checkLearning === true ? "check" : undefined)
-    : switchEnablesUser(scaffold.learning) ? "all" : "agent";
-  const production = await productionToolsForTurn(ctx, learningSwitch === undefined ? scaffold : { ...scaffold, learning: learningSwitch }, text.slice(0, 1000));
-  const hermes = switchEnablesSkill(learningSwitch) ? createHermesSkillRuntime(ctx, scaffold,
-    scaffold.centralLearningContextForIssue === undefined ? {} : { contextForIssue: scaffold.centralLearningContextForIssue }) : undefined;
-  const skillPending = scaffold.centralLearningOnlyIssueId === undefined ? hermes?.pendingReview : undefined;
+  const learningSwitch = scaffold.centralSkillCoordination !== undefined ? LEARNING_SWITCH_SKILL
+    : scaffold.centralLearning === undefined ? scaffold.learning ?? (scaffold.checkLearning === true ? "check" : undefined)
+      : switchEnablesUser(scaffold.learning) ? "all" : "agent";
+  const production = await productionToolsForTurn(ctx, learningSwitch === undefined ? scaffold : { ...scaffold, learning: learningSwitch }, text);
+  const hermes = switchEnablesSkill(learningSwitch) ? createHermesSkillRuntime(ctx, scaffold, {
+    ...(scaffold.centralLearningContextForIssue === undefined ? {} : { contextForIssue: scaffold.centralLearningContextForIssue }),
+    ...(scaffold.centralSkillCoordination === undefined ? {} : { generationMaxOutputTokens: scaffold.centralSkillCoordination.nativeMaxOutputTokens }),
+  }) : undefined;
+  const skillPending = skills.use === "ordinary" && scaffold.centralLearningOnlyIssueId === undefined ? hermes?.pendingReview : undefined;
   const toolLearningRun = { message: [], readStdin: false, provider: scaffold.providerId, model: scaffold.model, endpoint: scaffold.endpoint,
     ...(scaffold.reasoningEffort === undefined ? {} : { reasoningEffort: scaffold.reasoningEffort }),
     ...(scaffold.permissions?.choice(choice) ?? choice) };
@@ -153,6 +188,7 @@ async function runPreparedTurn(
   const providerWaitObservation = observedWait !== undefined && scaffold.session !== undefined && identity(scaffold.accountId)
     && observedWait.connectionRef === centralLearningProviderConnectionRef(scaffold)
     ? { schemaVersion: 1 as const, ...observedWait, sessionId: scaffold.sessionId, turnId, model: scaffold.model } : undefined;
+  const sessionTitle = sessionTitleInputFor(ctx, scaffold, text);
   // Freeze this turn's resolved services and options before entering the host.
   const base: TurnHostInput = {
     ...(providerWaitObservation === undefined ? {} : { providerWaitObservation }),
@@ -172,9 +208,9 @@ async function runPreparedTurn(
     ...(ctx.bootstrapContext === undefined ? {} : { bootstrap: { state: "import_pending" as const, context: ctx.bootstrapContext } }),
     ...(scaffold.centralRuntimePolicy === "pause" ? { userSourceAvailable: false as const }
       : ctx.userSourceAvailable === undefined ? {} : { userSourceAvailable: ctx.userSourceAvailable }),
-    ...(scaffold.toolSelection === undefined ? {} : { toolSelection: scaffold.toolSelection }),
-    ...(scaffold.configuredToolSelection === undefined ? {} : { configuredToolSelection: scaffold.configuredToolSelection }),
-    ...(scaffold.toolSelectionCeiling === undefined ? {} : { toolSelectionCeiling: scaffold.toolSelectionCeiling }),
+    ...(scaffold.toolSelection === undefined ? {} : { toolSelection: selectedForSkillUse(scaffold.toolSelection, skills.use) }),
+    ...(scaffold.configuredToolSelection === undefined ? {} : { configuredToolSelection: selectedForSkillUse(scaffold.configuredToolSelection, skills.use) }),
+    ...(scaffold.toolSelectionCeiling === undefined ? {} : { toolSelectionCeiling: selectedForSkillUse(scaffold.toolSelectionCeiling, skills.use) }),
     ...(scaffold.questions === undefined ? {} : { questions: scaffold.questions }),
     ...(scaffold.execution === undefined ? {} : { execution: scaffold.execution }),
 
@@ -197,16 +233,21 @@ async function runPreparedTurn(
     ...(scaffold.tokenManager !== undefined ? { tokenManager: scaffold.tokenManager } : {}),
     ...(scaffold.accountId !== undefined ? { accountId: scaffold.accountId } : {}),
     ...(scaffold.warm === undefined ? {} : { warm: scaffold.warm }),
+    ...(scaffold.centralSkillCoordination === undefined ? {} : {
+      taskProviderGuard: scaffold.centralSkillCoordination.guardProvider, requestAttemptPolicy: "single_request" as const }),
 
     permission: permissionFor(permissionMode, ctx, scaffold.permissions?.choice(choice) ?? choice, executionRoot),
     ...(scaffold.permissions === undefined ? {} : { grants: scaffold.permissions.grants }),
 
     format: scaffold.format,
     sink: fallbackStream?.sink ?? sink,
+    ...(sessionTitle === undefined ? {} : { sessionTitle }),
     ...(cancelSignal === undefined ? {} : { cancelSignal }),
     ...(pendingInput === undefined ? {} : { pendingInput }),
     now: ctx.now,
-    ...(ctx.onRunEnvelope === undefined ? {} : { onRunEnvelope: ctx.onRunEnvelope }),
+    ...(ctx.onRunEnvelope === undefined && production === undefined ? {} : {
+      onRunEnvelope: combineEnvelopeObservers(production?.observeDelivery, ctx.onRunEnvelope),
+    }),
 
     ...(scaffold.session === undefined ? {} : { session: scaffold.session }),
     ...(scaffold.resumeTranscript === undefined ? {} : { resumeTranscript: scaffold.resumeTranscript }),
@@ -234,6 +275,9 @@ async function runPreparedTurn(
     ...(scaffold.checkLearning === true ? { checkLearning: { collection: "enabled" as const,
       allowance: { modelCalls: 1, executions: 0, tokens: scaffold.checkLearningBudget ?? 32768 } } } : {}),
     collaborationLearning: { choice: scaffold.collaborationLearning, homeDir: ctx.homeDir, env: ctx.env,
+      ...(scaffold.centralRuntimePolicy === "pause" ? {} : {
+        onToolRequestQueued: (requestId: string) => notifyQueuedToolRequest(ctx, scaffold.workspaceRoot, requestId),
+      }),
       legacyMethodScope: workspaceIdentity(scaffold.workspaceRoot),
       focusedLearning: {
         ...(hermes === undefined ? {} : { skill: hermes.personalAgent(scaffold.skillLearningAllowance, ctx.newId("skill-invocation")) }),
@@ -286,9 +330,10 @@ async function runPreparedTurn(
       sessionId: scaffold.sessionId,
       homeDir: ctx.homeDir, env: ctx.env, now: ctx.now, stderr: (text) => ctx.stderr(text),
       workspaceId: scaffold.workspaceId,
-      afterEnqueue: scaffold.centralLearning !== undefined ? async () => {}
+      afterEnqueue: scaffold.centralLearning !== undefined ? ids => notifyCentralRuntimeForQueuedToolJobs(ctx, scaffold, ids)
         : afterTurnToolCycle({ ...ctx, cwd: scaffold.workspaceRoot }, { workspaceId: scaffold.workspaceId,
-          run: toolLearningRun, ...(cancelSignal === undefined ? {} : { signal: cancelSignal }) }),
+          run: toolLearningRun, ...(cancelSignal === undefined ? {} : { signal: cancelSignal }),
+          ...(scaffold.centralRuntimePolicy === undefined ? {} : { centralRuntimePolicy: scaffold.centralRuntimePolicy }) }),
     }),
     // The registry the run opens its MCP servers from (WP §7-MR-D: `run` and
     // the REPL get external tools through the composition root, not through a
@@ -298,6 +343,7 @@ async function runPreparedTurn(
     mcp: {
       registry: createCliMcpRegistry(ctx),
       cwd: executionRoot,
+      ...(skills.use === "omit" ? { clientFor: withoutHermesSkills() } : {}),
       // Eager mode remains for explicit tool ceilings and hermetic fixture
       // contracts. Ordinary conversations discover configured MCP tools.
       ...(!scaffold.providerId.startsWith("fixture") && scaffold.toolSelection === undefined && scaffold.configuredToolSelection === undefined
@@ -314,7 +360,7 @@ async function runPreparedTurn(
   };
 
   try {
-    const context = await hermes?.normalBinding(cancelSignal);
+    const context = skills.use === "omit" ? undefined : await hermes?.normalBinding(cancelSignal);
     const profile = context?.profile;
     const turn: TurnHostInput = profile === undefined || base.mcp === undefined ? base : {
       ...base,
@@ -327,6 +373,7 @@ async function runPreparedTurn(
     if (isTurnFailure(outcome)) return outcome;
 
     const finished = await maybeFallbackTurn(ctx, scaffold, turn, outcome, permissionMode);
+    if (!isTurnFailure(finished) && scaffold.centralRuntimePolicy !== "stop") await production?.assessDelivery(turn, finished);
     if (hermes !== undefined && scaffold.centralLearning === undefined && !isTurnFailure(finished)) {
       await hermes.reportTask({ sessionId: finished.result.sessionId,
         turnId: finished.result.attemptTurnId ?? finished.result.turnId });
@@ -356,13 +403,16 @@ export async function runOneTurn(ctx: CliContext, scaffold: RunScaffold, text: s
   const effective = runtime === undefined ? scaffold : { ...ownerScaffold, centralLearning: runtime.allowance, centralRuntime: runtime.client,
     ...(runtime.providerWait === undefined ? {} : { centralProviderWait: runtime.providerWait }),
     ...(runtime.thoughtMaxTokens === undefined ? {} : { centralLearningThoughtMaxTokens: runtime.thoughtMaxTokens }) };
-  const workflow = openWorkflowForTurn(ctx, effective);
+  const workflow = scaffold.centralSkillCoordination === undefined ? openWorkflowForTurn(ctx, effective) : undefined;
 
   try {
     const outcome = await runPreparedTurn(ctx, { ...workflow?.scaffold ?? effective,
       ...(runtime === undefined ? {} : { centralRuntime: runtime.client }) }, text, sink, permissionMode, choice, cancelSignal, pendingInput);
-    if (runtime !== undefined && !isTurnFailure(outcome)) await runtime.afterTask(outcome.result.sessionId,
-      outcome.result.attemptTurnId ?? outcome.result.turnId);
+    if (!isTurnFailure(outcome)) {
+      const { sessionId, attemptTurnId, turnId } = outcome.result;
+      if (runtime === undefined) await notifyCentralRuntimeForCommittedTurn(ctx, scaffold, sessionId, attemptTurnId ?? turnId);
+      else await runtime.afterTask(sessionId, attemptTurnId ?? turnId);
+    }
     return outcome;
   } finally { try { await workflow?.close(); } finally { runtime?.close(); } }
 }

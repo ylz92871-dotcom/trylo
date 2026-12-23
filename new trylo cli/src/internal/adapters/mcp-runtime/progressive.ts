@@ -1,5 +1,8 @@
 import type { McpRuntime, McpRuntimeInput } from "./index.js";
 import { openMcpRuntime } from "./index.js";
+import { parseMcpToolName } from "../../mcp/names.js";
+import type { McpToolSpec } from "../../ports/mcp-client.js";
+import type { ProviderToolSpec } from "../../ports/provider.js";
 import type { ToolBinding, ToolCallRequest, ToolOutcome, ToolPort } from "../../ports/tools.js";
 import { connectBroker, type BrokerClient } from "./broker-client.js";
 import { brokerToolOutcome } from "./broker-errors.js";
@@ -28,6 +31,14 @@ function rows(value: unknown): readonly BrokerRow[] {
 }
 
 const limits = { maxBytes: 60000, maxLines: 1000 };
+
+function toolDefinition({ name, description, parameters }: ToolBinding): ProviderToolSpec {
+    return { name, description, parameters };
+}
+
+function fitsSearchOutput(tools: readonly ProviderToolSpec[]): boolean {
+    return Buffer.byteLength(JSON.stringify(tools), "utf8") <= 48000;
+}
 
 function binding(spec: typeof INVOKE_SPEC, readOnly = false): ToolBinding {
     return { ...spec, sideEffect: readOnly ? "read_only" : "external", needsApproval: !readOnly,
@@ -63,8 +74,8 @@ async function localClient(input: McpRuntimeInput, names: readonly string[]): Pr
         } };
 }
 
-/** Cached connection metadata never grants execution: only a search that has
- * observed the live server loads schemas into this turn's canonical tool port. */
+/** Schemas enter the current tool port through broker discovery. Dispatch still
+ * requires the loop's permission decision for the exact qualified name. */
 export async function openProgressiveMcpRuntime(input: McpRuntimeInput, scope: Scope): Promise<McpRuntime> {
     const names = await input.registry.names();
     if (!names.ok || names.value.length === 0)
@@ -144,6 +155,55 @@ export async function openProgressiveMcpRuntime(input: McpRuntimeInput, scope: S
     }
 
     const proxies = catalog.map(row => serverProxy(row.serverId));
+
+    async function discover(serverId: string, signal: AbortSignal): Promise<BrokerRow> {
+        const observed = rows(await client.request({ method: "load", server: serverId }, signal)).find(row => row.serverId === serverId);
+        if (!observed)
+            throw new Error("mcp_broker_invalid_catalog");
+        return observed;
+    }
+
+    function mountTool(spec: McpToolSpec): McpMountedTool | undefined {
+        const mounted = bindingForSpec(spec, DEFAULT_MCP_CALL_TIMEOUT_MS, input.descriptionOverlay);
+        const server = proxies.find(proxy => proxy.serverId === spec.serverId);
+        return server && !("code" in mounted) ? { binding: mounted, spec, server } : undefined;
+    }
+
+    function loadSchema(tool: McpMountedTool, query: string): boolean {
+        const name = tool.spec.qualifiedName;
+        gate = applySearch(gate, query, [name]);
+        const selected = applySchemaLoad(gate, name, digest(tool.spec));
+        if (!selected.ok)
+            return false;
+
+        gate = selected.value;
+        loaded.set(name, tool);
+        liveNames.add(name);
+        return true;
+    }
+
+    async function recoverSchema(name: string, signal: AbortSignal): Promise<boolean> {
+        const parsed = parseMcpToolName(name);
+        if (signal.aborted || !parsed.ok || !catalog.some(row => row.serverId === parsed.value.serverId))
+            return false;
+
+        let current: BrokerRow;
+        try {
+            current = await discover(parsed.value.serverId, signal);
+        }
+        catch {
+            // This read cannot dispatch a business call. An unavailable schema
+            // goes through the bridge's existing discovery-failure result.
+            return false;
+        }
+
+        if (signal.aborted || current.state !== "ready")
+            return false;
+        const spec = current.tools.find(tool => tool.qualifiedName === name);
+        const mounted = spec && mountTool(spec);
+        return mounted !== undefined && fitsSearchOutput([toolDefinition(mounted.binding)]) && loadSchema(mounted, name);
+    }
+
     const search = binding({ name: MCP_SEARCH,
         description: `Discover configured tool definitions before calling them with mcp_call_tool. Supply query to search capabilities (Chinese and English are supported); server is optional. Omit both server and query for an immediate status snapshot. Select one server to wait only for it. Available server identifiers: ${catalog.map(row => row.serverId).join(", ")}. Search never executes a business tool or grants permission.`,
         parameters: { type: "object", properties: { server: { type: "string" }, query: { type: "string", maxLength: 500 }, limit: { type: "integer", minimum: 1, maximum: 10 } }, additionalProperties: false } }, true);
@@ -200,12 +260,7 @@ export async function openProgressiveMcpRuntime(input: McpRuntimeInput, scope: S
 
         const candidates = typeof server === "string" ? [server]
             : candidateSearchServers(catalog.map(row => row.serverId), query);
-        const current = await Promise.all(candidates.map(async name => {
-            const observed = rows(await client.request({ method: "load", server: name }, signal)).find(row => row.serverId === name);
-            if (!observed)
-                throw new Error("mcp_broker_invalid_catalog");
-            return observed;
-        }));
+        const current = await Promise.all(candidates.map(name => discover(name, signal)));
 
         if (signal.aborted)
             return { outcome: "cancelled" };
@@ -213,33 +268,22 @@ export async function openProgressiveMcpRuntime(input: McpRuntimeInput, scope: S
             return { outcome: "error", code: "mcp_unavailable", message: `Server ${server} unavailable: ${current[0]?.reason ?? "not_ready"}.` };
 
         const ranked = rankSearchTools(current.flatMap(row => row.state === "ready" ? row.tools : []), query);
-        const result: {
-            name: string;
-            description: string;
-            parameters: import("../../protocol/envelope.js").JsonObject;
-        }[] = [];
+        const result: ProviderToolSpec[] = [];
 
         for (const spec of ranked.slice(0, limit)) {
-            const mounted = bindingForSpec(spec, DEFAULT_MCP_CALL_TIMEOUT_MS, input.descriptionOverlay);
-            if ("code" in mounted)
+            const mounted = mountTool(spec);
+            if (!mounted)
                 continue;
 
-            const item = { name: mounted.name, description: mounted.description, parameters: mounted.parameters };
-            if (Buffer.byteLength(JSON.stringify([...result, item]), "utf8") > 48000) {
+            const item = toolDefinition(mounted.binding);
+            if (!fitsSearchOutput([...result, item])) {
                 if (result.length === 0)
                     return { outcome: "error", code: "mcp_schema_too_large", message: "The selected tool definition exceeds the discovery output limit." };
                 break;
             }
 
-            gate = applySearch(gate, query || String(server), [spec.qualifiedName]);
-            const selected = applySchemaLoad(gate, spec.qualifiedName, digest(spec));
-            if (!selected.ok)
-                continue;
-
-            gate = selected.value;
-            loaded.set(spec.qualifiedName, { binding: mounted, spec, server: proxies.find(proxy => proxy.serverId === spec.serverId)! });
-            liveNames.add(spec.qualifiedName);
-            result.push(item);
+            if (loadSchema(mounted, query || String(server)))
+                result.push(item);
         }
 
         const status = result.length ? "matched" : current.some(row => row.state === "ready") ? "no_match" : "unavailable";
@@ -256,5 +300,5 @@ export async function openProgressiveMcpRuntime(input: McpRuntimeInput, scope: S
         liveNames.add(item.name);
 
     return { tools: combineMcpToolPorts(tools, resources), toolNames: liveNames, servers: [], warnings,
-        wrapProvider: provider => discoveryProvider(provider, canCall), close: () => client.close() };
+        wrapProvider: provider => discoveryProvider(provider, canCall, recoverSchema), close: () => client.close() };
 }

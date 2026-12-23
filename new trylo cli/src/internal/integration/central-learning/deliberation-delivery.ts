@@ -14,11 +14,11 @@ import { readOrganizationPublicationRejection } from "./organization-publication
 import { readOrganizationCandidateView, readOrganizationKnowledgeRevisionLocator, readOrganizationKnowledgeView } from "./organization-publication-view.js";
 import { deliveredOrganizationRecallPacket } from "./runtime-organization-memory.js";
 import { CentralDeliberationError } from "./deliberation-contract.js";
-import { selectedCentralSourceNotices, type CentralSourceCatalogNotice } from "./deliberation-source-notices.js";
+import { discoverableCentralToolNotice, selectedCentralSourceNotices, type CentralSourceCatalogNotice } from "./deliberation-source-notices.js";
 import { selectedCentralNativeNotices, type CentralNativeChangeNotice } from "./deliberation-native-notices.js";
 import { centralBusinessSourceDirectory, centralBusinessSourceBodyNotice, type CentralBusinessSourceDirectory } from "./deliberation-business-sources.js";
 import { centralActionCorrectionMandatoryRefs } from "./runtime-action-correction.js";
-import { centralOutputCapacityIncreaseOriginalOperation } from "./runtime-output-capacity-increase.js";
+import { centralOutputCapacityIncreaseDelivery } from "./runtime-output-capacity-increase.js";
 import { readProviderPositiveAdmissionMaterial } from "./runtime-provider-positive.js";
 import { centralJudgmentControlRefs, isCentralJudgmentContextMaterial } from "../../learning/central/runtime/judgment.js";
 import { isCentralSingleActionVersion } from "./change-single-action-version.js";
@@ -31,6 +31,7 @@ export interface CentralMaterialDelivery {
   readonly companionRefs: readonly string[];
   readonly packet?: OrganizationRecallPacket;
   readonly sourceNotices?: readonly CentralSourceCatalogNotice[];
+  readonly toolDiscovery?: CentralSourceCatalogNotice;
   readonly nativeNotices?: readonly CentralNativeChangeNotice[];
   readonly businessSource?: CentralBusinessSourceDirectory;
   /** Complete host notice, explicitly excluding the unread feedback body. */
@@ -53,9 +54,9 @@ const directoryRoles = new Set(["organization_feedback_relationship_catalog_not_
 export function centralMaterialDeliveryPlan(request: CentralDeliberationRequest,
   materials: readonly CentralRuntimeMaterial[]): ReadonlyMap<string, CentralMaterialDelivery> {
   const objects = new Map(materials.map(material => [material.ref, centralMaterialObject(material)]));
-  const capacityOriginal = centralOutputCapacityIncreaseOriginalOperation(request, materials);
-  const actionCorrectionRefs = centralActionCorrectionMandatoryRefs(capacityOriginal === undefined ? request
-    : { ...request, operation: capacityOriginal }, materials);
+  const capacityIncrease = centralOutputCapacityIncreaseDelivery(request, materials);
+  const actionCorrectionRefs = centralActionCorrectionMandatoryRefs(capacityIncrease === undefined ? request
+    : { ...request, operation: capacityIncrease.originalOperation }, materials);
   const judgmentRefs = centralJudgmentControlRefs(materials);
   const active = request.state.intents.filter(intent => intent.continuation.kind !== "ended");
   const activeIds = new Set(active.map(intent => intent.intentId));
@@ -101,6 +102,7 @@ export function centralMaterialDeliveryPlan(request: CentralDeliberationRequest,
     const packet = deliveredOrganizationRecallPacket(material, request.scope, materials);
     const locator = readOrganizationKnowledgeRevisionLocator(material, request.scope, materials);
     const sourceNotices = selectedCentralSourceNotices(material, request.operation.sourceRefs);
+    const toolDiscovery = sourceNotices.length === 0 ? discoverableCentralToolNotice(material, request.opportunities) : undefined;
     const nativeNotices = selectedCentralNativeNotices(material, request.operation.sourceRefs);
     const businessSource = centralBusinessSourceDirectory(material);
     const companionRefs = locator !== undefined && typeof object?.fragmentRef === "string" ? [object.fragmentRef]
@@ -110,6 +112,7 @@ export function centralMaterialDeliveryPlan(request: CentralDeliberationRequest,
     const plan = (priority: number, navigationOnly = false, noticeBody = false): CentralMaterialDelivery =>
       ({ priority, navigationOnly, companionRefs, ...(packet === undefined ? {} : { packet }),
         ...(sourceNotices.length === 0 ? {} : { sourceNotices }), ...(nativeNotices.length === 0 ? {} : { nativeNotices }),
+        ...(toolDiscovery === undefined ? {} : { toolDiscovery }),
         ...(businessSource === undefined ? {} : { businessSource }), ...(noticeBody ? { noticeBody: true as const } : {}) });
 
     // Preparation is repeated before funding. Its own immutable navigation
@@ -181,7 +184,9 @@ export function centralMaterialDeliveryPlan(request: CentralDeliberationRequest,
     if (isCentralJudgmentContextMaterial(material, judgmentRefs)) return [material.ref, plan(current.has(material.ref)
       || material.sourceRefs.some(ref => judgmentRefs.has(ref) && current.has(ref)) ? 1 : 3)];
 
-    if (actionCorrectionRefs.has(material.ref)) return [material.ref, plan(0)];
+    // Recovery admission requires this full proof. Give it room before the
+    // packer offers optional feedback or its navigation address.
+    if (material.ref === capacityIncrease?.lineageRef || actionCorrectionRefs.has(material.ref)) return [material.ref, plan(0)];
 
     if (readProviderPositiveAdmissionMaterial(material, request.operation, request.scope) !== undefined) return [material.ref, plan(0)];
 
@@ -202,6 +207,8 @@ export function centralMaterialDeliveryPlan(request: CentralDeliberationRequest,
       && material.sourceRefs.some(ref => readRefs.has(ref))) return [material.ref, plan(1)];
 
     if (sourceNotices.length > 0) return [material.ref, plan(1, true)];
+
+    if (toolDiscovery !== undefined) return [material.ref, plan(1, true)];
 
     if (material.ref.startsWith("central-runtime-native-catalog:")) return [material.ref, plan(nativeNotices.length > 0 ? 1 : 5, true)];
 

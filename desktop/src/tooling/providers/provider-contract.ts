@@ -6,9 +6,8 @@
 // calls — never raw CDP sockets, never arbitrary script execution in the
 // provider host (§16 WCC-P2-03 禁止项).
 //
-// v1 scope (deliberate): the contract + registry + ONE provider (browser
-// CDP). observe/execute/verify are host-orchestrated — the provider emits
-// MCP tool calls and verification evidence; it never runs code itself.
+// A provider prepares pinned MCP calls and verifies observed results.
+// Dispatch still belongs to the CLI and its existing tool-risk pipeline.
 
 import type { JsonSchemaLike } from './provider-json-schema'
 
@@ -84,6 +83,8 @@ export interface ProviderActionResult {
   readonly effect: ProviderActionResultEffect
   /** Pinned-MCP call the action was routed to (audit + UI display). */
   readonly mcpToolName: string
+  /** Input for the existing classified MCP path. This plan does not grant permission. */
+  readonly mcpInput?: Readonly<Record<string, unknown>>
   readonly detail: string
   readonly warnings: readonly string[]
 }
@@ -111,8 +112,8 @@ export interface DesktopActionProvider {
   readonly id: string
   readonly version: string
   match(target: AppIdentity): ProviderMatch
-  capabilities(): readonly ActionDescriptor[]
+  capabilities(target?: AppIdentity): readonly ActionDescriptor[]
   observe(request: ProviderObservationRequest): Promise<ProviderObservation>
-  execute(request: ProviderActionRequest): Promise<ProviderActionResult>
+  execute(request: ProviderActionRequest, target?: AppIdentity): Promise<ProviderActionResult>
   verify(request: ProviderVerificationRequest): Promise<ProviderVerificationEvidence>
 }

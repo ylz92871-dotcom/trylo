@@ -3,6 +3,7 @@ import type { ExperienceBoundaryReceipt, ExperienceUseFeedback } from "../../../
 import type { CollaborationExperienceContent } from "./contracts.js";
 import { isCollaborationExperienceContent } from "./parse.js";
 import { experienceOwnerFingerprint, liveExperienceAssets } from "./policy.js";
+import { trialUses, trialUseWindow, useSignal } from "./reconsideration.js";
 import { collaborationExperienceSourcesValid } from "./provenance.js";
 
 const DEFAULT_LIMIT = 2, MAX_LIMIT = 4, USES_PER_VERSION = 3, REFS_PER_OBSERVATION = 4;
@@ -33,6 +34,11 @@ export type CollaborationTrialHistoryItem = {
   readonly owner: CollaborationExperienceContent["owner"];
   readonly status: "current" | "historical";
   readonly practice: string;
+  readonly situation: string;
+  readonly conditions: CollaborationExperienceContent["conditions"];
+  readonly responsibilities: readonly string[];
+  readonly expertVersion?: number;
+  readonly parentVersionId?: string;
   readonly evaluation?: CollaborationExperienceContent["evaluation"];
   readonly uses: readonly HistoryUse[];
   readonly omittedUses: number;
@@ -58,6 +64,30 @@ function projectFeedback(feedback: ExperienceUseFeedback, versionId: string): Hi
         omittedSourceRefs: Math.max(0, observation.sourceRefs.length - REFS_PER_OBSERVATION) })) } }) };
 }
 
+/** Receipt timestamps can tie or arrive late. Only Board append order establishes which assessment came last. */
+function indexHistory(state: BoardState, scope: string) {
+  const { dispatched, feedback } = trialUses(state, scope);
+  const arrival = new Map([...feedback.keys()].map((receiptId, index) => [receiptId, index]));
+  const byVersion = new Map<string, ExperienceBoundaryReceipt[]>();
+  for (const use of dispatched.reverse()) for (const versionId of use.versionIds) {
+    const uses = byVersion.get(versionId) ?? [];
+    uses.push(use);
+    byVersion.set(versionId, uses);
+  }
+  const order = (use: ExperienceBoundaryReceipt) => arrival.get(use.receiptId) ?? -1;
+
+  return function historyFor(versionId: string, content: CollaborationExperienceContent) {
+    const fingerprint = experienceOwnerFingerprint(content.owner);
+    const uses = (byVersion.get(versionId) ?? []).filter(use => experienceOwnerFingerprint(use.owner) === fingerprint)
+      .sort((a, b) => order(b) - order(a));
+    const window = trialUseWindow(uses, versionId, feedback, USES_PER_VERSION);
+    const latest = window[0] && feedback.get(window[0].receiptId);
+    const signal = latest && useSignal(latest, versionId);
+    const priority = signal === "counterexample" ? 2 : signal === "support" ? 1 : 0;
+    return { window, feedback, priority, arrival: priority && window[0] ? order(window[0]) : -1, count: uses.length };
+  };
+}
+
 /** Learning context only: no writer, causal verdict, source authorization or implicit revision. */
 export function collaborationTrialHistory(state: BoardState, input: {
   readonly scope: string; readonly issueId: string; readonly limit?: number; readonly maxChars?: number;
@@ -73,31 +103,35 @@ export function collaborationTrialHistory(state: BoardState, input: {
     return [{ versionId: asset.versionId, content }];
   });
   const current = new Set(liveExperienceAssets(state, input.scope).map(asset => asset.versionId));
-  const receipts = (state.collaborationRuntimeReceipts ?? []).filter(receipt => receipt.scope === input.scope);
-  const feedback = new Map(receipts.filter((receipt): receipt is ExperienceUseFeedback => receipt.phase === "use_feedback")
-    .map(receipt => [receipt.usageReceiptId, receipt]));
-  const candidates = eligible.slice().reverse().slice(0, limit).map(({ versionId, content }): CollaborationTrialHistoryItem => {
-    const fingerprint = experienceOwnerFingerprint(content.owner);
-    const uses = receipts.filter((receipt): receipt is ExperienceBoundaryReceipt => receipt.phase === "dispatched"
-      && receipt.versionIds.includes(versionId) && experienceOwnerFingerprint(receipt.owner) === fingerprint);
+  const historyFor = indexHistory(state, input.scope);
+  const candidates = eligible.reverse().map(asset => ({ ...asset, history: historyFor(asset.versionId, asset.content) }))
+    .sort((a, b) => Number(current.has(b.versionId)) - Number(current.has(a.versionId))
+      || b.history.priority - a.history.priority || b.history.arrival - a.history.arrival);
 
+  function project({ versionId, content, history }: typeof candidates[number]): CollaborationTrialHistoryItem {
+    const { window, feedback } = history;
     return { versionId, familyId: content.familyId, owner: content.owner,
+      situation: content.situation, conditions: content.conditions, responsibilities: content.responsibilities,
+      ...(content.expertVersion === undefined ? {} : { expertVersion: content.expertVersion }),
+      ...(content.parentVersionId === undefined ? {} : { parentVersionId: content.parentVersionId }),
       status: current.has(versionId) ? "current" : "historical", practice: content.practice,
       ...(content.evaluation === undefined ? {} : { evaluation: content.evaluation }),
-      uses: uses.slice(-USES_PER_VERSION).reverse().map((dispatch): HistoryUse => {
+      uses: window.map((dispatch): HistoryUse => {
         const response = feedback.get(dispatch.receiptId);
         return { dispatch: { receiptId: dispatch.receiptId, boundary: dispatch.boundary,
           recordedAt: dispatch.recordedAt, versionIds: [...dispatch.versionIds] },
           ...(response === undefined ? { feedbackState: "not_yet_assessed" }
             : { feedbackState: "pa_claim_recorded", feedback: projectFeedback(response, versionId) }) };
-      }), omittedUses: Math.max(0, uses.length - USES_PER_VERSION) };
-  });
+      }), omittedUses: history.count - window.length };
+  }
   const items: CollaborationTrialHistoryItem[] = [];
   const result: CollaborationTrialHistory = { schema: "collaboration-trial-history/v1", issueId: input.issueId,
     attribution: "observational_pa_claims", items, omittedVersions: eligible.length };
 
   // Admit complete version metadata before its uses. Oversized feedback is omitted whole, never clipped into a different claim.
-  for (const candidate of candidates) {
+  for (const entry of candidates) {
+    if (items.length === limit) break;
+    const candidate = project(entry);
     const item = { ...candidate, uses: [] as HistoryUse[], omittedUses: candidate.omittedUses + candidate.uses.length };
 
     items.push(item);

@@ -29,6 +29,7 @@ import { isRoutingReceipt, type RoutingReceipt } from '../domain/routing-receipt
 export const CLI_V1_EVENT_TYPES = [
   'goal_state',
   'workflow_state',
+  'session_title',
   'run_start',
   'message_start',
   'message_delta',
@@ -63,6 +64,8 @@ export type CliV1RunStatus = 'completed' | 'failed' | 'cancelled' | 'unknown';
 export type CliV1Event =
   | WorkflowState
   | { readonly type: 'goal_state'; readonly version: 1; readonly goal: GoalSnapshot }
+  /** Short title summarized from the session's first prompt (before `run_result`). */
+  | { readonly type: 'session_title'; readonly sessionId: string; readonly title: string }
   | { readonly type: 'subagent'; readonly kind: 'spawn' | 'update' | 'end'; readonly id: string;
       readonly teamRunId?: string; readonly memberId?: string;
       readonly activity?: import('./subagent-contract').SubagentToolActivity;
@@ -228,6 +231,8 @@ function fieldsAreValid(type: CliV1EventType, raw: Record<string, unknown>): boo
   switch (type) {
     case 'goal_state': return raw.version === 1 && isGoalSnapshot(raw.goal);
     case 'workflow_state': return isWorkflowState(raw);
+    case 'session_title':
+      return isNonEmptyString(raw.sessionId) && typeof raw.title === 'string' && raw.title.trim().length > 0;
     case 'subagent':
       return isNonEmptyString(raw.id) && ['spawn', 'update', 'end'].includes(String(raw.kind))
         && ['running', 'waiting', 'done', 'failed', 'cancelled'].includes(String(raw.status))

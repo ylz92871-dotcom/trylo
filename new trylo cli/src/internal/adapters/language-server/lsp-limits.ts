@@ -316,12 +316,16 @@ function limitRefusal(serverName: string, what: string, bytes: number | undefine
  * `ensureStarted`/`openDocument`/`query` re-arms the idle watch; a failure
  * leaves the silence running.
  *
- * Close is idempotent per generation: idle expiry and explicit `close` share
- * one guarded delegate call, so a firing that already started plus an
- * explicit `close` — or two explicit closes — settle the same promise instead
- * of tearing down twice. A later successful start re-arms a new generation.
+ * Idle expiry and explicit `close` share one guarded delegate call. The pool
+ * receives idle retirement's completion so it can replace a closed owner after
+ * its process has been reaped. Delegates supporting another explicit start can
+ * re-arm the watch after that start succeeds.
  */
-export function withQueryLimits(port: LanguageServerPort, limits: LspLimits): LanguageServerPort {
+export function withQueryLimits(
+  port: LanguageServerPort,
+  limits: LspLimits,
+  onIdleClose?: (closing: Promise<void>) => void,
+): LanguageServerPort {
   let idle: IdleWatch | undefined;
   let closeDone = false;
   let lastClose: Promise<void> | undefined;
@@ -343,7 +347,9 @@ export function withQueryLimits(port: LanguageServerPort, limits: LspLimits): La
     lastClose = undefined;
     idle?.dispose();
     idle = createIdleWatch(limits.idleTtlMs, () => {
-      void guardedClose();
+      const closing = guardedClose();
+      if (onIdleClose !== undefined) onIdleClose(closing);
+      else void closing;
     });
   };
 

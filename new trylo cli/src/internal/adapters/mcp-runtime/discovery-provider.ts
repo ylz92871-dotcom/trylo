@@ -1,20 +1,26 @@
-import type { ProviderEvent, ProviderMessage, ProviderPort, ProviderForkOptions, ProviderRequest, ProviderToolSpec } from "../../ports/provider.js";
+import type { ProviderEvent, ProviderMessage, ProviderOutboundToolCall, ProviderPort, ProviderForkOptions, ProviderRequest, ProviderToolSpec } from "../../ports/provider.js";
 import { parseToolInput } from "../provider/invalid-tool-input.js";
 import { object } from "./broker-contract.js";
 
 export const MCP_SEARCH = "mcp_search_tools";
 export const MCP_INVOKE = "mcp_call_tool";
 export const INVOKE_SPEC: ProviderToolSpec = { name: MCP_INVOKE,
-    description: "Call an external MCP tool after mcp_search_tools returned its full definition. Use exactly that tool name and arguments. Existing tool permissions still apply.",
+    description: "Call an external MCP tool using its exact name and arguments. Use mcp_search_tools for new tools. A previously used tool can be rediscovered when called in a continued conversation. Existing tool permissions still apply.",
     parameters: { type: "object", properties: { name: { type: "string" }, arguments: { type: "object" } }, required: ["name", "arguments"], additionalProperties: false } };
 
 function external(name: string): boolean { return name.startsWith("mcp__"); }
 
+const CANONICAL_TOOL_NAME = Symbol("MCP canonical tool name");
+type PresentedToolCall = ProviderOutboundToolCall & { readonly [CANONICAL_TOOL_NAME]?: string };
+
 function messageForWire(message: ProviderMessage): ProviderMessage {
     if (!message.toolCalls)
         return message;
-    return { ...message, toolCalls: message.toolCalls.map(call => external(call.name)
-            ? { toolCallId: call.toolCallId, name: MCP_INVOKE, arguments: { name: call.name, arguments: call.arguments } } : call) };
+    // Keep the provenance with each call through request preparation and rebasing.
+    // Provider serialization excludes symbol keys.
+    return { ...message, toolCalls: message.toolCalls.map((call): PresentedToolCall => external(call.name)
+            ? { toolCallId: call.toolCallId, name: MCP_INVOKE, arguments: { name: call.name, arguments: call.arguments },
+                [CANONICAL_TOOL_NAME]: call.name } : call) };
 }
 
 function presentedTools(tools: readonly ProviderToolSpec[]): readonly ProviderToolSpec[] {
@@ -33,7 +39,7 @@ function presentedRequest(request: ProviderRequest, specs: readonly ProviderTool
             || !message.content.endsWith("an unapproved call fails the turn.")) return translated;
 
         const instruction = enabled
-            ? `External capabilities use ${MCP_SEARCH} then ${MCP_INVOKE}. Loading a schema never grants permission.`
+            ? `Discover external capabilities with ${MCP_SEARCH}. Invoke them with ${MCP_INVOKE}. Loading a schema never grants permission.`
             : "Tool availability is not permission; an unapproved call fails the turn.";
 
         return { ...translated, content: `Available tools this run: ${specs.map(tool => tool.name).join(", ")}. ${instruction}` };
@@ -42,7 +48,8 @@ function presentedRequest(request: ProviderRequest, specs: readonly ProviderTool
 
 /** Stable model surface, canonical execution names. The bridge never executes a
  * tool: original names/arguments reach the existing loop's permission gate. */
-export function discoveryProvider(provider: ProviderPort, authorize: (name: string) => boolean): ProviderPort {
+export function discoveryProvider(provider: ProviderPort, isLoaded: (name: string) => boolean,
+    recoverSchema?: (name: string, signal: AbortSignal) => Promise<boolean>): ProviderPort {
     return {
         ...(provider.inputBindingDigest === undefined ? {} : { inputBindingDigest: (request: ProviderRequest) => provider.inputBindingDigest!(presentedRequest(request, presentedTools(request.tools))) }),
         ...(provider.responseFormats ? { responseFormats: provider.responseFormats } : {}),
@@ -56,7 +63,7 @@ export function discoveryProvider(provider: ProviderPort, authorize: (name: stri
         },
         ...(provider.fork ? {
             fork: (messages?: readonly ProviderMessage[], options?: ProviderForkOptions) =>
-                discoveryProvider(provider.fork!(messages?.map(messageForWire), options), authorize),
+                discoveryProvider(provider.fork!(messages?.map(messageForWire), options), isLoaded, recoverSchema),
         } : {}),
         ...(provider.continuation ? { continuation: { ...provider.continuation,
                 ...(provider.continuation.bindCanonicalResponse ? { bindCanonicalResponse: (input: Parameters<NonNullable<typeof provider.continuation.bindCanonicalResponse>>[0]) => provider.continuation!.bindCanonicalResponse!({ ...input, message: messageForWire(input.message) }) } : {}),
@@ -113,14 +120,25 @@ export function discoveryProvider(provider: ProviderPort, authorize: (name: stri
 
                 if (event.type === "tool_call" && event.name === MCP_INVOKE) {
                     const name = event.arguments.name, args = event.arguments.arguments;
-                    if (enabled && typeof name === "string" && external(name) && object(args) && authorize(name)) {
-                        yield { ...event, name, arguments: args };
+                    if (enabled && typeof name === "string" && external(name) && object(args)) {
+                        const resolved = isLoaded(name) || (recoverSchema !== undefined && request.messages.some(message =>
+                            message.role === "assistant" && message.toolCalls?.some((call: PresentedToolCall) =>
+                                (call[CANONICAL_TOOL_NAME] ?? call.name) === name))
+                            && await recoverSchema(name, signal));
+                        if (resolved) {
+                            yield { ...event, name, arguments: args };
+                            continue;
+                        }
                     }
-                    else {
-                        // A malformed/undiscovered invocation is a normal failed tool call.
-                        // Never guess a target or execute against the generic bridge name.
-                        yield { ...event, arguments: {} };
-                    }
+
+                    // The bridge never dispatches an unresolved target. Return the
+                    // discovery failure before the exact-tool permission gate.
+                    const message = !enabled
+                        ? "MCP discovery is unavailable for this turn."
+                        : typeof name !== "string" || !external(name) || !object(args)
+                            ? "mcp_call_tool requires the exact MCP tool name and an arguments object."
+                            : "schema_not_loaded: Call mcp_search_tools for the server or capability, then retry with the returned tool name and arguments.";
+                    yield { type: "tool_call_invalid", toolCallId: event.toolCallId, name: MCP_INVOKE, rawArguments: "", message };
                 }
                 else
                     yield event;

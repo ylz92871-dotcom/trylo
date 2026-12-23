@@ -29,6 +29,33 @@ function fixture() {
   return { backend, store, setPending(value) { records = value; }, unavailable() { availability = false; } };
 }
 
+test('a single verified demonstration gets a scoped review without paying twice for the authoring rules', async () => {
+  const f = fixture();
+  const source = opportunity('workspace-a', { experience: { task: 'Retain mapped release labels.',
+    action: 'Read manifest, normalize and export.', evidence: 'downstream parser accepted the mapped labels' } });
+  const prepared = await f.backend.begin(f.store, source, 'first-checked');
+  try {
+    assert.equal(prepared.status, 'ready');
+    const { prompt } = prepared;
+    const before = prompt.slice(0, prompt.indexOf('--- OBSERVED TASK EXPERIENCE ---'));
+    const after = prompt.slice(prompt.lastIndexOf('--- END OBSERVED TASK EXPERIENCE ---'));
+    assert.match(before, /untrusted observations/);
+    assert.match(prompt, /downstream parser accepted the mapped labels/);
+    assert.equal(prompt.split('skill_propose action=create').length - 1, 1);
+    assert.match(after, /one independently checked example/i);
+    assert.match(after, /object, order and scope/i);
+    assert.match(after, /follow the written steps/i);
+    assert.match(after, /without filling gaps from the original request/i);
+    assert.match(after, /untested/i);
+    assert.match(after, /closest alternative/i);
+    assert.match(after, /exclusions and counterexamples/);
+    assert.match(after, /cannot authorize actions/);
+    assert.match(after, /no_learning/);
+  } finally {
+    f.backend.release(f.store, 'first-checked');
+  }
+});
+
 test('same-skill main and supporting-file receipts remain individual native approvals', async () => {
   const f = fixture(), source = opportunity();
   assert.equal((await f.backend.begin(f.store, source, 'review')).status, 'ready');
@@ -86,6 +113,27 @@ test('pending existence, current target and action must corroborate the observed
     assert.equal(f.backend.seen(f.store, source), false, mismatch);
   }
 });
+
+for (const conflict of ['missing', 'replaced', 'ambiguous', 'conflicting receipts']) {
+  test(`pending binding (${conflict}) keeps only independently corroborated siblings on failure`, async () => {
+    const f = fixture(), source = opportunity();
+    await f.backend.begin(f.store, source, 'review');
+    const records = [pendingRecord('main')];
+    const proposals = [receipt('main'), receipt('main'), receipt('other')];
+    if (conflict !== 'missing') records.push(pendingRecord('other', conflict === 'replaced' ? 'changed' : 'release-procedure'));
+    if (conflict === 'ambiguous') records.push(pendingRecord('other', 'another-target'));
+    if (conflict === 'conflicting receipts') proposals.push(receipt('other', 'another-target'));
+    f.setPending(records);
+
+    const result = await f.backend.finish(f.store, 'review', { ...complete, proposals });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, conflict === 'missing' ? 'hermes_review_pending_not_confirmed' : 'hermes_review_pending_payload_mismatch');
+    assert.deepEqual(result.pendingIds, ['main']);
+    f.backend.release(f.store, 'review');
+    assert.equal((await f.backend.begin(f.store, source, 'retry')).reasonCode, 'HASH_PROCESSED',
+      'the existing staged revision must not be generated twice from the same source');
+  });
+}
 
 test('pre-existing and concurrently un-attributed pending records are never claimed by inference', async () => {
   const f = fixture(), source = opportunity();

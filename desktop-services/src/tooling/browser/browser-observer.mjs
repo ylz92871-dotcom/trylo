@@ -25,6 +25,7 @@ export function createBrowserObserver({ storageRoot, emit, allocatePort = freePo
   let selected = '';
   let timer;
   let generation = 0;
+  let polling;
   let bridge;
   let connectedPort = 0;
   let readyTarget = '';
@@ -49,10 +50,16 @@ export function createBrowserObserver({ storageRoot, emit, allocatePort = freePo
     const key = scopeKey({ projectRoot, conversationId });
     const id = `${key}:${packageId}`;
     providers.set(key, packageId);
-    if (!endpoints.has(id)) endpoints.set(id, Promise.resolve(allocatePort()));
+    if (!endpoints.has(id)) {
+      const reservation = Promise.resolve().then(allocatePort).catch(error => {
+        if (endpoints.get(id) === reservation) endpoints.delete(id);
+        throw error;
+      });
+      endpoints.set(id, reservation);
+    }
     const port = await endpoints.get(id);
     await fsp.mkdir(path.dirname(endpointFile(key)), { recursive: true });
-    await fsp.writeFile(endpointFile(key), JSON.stringify({ packageId, port }));
+    if (providers.get(key) === packageId) await fsp.writeFile(endpointFile(key), JSON.stringify({ packageId, port }));
     if (packageId === 'chrome-devtools') {
       return ['--headless', '--viewport=1440x900', `--chromeArg=--remote-debugging-port=${port}`, '--chromeArg=--remote-debugging-address=127.0.0.1'];
     }
@@ -89,40 +96,46 @@ export function createBrowserObserver({ storageRoot, emit, allocatePort = freePo
     } });
     bridge = observerBridge;
     report('starting', '等待当前任务打开浏览器');
+    const controller = new AbortController();
+    polling = controller;
+    const { signal } = controller;
     const poll = async () => {
-      if (version !== generation) return;
-      if (observerBridge.terminalError) return;
+      if (signal.aborted || observerBridge.terminalError) return;
       try {
-        const candidates = [...endpoints.entries()].filter(([id]) => id === `${key}:${providers.get(key)}`);
-        for (const [, portPromise] of candidates) {
-          try {
-          const port = await portPromise;
-          const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(500) });
-          const pages = await response.json();
-          if (!response.ok || !pages.some(p => p.type === 'page')) continue;
-          const page = pages.find(p => p.type === 'page' && p.url !== 'about:blank');
-          if (!page) continue;
-          if (!connectedPort && readyTarget !== page.id) { readyTarget = page.id; continue; }
-          if (version !== generation) return;
-          if (connectedPort !== port || observerBridge.state !== 'running') {
-            await observerBridge.stop();
-            const result = await observerBridge.start({ cdpPort: port, viewportWidth: bootViewport?.width, viewportHeight: bootViewport?.height });
-            if (version !== generation) { await observerBridge.stop(); return; }
-            if (result.ok) connectedPort = port;
-          } else {
-            await observerBridge.refreshTarget(pages);
-          }
-          break;
-          } catch { /* Another configured provider may be the one in use. */ }
+        const port = await endpoints.get(`${key}:${providers.get(key)}`);
+        if (!port || signal.aborted) return;
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.any([signal, AbortSignal.timeout(500)]) });
+        if (!response.ok) return;
+        const pages = await response.json();
+        const page = Array.isArray(pages) && pages.find(item => item.type === 'page' && item.url !== 'about:blank');
+        if (!page || signal.aborted) return;
+        if (connectedPort !== port) {
+          const candidate = `${port}:${page.id}`;
+          if (readyTarget !== candidate) { readyTarget = candidate; return; }
         }
+        if (connectedPort === port && observerBridge.state === 'running') {
+          await observerBridge.refreshTarget(pages);
+          return;
+        }
+        await observerBridge.stop();
+        if (signal.aborted) return;
+        const result = await observerBridge.start({ cdpPort: port, viewportWidth: bootViewport?.width, viewportHeight: bootViewport?.height });
+        if (!signal.aborted && result.ok) connectedPort = port;
       } catch { /* The MCP launches lazily; an absent endpoint is a waiting state. */ }
-      if (version === generation) timer = setTimeout(poll, 650);
+      finally {
+        if (!signal.aborted && !observerBridge.terminalError) {
+          timer = setTimeout(poll, 650);
+          timer.unref();
+        }
+      }
     };
     void poll();
     return { ok: true, scope: key };
   }
   async function stop() {
     generation++;
+    polling?.abort();
+    polling = undefined;
     clearTimeout(timer);
     selected = '';
     connectedPort = 0;

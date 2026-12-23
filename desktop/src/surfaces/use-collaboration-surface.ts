@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { CollaborationSurface } from './types';
+import { collaborationViewKey, type CollaborationSurface, type CollaborationViewScope } from './types';
 
-export interface CollaborationViewScope {
-  readonly workspaceKey: string;
-  readonly mode: 'code' | 'work';
-  readonly conversationId: string | null;
-}
+export type { CollaborationViewScope } from './types';
+
 export interface CollaborationViewStorage {
   load(): string | null;
   save(raw: string): void;
@@ -40,7 +37,7 @@ function loadChoices(storage: CollaborationViewStorage): Choices {
 /** Only explicit choices persist. History supplies a default, never a new task. */
 export function useCollaborationSurface(scope: CollaborationViewScope, hasTeamHistory: boolean,
   storage: CollaborationViewStorage = browserStorage): readonly [CollaborationSurface, (surface: CollaborationSurface) => void] {
-  const key = JSON.stringify([scope.workspaceKey, scope.mode, scope.conversationId]);
+  const key = collaborationViewKey(scope);
   const [state, setState] = useState(() => ({ choices: loadChoices(storage), saveNeeded: false }));
   useEffect(() => {
     if (!state.saveNeeded) return;

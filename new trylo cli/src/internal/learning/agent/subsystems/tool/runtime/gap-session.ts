@@ -24,7 +24,7 @@ export function createToolGapSession(host: ToolGapSessionInput): ToolGapRuntime 
     ledger,
     now: host.now,
     warn: host.warn,
-    decisionHistory: tool => readToolDecisionHistory(host.boardRoot, host.ledgerRoot, tool),
+    decisionHistory: tool => readToolDecisionHistory(host.boardRoot, host.ledgerRoot, tool, host.workspaceId),
     ...(host.workspaceId === undefined ? {} : { pipelineScope: host.workspaceId }),
   });
   const dispatched = new Set<string>();

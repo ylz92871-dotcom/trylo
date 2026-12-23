@@ -1,10 +1,12 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type {
-  LedgerPort,
-  LedgerReadResult,
-  LedgerWriteResult,
-  UserLearningRecord,
+import {
+  USER_LEDGER_APPEND_CONFLICT,
+  replayedUserWrite,
+  type LedgerPort,
+  type LedgerReadResult,
+  type LedgerWriteResult,
+  type UserLearningRecord,
 } from "../../learning/domains/user/scheduler-ports.js";
 import { artifactOriginKey, editPolicyKey } from "../../learning/domains/user/artifact-edit.js";
 import { decodeUserLedgerRecord } from "./ledger-codec.js";
@@ -87,7 +89,7 @@ export function createFileLedgerPort(root: string): LedgerPort {
         return false;
       }
     },
-    append(records, generation) {
+    append(records, generation, accepts) {
       if (records.length === 0) return { ok: true, appended: 0 };
 
       try {
@@ -99,6 +101,26 @@ export function createFileLedgerPort(root: string): LedgerPort {
           if (generation !== undefined && generation !== readUserLedgerGeneration(root)) {
             return { ok: false, reason: "ledger_generation_changed" };
           }
+          // A replay must not resurrect a revoked default, even outside the event tail.
+          // Ordinary observations and policy selection keep the incremental path.
+          if (records.some(row => row.record === "explicit_policy_change")) {
+            const history = readUserLedgerRows(file);
+            if (!history.ok) return history;
+            if (replayedUserWrite(records, history.records)) return { ok: true, appended: 0 };
+          }
+          // Concurrent observers can prepare from the same old snapshot. Compare
+          // with the actual latest exposure under the existing lock, not a cached turn.
+          if (records[0]?.record === "policy_fielding") {
+            const snapshot = readUserLedgerProjection(root, file, generation ?? readUserLedgerGeneration(root), true);
+            if (snapshot === undefined) return { ok: false, reason: "ledger_projection_unavailable" };
+            if (replayedUserWrite(records, snapshot.records)) return { ok: true, appended: 0 };
+          }
+          if (accepts !== undefined) {
+            const current = readLedger(file);
+            if (!current.ok) return current;
+            if (current.unreadable > 0 || !accepts(current.records)) return { ok: false, reason: USER_LEDGER_APPEND_CONFLICT };
+          }
+
           appendFileSync(file, records.map(encodeUserLedgerRecord).join(""), { encoding: "utf8", mode: 0o600 });
           return { ok: true, appended: records.length };
         } finally {

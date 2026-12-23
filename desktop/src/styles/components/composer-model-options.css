@@ -1,0 +1,244 @@
+.input-bar__trailing .model-selector__chip--run {
+  height: 28px;
+  border-radius: 8px;
+  padding-inline: 8px;
+}
+
+.model-selector__chip--run:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-elevated);
+  color: var(--fg);
+}
+
+.model-selector__chip-effort {
+  flex-shrink: 0;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--border-strong);
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+
+.composer-model-options {
+  --reasoning-thumb-size: 28px;
+  --reasoning-thumb-surface: #f9f8f7;
+  --reasoning-thumb-shadow: 0 1px 3px #25212c35;
+  --reasoning-panel-shadow: 0 14px 30px -10px #26221c26;
+  --reasoning-title: var(--link);
+  --reasoning-rail-fill: color-mix(in oklab, var(--link) 84%, var(--surface-card));
+  --reasoning-rail-rest: color-mix(in srgb, var(--fg) 11%, var(--surface-card));
+  position: fixed;
+  z-index: 60;
+  width: min(260px, calc(100vw - 24px));
+  overflow: auto;
+  padding: 10px 12px 9px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 60%, var(--surface-card));
+  border-radius: 17px;
+  background: var(--surface-card);
+  color: var(--fg);
+  box-shadow: var(--reasoning-panel-shadow);
+  font-size: var(--text-sm);
+}
+
+:root[data-theme="dark"] .composer-model-options {
+  --reasoning-panel-shadow: 0 14px 32px -10px #0007;
+  --reasoning-rail-fill: color-mix(in oklab, var(--link) 66%, #18303e);
+}
+
+.composer-model-options[data-mode="ultra"] { --reasoning-title: #65439a; }
+
+:root[data-theme="dark"] .composer-model-options[data-mode="ultra"] {
+  --reasoning-title: #bba1e0;
+}
+
+.composer-model-options__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 27px;
+}
+
+.composer-model-options__heading--quick {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  align-items: start;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.composer-model-options__identity {
+  grid-column: 2;
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+}
+
+.composer-model-options__selection {
+  color: var(--reasoning-title);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.composer-model-options__model,
+.composer-model-options__model-link {
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+}
+
+.composer-model-options__model,
+.composer-model-options__model-link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-model-options__more,
+.composer-model-options__model-link,
+.composer-model-options__nav {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-muted);
+}
+
+.composer-model-options__model-link {
+  max-width: 100%;
+  gap: 3px;
+  min-height: 20px;
+  padding-inline: 2px;
+  border-radius: 4px;
+}
+
+.composer-model-options__model-link:hover,
+.composer-model-options__nav:hover { color: var(--fg); }
+.composer-model-options__model-link > svg { flex-shrink: 0; }
+
+.composer-model-options__more {
+  grid-column: 3;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.composer-model-options__more:hover { background: var(--bg-elevated); color: var(--fg); }
+
+.composer-model-options__nav {
+  flex: 0 0 auto;
+  gap: 3px;
+  min-height: 26px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  font-size: var(--text-xs);
+}
+
+.composer-model-options__scale { position: relative; height: 34px; }
+
+.composer-model-options__ppt-hint {
+  margin: 6px 0 0;
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.composer-model-options__rail {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: calc(var(--reasoning-thumb-size) / 2 - 2px);
+  height: 24px;
+  border-radius: 99px;
+  transform: translateY(-50%);
+  background: linear-gradient(
+    to right,
+    var(--reasoning-rail-fill) var(--reasoning-progress),
+    var(--reasoning-rail-rest) 0
+  );
+  pointer-events: none;
+}
+
+.composer-model-options[data-mode="ultra"] .composer-model-options__rail {
+  background:
+    radial-gradient(ellipse 55% 145% at 46% 78%, #c3acf0ac, #9b83d45c 48%, transparent 100%),
+    linear-gradient(105deg in oklab, #393f88, #68559d 52%, #564274);
+}
+
+.composer-model-options__tick {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg) 58%, transparent);
+}
+
+.composer-model-options[data-mode="ultra"] .composer-model-options__tick {
+  background: #f5edff76;
+}
+
+.composer-model-options__tick:last-child {
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.composer-model-options__range {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.composer-model-options__range::-webkit-slider-runnable-track {
+  height: var(--reasoning-thumb-size);
+  background: transparent;
+}
+
+.composer-model-options__range::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--reasoning-thumb-size);
+  height: var(--reasoning-thumb-size);
+  border: 0;
+  border-radius: 50%;
+  background: var(--reasoning-thumb-surface);
+  box-shadow: var(--reasoning-thumb-shadow);
+}
+
+.composer-model-options__range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--reasoning-thumb-size);
+  height: var(--reasoning-thumb-size);
+  border: 0;
+  border-radius: 50%;
+  background: var(--reasoning-thumb-surface);
+  box-shadow: var(--reasoning-thumb-shadow);
+}
+
+.composer-model-options > .settings-modal__field { margin-top: 8px; }
+.composer-model-options .context-window-fields { margin: 8px 0; }
+.composer-model-options__roles { color: var(--fg-muted); font-size: var(--text-xs); }
+.composer-model-options__roles summary { cursor: pointer; }
+.composer-model-options__roles p { margin: 6px 0 0; line-height: 1.5; }
+.composer-model-options__error { margin: 8px 0 0; color: var(--danger); }
+
+.composer-model-options :is(button, summary, input):focus-visible,
+.model-selector__chip--run:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .input-bar__trailing .model-selector__chip--run,
+  .composer-model-options__heading button { min-height: 44px; }
+  .composer-model-options__heading--quick {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+  }
+  .composer-model-options__more { width: 44px; }
+  .composer-model-options__scale { height: 44px; }
+}

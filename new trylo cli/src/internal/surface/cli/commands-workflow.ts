@@ -9,6 +9,8 @@ import type {
 import { findWorkflow, loadWorkflows, type Workflow } from "./workflow-store.js";
 import { tryloHome } from "./session-paths.js";
 import { reportFailure } from "./run-failure.js";
+import { workflowListText, workflowShowText } from "./workflow-terminal.js";
+import { singleLine } from "./tui/text.js";
 
 /**
  * `workflow list|show|run` handlers (WP24.2 / A08).
@@ -48,6 +50,11 @@ export function handleWorkflowList(ctx: CliContext, options: WorkflowListOptions
     return EXIT_CODES.OK;
   }
 
+  if (ctx.stdoutIsTty === true) {
+    ctx.stdout(workflowListText(ctx, workflows));
+    return EXIT_CODES.OK;
+  }
+
   if (workflows.length === 0) {
     ctx.stdout("no workflows installed\n");
     return EXIT_CODES.OK;
@@ -60,14 +67,19 @@ export function handleWorkflowList(ctx: CliContext, options: WorkflowListOptions
   return EXIT_CODES.OK;
 }
 
+function missingWorkflow(ctx: CliContext, name: string, structured: boolean): ExitCode {
+  const terminal = ctx.stderrIsTty === true && !structured;
+  return reportFailure(ctx, {
+    exitCode: EXIT_CODES.CONFIG,
+    message: terminal ? `未找到工作流 · ${singleLine(name)}` : `no such workflow: ${name}`,
+    hint: terminal ? "查看可用工作流  trylo workflow list" : "`trylo workflow list` shows the runnable ones",
+  });
+}
+
 export function handleWorkflowShow(ctx: CliContext, options: WorkflowShowOptions): ExitCode {
   const found = findWorkflow(loadWorkflowsFor(ctx), options.name);
   if (found === undefined) {
-    return reportFailure(ctx, {
-      exitCode: EXIT_CODES.CONFIG,
-      message: `no such workflow: ${options.name}`,
-      hint: "`trylo workflow list` shows the runnable ones",
-    });
+    return missingWorkflow(ctx, options.name, options.json);
   }
 
   if (options.json) {
@@ -77,7 +89,7 @@ export function handleWorkflowShow(ctx: CliContext, options: WorkflowShowOptions
     return EXIT_CODES.OK;
   }
 
-  ctx.stdout(`${found.prompt}\n`);
+  ctx.stdout(ctx.stdoutIsTty === true ? workflowShowText(ctx, found) : `${found.prompt}\n`);
 
   return EXIT_CODES.OK;
 }
@@ -90,11 +102,7 @@ export async function handleWorkflowRun(ctx: CliContext, options: WorkflowRunOpt
 
   const found = findWorkflow(loadWorkflowsFor(ctx), options.name);
   if (found === undefined) {
-    return reportFailure(ctx, {
-      exitCode: EXIT_CODES.CONFIG,
-      message: `no such workflow: ${options.name}`,
-      hint: "`trylo workflow list` shows the runnable ones",
-    });
+    return missingWorkflow(ctx, options.name, options.run.format === "stream-json" || options.run.permissionPromptTool === "stdio");
   }
 
   // The run is loaded lazily for the same reason `commands.ts` loads it
@@ -106,6 +114,7 @@ export async function handleWorkflowRun(ctx: CliContext, options: WorkflowRunOpt
     ctx,
     {
       ...options.run,
+      workflowName: found.name,
       message: [found.prompt, ...options.run.message],
     },
     sink,

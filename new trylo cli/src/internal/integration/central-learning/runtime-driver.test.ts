@@ -20,6 +20,7 @@ import { createCentralDeliberationReceiptsAtRoot } from "./deliberation-receipts
 import { createCentralRuntimeOrganization } from "./runtime-organization.js";
 import { createCentralOrganizationService } from "./organization-service.js";
 import { createCentralRuntimeSource } from "./runtime-source.js";
+import { CentralRuntimeBlocked } from "../../learning/central/runtime/errors.js";
 import type { CentralDeliberationOutput, CentralDeliberationPort, CentralDeliberationRequest, CentralLearningConfiguration, CentralLearningDriveInput,
   CentralLearningDriverProgress, CentralLearningIntentDraft, CentralLearningOperation, CentralRuntimeExecutionPort,
   CentralRuntimeMaterial, CentralRuntimeOrganizationPort, CentralRuntimeSnapshot, CentralRuntimeSourcePort, CentralRuntimeWorkResult } from "../../learning/central/runtime/contracts.js";
@@ -123,6 +124,32 @@ async function harness(t: TestContext, semantic: Semantic, override: Partial<Cen
   return { boardRoot, requests, sourceReads, published, driver, input, source, execution,
     state: () => createCentralRuntimeStore({ boardRoot, enabled: () => true }).read(scope) };
 }
+
+test("a native quote that exceeds a local envelope immediately returns its sizing evidence for reconsideration", async t => {
+  const proposed = operation("dispatch:short-prompt", "dispatch");
+  const detail = "Method research prompt requires 8500 characters; operation allows 8000.";
+  const h = await harness(t, (request, index) => {
+    if (index === 1) return output([intent({ kind: "ready", operation: proposed })]);
+
+    assert.ok(request.materials.some(row => row.kind === "work_result" && row.text.includes(detail)));
+    return output([waitingIntent()]);
+  }, {
+    async prepare() { throw new CentralRuntimeBlocked("method_research_prompt_or_budget_boundary", [sourceRef], "preparation", detail); },
+    async execute() { assert.fail("a declined quote does not start a native worker"); },
+  });
+
+  await h.driver.drive(h.input);
+  const returned = await h.driver.drive(h.input);
+  assert.equal(returned.state, "ready");
+  const checkpoint = await h.state();
+  const completed = checkpoint.state.completed.find(row => row.operation.operationId === proposed.operationId);
+  assert.ok(completed !== undefined);
+  assert.ok(completed.publicResult.includes(detail));
+  assert.deepEqual(completed.resultRefs, [sourceRef]);
+  assert.deepEqual(checkpoint.state.running, []);
+  await h.driver.drive(h.input);
+  assert.equal(h.requests.length, 2);
+});
 
 test("automatic output investment is canonical before issue and never rewrites the model's next thought", async t => {
   let selections = 0;

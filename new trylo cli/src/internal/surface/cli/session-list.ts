@@ -25,6 +25,8 @@ export type EnrichedSession = {
   readonly bytes: number;
   readonly modifiedAtMs: number;
   readonly displayName: string | undefined;
+  /** Title summarized from the first prompt; a manual `displayName` wins over it. */
+  readonly title: string | undefined;
   readonly archived: boolean;
   readonly metaCorrupt: boolean;
   readonly preview: string | undefined;
@@ -61,12 +63,13 @@ type SessionMeta = {
   readonly bytes: number;
   readonly modifiedAtMs: number;
   readonly displayName: string | undefined;
+  readonly title: string | undefined;
   readonly archived: boolean;
   readonly metaCorrupt: boolean;
 };
 
 function describeOne(dir: string, id: string, bytes: number, modifiedAtMs: number): SessionMeta {
-  const base = { id, bytes, modifiedAtMs, displayName: undefined, archived: false, metaCorrupt: false } as const;
+  const base = { id, bytes, modifiedAtMs, displayName: undefined, title: undefined, archived: false, metaCorrupt: false } as const;
   const meta = loadSessionMeta(dir, id);
   if (!meta.ok) {
     return { ...base, metaCorrupt: true };
@@ -75,6 +78,7 @@ function describeOne(dir: string, id: string, bytes: number, modifiedAtMs: numbe
   return {
     ...base,
     ...(meta.meta.displayName === undefined ? {} : { displayName: meta.meta.displayName }),
+    ...(meta.meta.title === undefined ? {} : { title: meta.meta.title }),
     archived: meta.meta.archived === true,
   };
 }
@@ -137,14 +141,15 @@ export async function enrichSessions(
   return enriched;
 }
 
-function matchesSearch(session: Pick<SessionMeta, "id" | "displayName">, search: string): boolean {
+function matchesSearch(session: Pick<SessionMeta, "id" | "displayName" | "title">, search: string): boolean {
   const needle = search.toLowerCase();
   return session.id.toLowerCase().includes(needle) ||
-    (session.displayName ?? "").toLowerCase().includes(needle);
+    (session.displayName ?? "").toLowerCase().includes(needle) ||
+    (session.title ?? "").toLowerCase().includes(needle);
 }
 
 function rowText(session: EnrichedSession, now: number): ReadonlyArray<string> {
-  const name = session.displayName ?? "—";
+  const name = session.displayName ?? session.title ?? "—";
   const health = session.health === "ok"
     ? (session.metaCorrupt ? "[sidecar-corrupt]" : "")
     : `[${session.health}]`;
@@ -172,6 +177,7 @@ export async function handleSessionList(ctx: CliContext, request: SessionListReq
       sessions: visible.map(session => ({
         id: session.id,
         displayName: session.displayName ?? null,
+        title: session.title ?? null,
         archived: session.archived,
         bytes: session.bytes,
         modifiedAtMs: session.modifiedAtMs,

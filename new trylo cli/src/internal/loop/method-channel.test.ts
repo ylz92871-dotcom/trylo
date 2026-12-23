@@ -70,6 +70,21 @@ test("a closed, parseable fence is stripped out of the visible text", () => {
   assert.equal(disposition.code, undefined);
 });
 
+test("a short Topic fence stays hidden when the same text block has a long deliverable", () => {
+  const topic = '{"kind":"no_topic","reason":"No reusable rule supported by this task"}';
+  const annex = fenced(topic);
+  const answer = `\n${JSON.stringify({ records: Array.from({ length: 120 }, (_, index) => ({ index, accepted: true })) })}`;
+  assert.ok(answer.length > MAX_HELD_CHARS);
+  assert.deepEqual(dispositionOf(annex + answer), { visible: answer, proposal: topic });
+
+  const channel = createMethodChannel();
+  const beforeEnd = feed(channel, [annex, answer.slice(0, 10), answer.slice(10)]);
+  const end = channel.rewrite({ type: "text_end", blockId: "b1" });
+  assert.equal(beforeEnd, answer);
+  assert.equal(deltasAfter(end), "");
+  assert.deepEqual(channel.take(), { proposal: topic });
+});
+
 test("a fence the model opened and never closed is shown, not swallowed", () => {
   const text = `I wrote the file.\n\n${MARKER}\n{"hint":"half a th`;
   const disposition = dispositionOf(text);

@@ -30,6 +30,7 @@ import { probePlaywrightChromium } from './tool-browser-condition.mjs';
 import { probeAppCondition } from './tool-app-condition.mjs';
 import { defaultProbeWindowsInputAccess } from './computer-control/windows/windows-input-access.mjs';
 import { toolRuntimeIdentity } from './tool-runtime-identity.mjs';
+import { officeCliChildEnv } from './officecli-env.mjs';
 
 const VERSION_PROBE_TIMEOUT_MS = 2000;
 // Node MCP startup competes with desktop builds on Windows; a real browser
@@ -151,6 +152,7 @@ function probeVersionOnce(executable, timeoutMs, runner) {  return new Promise((
       child = spawn(command, args, {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
+        env: officeCliChildEnv(),
       });
     } catch {
       finish(null);

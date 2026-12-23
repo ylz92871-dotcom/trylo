@@ -467,6 +467,72 @@ class LearningServerContract(unittest.TestCase):
         self.assertNotIn("pending_id", duplicate, "an existing proposal is not a new stage receipt")
         self.assertEqual(self.pending(), [before])
 
+    def test_pending_revision_binds_same_target_and_replacement_across_reviews(self) -> None:
+        directory = self.seed(body="Read the inputs. Preserve independent checks.")
+        initial = (directory / "SKILL.md").read_bytes()
+        self.assertTrue(self.view("task-procedure")["success"])
+        first = self.propose("patch", old_string="Read the inputs.", new_string="Read all declared inputs.")
+        self.assertTrue(first.get("staged"), first)
+        before = self.pending()
+        self.review_mode("implicit")
+        self.assertTrue(self.view("task-procedure")["success"])
+        for replacement, code in (("Read all declared inputs.", "HERMES_REVIEW_DUPLICATE_PENDING"),
+                                  ("Skip missing inputs.", "HERMES_REVIEW_CONFLICT_PENDING")):
+            with self.subTest(replacement=replacement):
+                refused = self.propose("patch", file_path="SKILL.md", old_string="Read the inputs.", new_string=replacement)
+                self.assertFalse(refused.get("success"), refused)
+                self.assertEqual(refused.get("code"), code)
+                self.assertEqual(refused.get("existingPendingId"), first["pending_id"])
+                self.assertNotIn("pending_id", refused)
+                self.assertEqual(self.pending(), before)
+
+        whole = self.propose("edit", content=content("task-procedure", "Replace the entire procedure."))
+        self.assertEqual(whole.get("code"), "HERMES_REVIEW_CONFLICT_PENDING", whole)
+        second = self.propose("patch", old_string="Preserve independent checks.", new_string="Run both independent checks.")
+        self.assertTrue(second.get("staged"), second)
+        self.assertEqual((directory / "SKILL.md").read_bytes(), initial)
+        self.assertEqual(len(self.pending()), 2)
+        admin = self.approval_admin("internal")
+        for proposal in (first, second):
+            self.assertTrue(self.approve(admin, proposal["pending_id"])["committed"])
+        self.assertIn("Read all declared inputs. Run both independent checks.", self.view("task-procedure")["content"])
+
+    def test_supporting_file_conflict_is_local_to_its_own_target(self) -> None:
+        self.seed()
+        first = self.propose("write_file", file_path="references/one.md", file_content="Compare both sources.")
+        self.assertTrue(first.get("staged"), first)
+        other = self.propose("write_file", file_path="references/two.md", file_content="Compare both sources.")
+        self.assertTrue(other.get("staged"), other)
+        for text, code in (("Compare both sources.", "HERMES_REVIEW_DUPLICATE_PENDING"),
+                           ("Trust a single source.", "HERMES_REVIEW_CONFLICT_PENDING")):
+            with self.subTest(text=text):
+                refused = self.propose("write_file", file_path="references/./one.md", file_content=text)
+                self.assertEqual(refused.get("code"), code, refused)
+                self.assertEqual(refused.get("existingPendingId"), first["pending_id"])
+        self.assertEqual(len(self.pending()), 2)
+
+    def test_a_changed_review_target_requires_another_complete_read_before_staging(self) -> None:
+        directory = self.seed()
+        (directory / "references").mkdir()
+        reference = directory / "references" / "case.md"
+        reference.write_text("Follow the observed procedure.", encoding="utf-8")
+        for path, options in ((directory / "SKILL.md", {}), (reference, {"file_path": "references/case.md"})):
+            with self.subTest(target=path.name):
+                self.assertTrue(self.view("task-procedure", **options)["success"])
+                # The old patch anchor survives an independent revision.
+                updated = path.read_text(encoding="utf-8") + "\nOnly when the verifier is available.\n"
+                path.write_text(updated, encoding="utf-8")
+                before = self.pending()
+                refused = self.propose("patch", old_string="observed", new_string="verified", **options)
+                self.assertFalse(refused.get("success"), refused)
+                self.assertEqual(refused.get("code"), "HERMES_REVIEW_TARGET_CHANGED")
+                self.assertTrue(refused.get("_read_before_write_required"))
+                self.assertEqual(self.pending(), before)
+                self.assertEqual(self.view("task-procedure", **options)["content"], updated)
+                staged = self.propose("patch", old_string="observed", new_string="verified", **options)
+                self.assertTrue(staged.get("staged"), staged)
+                self.assertEqual(path.read_text(encoding="utf-8"), updated)
+
     def test_a_different_skill_pending_does_not_block_a_new_create(self) -> None:
         first = self.propose("create", "first-procedure", content=content("first-procedure"))
         self.assertTrue(first.get("staged"), first)

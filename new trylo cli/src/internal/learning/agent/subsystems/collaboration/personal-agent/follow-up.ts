@@ -54,10 +54,15 @@ export function collaborationFollowUp(state: BoardState, input: {
   const feedback = new Set(receipts.filter(receipt => receipt.phase === "use_feedback").map(receipt => receipt.usageReceiptId));
   const dispatched = receipts.filter((receipt): receipt is ExperienceBoundaryReceipt => receipt.phase === "dispatched");
   // A child assignment has its own taskId. Its frozen team-run binding places it within the current PA task.
-  const currentTask = (receipt: ExperienceBoundaryReceipt) => receipt.boundary.taskId === input.currentTaskId
-    || input.currentTeamRunId !== undefined && receipt.boundary.teamRunId === input.currentTeamRunId;
-  // Keep canonical order within each task group. A completed cursor remains valid because it names the original dispatch.
-  const ordered = [...dispatched.filter(currentTask), ...dispatched.filter(receipt => !currentTask(receipt))];
+  const currentTask = (receipt: ExperienceBoundaryReceipt) =>
+    input.currentTeamRunId !== undefined && receipt.boundary.teamRunId !== undefined
+      ? receipt.boundary.teamRunId === input.currentTeamRunId
+      : receipt.boundary.taskId === input.currentTaskId;
+  // A PA continuation can fill the page before the first member returns. Apply the same member priority
+  // as the compact PA signal before paging, retaining Board order and completed cursors within each group.
+  const current = dispatched.filter(currentTask);
+  const ordered = [...current.filter(receipt => receipt.owner.kind !== "personal_agent"),
+    ...current.filter(receipt => receipt.owner.kind === "personal_agent"), ...dispatched.filter(receipt => !currentTask(receipt))];
   const cursorIndex = input.afterReceiptId === undefined ? -1 : ordered.findIndex(receipt => receipt.receiptId === input.afterReceiptId);
   const cursor = input.afterReceiptId === undefined ? "start" : cursorIndex < 0 ? "invalid" : "continued";
   const pending = ordered.flatMap((receipt, index) => {

@@ -11,6 +11,7 @@ import { createToolEvolutionArchive } from "./evolution-archive.js";
 import { openToolCandidateUse } from "./evolution-use.js";
 import { prepareToolImprovement } from "./evolution-trials.js";
 import { readToolDecisionHistory } from "./decision-history.js";
+import { readToolUsageContext } from "./usage-context.js";
 import { recordToolTaskFeedback, readToolTaskFeedback, type ToolTaskFeedback } from "./tool-task-feedback.js";
 import { recordAndScheduleToolTaskFeedback, resumeToolFeedbackLearning } from "./feedback-learning.js";
 import type { ToolEvolutionArtifact } from "../domain/evolution/artifact.js";
@@ -35,6 +36,13 @@ test("successful calls corroborate one semantic report in the normal model turn 
   assert.ok(await runtime.port.requestPrompt({ turnId: "t", beat: 2, toolNames: ["read_file"] }));
   assert.equal(runtime.port.intentOn("t", 2), true, "same beat must still strip the report channel");
   assert.equal(runtime.port.intentOn("t", 3), false, "reporting is bounded, not attached to every call");
+
+  await runtime.port.observe({ turnId: "t", beat: 2, failures: [], toolNames: ["read_file", "list_files"], executions: [
+    { tool: "read_file", toolCallId: "read-2", execution: "returned" }, { tool: "list_files", toolCallId: "list-1", execution: "returned" },
+  ] });
+  assert.ok(await runtime.port.requestPrompt({ turnId: "t", beat: 3, toolNames: ["read_file", "list_files"] }),
+    "a new tool result can move the semantic report from an intermediate call to the final answer");
+
   const report = { kind: "opportunity", need: "read related sections together", reason: "two successful reads repeated navigation",
     tool: "read_file", toolCallIds: ["read-1", "read-2"], existingCapability: "insufficient", expectedBenefit: "fewer repeated reads" };
 
@@ -46,6 +54,11 @@ test("successful calls corroborate one semantic report in the normal model turn 
   assert.equal(detail?.opportunity?.executions.every(fact => fact.execution === "returned"), true);
   assert.equal(detail?.opportunity?.assessment.expectedBenefit, "fewer repeated reads");
   assert.deepEqual(await runtime.reportOpportunity({ turnId: "t", reportId: "op", source: "model", report }), { kind: "ignored", reason: "duplicate" });
+
+  await runtime.port.observe({ turnId: "t", beat: 3, failures: [], toolNames: ["read_file"], executions: [
+    { tool: "read_file", toolCallId: "read-3", execution: "returned" },
+  ] });
+  assert.equal(runtime.port.intentOn("t", 4), false, "the accepted semantic report already recorded the opportunity");
 });
 
 test("model reports cannot fabricate calls; configuration-only needs and ordinary successes do not create learning work", async () => {
@@ -147,6 +160,50 @@ test("version-bound task feedback reaches improvement, later situation-specific 
   assert.equal(loaded.state.evidence.length, 0);
 });
 
+test("shared lab tool remains usable across workspaces with isolated feedback and decision history", async t => {
+  const fx = await seed(t);
+  const first = await openToolCandidateUse(fx.options);
+  assert.ok(first.ok);
+  t.after(first.mount.close);
+  const signal = new AbortController().signal;
+  assert.equal((await first.mount.tools.execute({
+    toolCallId: "workspace-a-call", name: first.mount.binding.name, arguments: { input: 3 },
+  }, signal)).outcome, "result");
+
+  const feedback: ToolTaskFeedback = { schemaVersion: 1, feedbackId: "workspace-a-feedback", versionId: fx.saved.versionId,
+    sessionId: fx.options.sessionId, taskId: "workspace-a-task", useIds: ["use-1"], situation: "numeric-import", evidenceRefs: ["user:workspace-a-result"],
+    source: "user", outcome: "solved", attribution: "usage", summary: "Only workspace A uses the private workspace A column format.",
+    recommendation: "retain" };
+  assert.ok((await recordToolTaskFeedback(fx.root, feedback, new Date(1).toISOString())).ok);
+
+  const otherWorkspace = "workspace-b";
+  assert.equal((await readToolTaskFeedback(fx.root, fx.saved.versionId, otherWorkspace)).ok, false);
+  const second = await openToolCandidateUse({ ...fx.options, workspaceId: otherWorkspace, newId: () => "use-b" });
+  assert.ok(second.ok, JSON.stringify(second));
+  t.after(second.mount.close);
+  assert.equal(second.mount.binding.name, first.mount.binding.name);
+  assert.doesNotMatch(second.mount.binding.description, /private workspace A/);
+  assert.equal((await second.mount.tools.execute({
+    toolCallId: "workspace-b-call", name: second.mount.binding.name, arguments: { input: 3 },
+  }, signal)).outcome, "result");
+
+  const mixed = await recordToolTaskFeedback(fx.root, { ...feedback, feedbackId: "mixed-workspaces", useIds: ["use-1", "use-b"] }, new Date(2).toISOString());
+  assert.equal(mixed.ok, false);
+  assert.ok((await recordToolTaskFeedback(fx.root, { ...feedback, feedbackId: "workspace-b-feedback", taskId: "workspace-b-task",
+    useIds: ["use-b"], outcome: "unsolved", summary: "The result failed workspace B's distinct business requirement." }, new Date(3).toISOString())).ok);
+  const a = await readToolTaskFeedback(fx.root, fx.saved.versionId, fx.options.workspaceId);
+  const b = await readToolTaskFeedback(fx.root, fx.saved.versionId, otherWorkspace);
+  assert.ok(a.ok && b.ok);
+  assert.deepEqual(a.records.map(record => record.feedbackId), ["workspace-a-feedback"]);
+  assert.deepEqual(b.records.map(record => record.feedbackId), ["workspace-b-feedback"]);
+  const usage = await readToolUsageContext(fx.root, fx.artifact.request.scope, undefined, otherWorkspace);
+  assert.ok(usage.ok);
+  assert.match(JSON.stringify(usage.feedback), /workspace-b-feedback/);
+  assert.doesNotMatch(JSON.stringify(usage.feedback), /workspace-a-feedback|private workspace A/);
+  assert.equal((await readToolDecisionHistory(fx.root, fx.root, first.mount.binding.name, fx.options.workspaceId)).successfulTrajectories, 1);
+  assert.equal((await readToolDecisionHistory(fx.root, fx.root, second.mount.binding.name, otherWorkspace)).successfulTrajectories, 0);
+});
+
 test("public report tool binds host identity, schedules real feedback and protects other workspaces", async t => {
   const fx = await seed(t), own = await openToolCandidateUse(fx.options);
   assert.ok(own.ok);
@@ -200,4 +257,25 @@ test("public report tool binds host identity, schedules real feedback and protec
   assert.equal(loaded.state.jobs.length, 1);
   const decision = await readToolDecisionHistory(fx.root, fx.root, own.mount.binding.name);
   assert.equal(decision.successfulTrajectories, 0);
+});
+
+test("tool cooldown suppresses repeated work while retaining evidence and admitting a different capability", async () => {
+  const { runtime, rows } = awareness();
+  const report = async (turnId: string, need: string) => {
+    const toolCallId = "call:" + turnId;
+    await runtime.port.observe({ turnId, beat: 1, failures: [], toolNames: ["read_file"],
+      executions: [{ tool: "read_file", toolCallId, execution: "returned" }] });
+    return runtime.reportOpportunity({ turnId, reportId: "report:" + turnId, source: "model", report: {
+      kind: "opportunity", need, reason: "Observed separate navigation work.",
+      tool: "read_file", toolCallIds: [toolCallId], existingCapability: "insufficient",
+    } });
+  };
+
+  const shared = "Cross-referenced content ".repeat(7);
+  assert.equal((await report("first", shared + "in the footer")).kind, "accepted");
+  assert.deepEqual(await report("same", shared.toUpperCase() + "   IN THE FOOTER"), { kind: "ignored", reason: "throttled" });
+  const held = rows.find(row => row.kind === "throttled");
+  assert.match(JSON.stringify(held), /call:same/);
+  assert.match(JSON.stringify(held), /CROSS-REFERENCED CONTENT/);
+  assert.equal((await report("different", shared + "in a paginated table")).kind, "accepted");
 });

@@ -1,7 +1,8 @@
 import { shortId } from "../../../../domains/shared/hash.js";
-import type { LearnedWorkflowNode, WorkflowBranch, WorkflowLearningArtifact, WorkflowLearningLedger, WorkflowLearningRequest, WorkflowLearningResult, WorkflowLesson, WorkflowTrace, WorkflowTask } from "./trace-contracts.js";
+import type { WorkflowBranch, WorkflowLearningArtifact, WorkflowLearningLedger, WorkflowLearningRequest, WorkflowLearningResult, WorkflowLesson, WorkflowTask } from "./trace-contracts.js";
 import { workflowConditionKey, workflowMatches } from "./family.js";
-import { correctWorkflowPath, lessonsFromTraces, nodesFromTrace, traceFitsPath, workflowPathKey } from "./trace-paths.js";
+import { canRecoverTo, correctWorkflowPath, lessonsFromTraces, traceFitsPath } from "./trace-paths.js";
+import { conditionGroups, matchingTraces, repeatedFailuresPerSuccess, usesOrderedFailures, type Candidate, type ConditionGroup, type TraceDerivation } from "./trace-candidates.js";
 import { compareWorkflowUse, effectiveWorkflowTraces, traceHasFailure, workflowStatistics } from "./trace-statistics.js";
 import { selectWorkflowPath } from "./trace-select.js";
 import { workflowBudgetFits } from "./trace-window.js";
@@ -11,53 +12,34 @@ export { workflowFamilyKey, workflowMatches } from "./family.js";
 export { selectWorkflowPath } from "./trace-select.js";
 export { traceStatistics } from "./trace-statistics.js";
 
-type Candidate = { readonly key: string; readonly nodes: readonly LearnedWorkflowNode[]; readonly traces: readonly WorkflowTrace[] };
-
-type ConditionGroup = { readonly when: Readonly<Record<string, string>>; readonly traces: readonly WorkflowTrace[]; readonly candidates: readonly Candidate[] };
-
-type ReadCompatibility = "current" | "legacy_correction";
-
-function conditionGroups(traces: readonly WorkflowTrace[]): readonly ConditionGroup[] {
-  const groups = new Map<string, WorkflowTrace[]>();
-
-  for (const trace of traces) {
-    const key = workflowConditionKey(trace.conditions);
-    groups.set(key, [...(groups.get(key) ?? []), trace]);
-  }
-
-  return [...groups.values()].map(group => {
-    const candidates = new Map<string, readonly LearnedWorkflowNode[]>();
-
-    for (const trace of group.filter(item => item.outcome === "success")) {
-      const nodes = nodesFromTrace(trace);
-      candidates.set(workflowPathKey(nodes), nodes);
-    }
-
-    return { when: group[0]?.conditions ?? {}, traces: group,
-      candidates: [...candidates].map(([key, nodes]) => ({ key, nodes, traces: group.filter(trace => traceFitsPath(trace, nodes)) })) };
-  });
-}
-
-function branchFor(request: WorkflowLearningRequest, group: ConditionGroup, candidate: Candidate | undefined, compatibility: ReadCompatibility): WorkflowLearningResult<WorkflowBranch> {
+function branchFor(request: WorkflowLearningRequest, group: ConditionGroup, candidate: Candidate | undefined, compatibility: TraceDerivation): WorkflowLearningResult<WorkflowBranch> {
   const nodes = candidate?.nodes ?? [];
   const related = candidate?.traces ?? group.traces;
-  const lessons: readonly WorkflowLesson[] = [...lessonsFromTraces(related), ...lessonsFromTraces(group.traces.filter(trace => !related.includes(trace))).map(lesson => ({
+  const relatedLessons = lessonsFromTraces(related, usesOrderedFailures(compatibility) ? nodes : undefined);
+  const alternatives = lessonsFromTraces(group.traces.filter(trace => !related.includes(trace)));
+  const lessons: readonly WorkflowLesson[] = [...relatedLessons, ...alternatives.map(lesson => ({
     afterNode: lesson.afterNode, lesson: `Alternative path experience: ${lesson.lesson}`, evidenceRefs: lesson.evidenceRefs,
   }))];
   const boundedRecovery = lessons.map(lesson => lesson.goto === undefined || nodes.some(node => node.id === lesson.goto)
     ? lesson : { afterNode: lesson.afterNode, lesson: `${lesson.lesson} Unresolved recovery target: ${lesson.goto}.`, evidenceRefs: lesson.evidenceRefs });
-  const correctionWhen = request.correction?.when ?? request.conditions ?? {};
-  const applies = Object.entries(correctionWhen).every(([key, value]) => group.when[key] === value);
-  const hasCorrection = request.correction !== undefined && applies && nodes.some(node => node.id === request.correction?.nodeId);
+  const { correction } = group;
+  const hasCorrection = correction !== undefined && nodes.some(node => node.id === correction.nodeId);
+  if (hasCorrection && usesOrderedFailures(compatibility) && correction.recoveryTo !== undefined
+    && !canRecoverTo(nodes, correction.nodeId, correction.recoveryTo)) {
+    return { ok: false, code: "invalid_correction", message: "the recovery target must be reachable after the failed check" };
+  }
+
   const corrected = hasCorrection
     ? correctWorkflowPath(request, nodes, boundedRecovery) : { ok: true as const, value: { nodes, recovery: boundedRecovery } };
   if (!corrected.ok) return corrected;
 
   const baseEvidenceRefs = (candidate?.traces ?? []).filter(trace => trace.outcome === "success").map(trace => trace.traceId);
-  const finalTraces = hasCorrection && compatibility === "current" ? group.traces.filter(trace => traceFitsPath(trace, corrected.value.nodes)
-    && trace.steps.some(step => step.nodeId === request.correction?.nodeId && step.check === request.correction?.check)) : candidate?.traces ?? group.traces;
-  const provenance = hasCorrection && compatibility === "current" && request.correction !== undefined ? workflowCheckProvenance({
-    correction: request.correction, requestId: request.requestId, baseEvidenceRefs, traces: group.traces }) : undefined;
+  const finalTraces = hasCorrection && compatibility !== "legacy_correction"
+    ? matchingTraces(group.traces, corrected.value.nodes, compatibility)
+      .filter(trace => trace.steps.some(step => step.nodeId === correction.nodeId && step.check === correction.check))
+    : related;
+  const provenance = hasCorrection && compatibility !== "legacy_correction" ? workflowCheckProvenance({
+    correction, requestId: request.requestId, baseEvidenceRefs, traces: group.traces }) : undefined;
 
   return { ok: true, value: {
     id: shortId("branch", [workflowConditionKey(group.when), candidate?.key ?? "lessons_only"]), when: group.when,
@@ -70,7 +52,17 @@ function branchFor(request: WorkflowLearningRequest, group: ConditionGroup, cand
 }
 
 /** Bounded subsystem loop: observe candidates, improve by actual use, stop on stability. */
-export function learnWorkflow(request: WorkflowLearningRequest, compatibility: ReadCompatibility = "current"): WorkflowLearningResult<WorkflowLearningArtifact> {
+export function learnWorkflow(request: WorkflowLearningRequest, compatibility: "current" | "legacy_correction" = "current") {
+  return deriveWorkflow(request, compatibility);
+}
+
+/** The unchanged V2 layout predates order-sensitive feedback. Used only by
+ * the archive reader to reproduce complete, immutable earlier derivations. */
+export function replayPreviousWorkflow(request: WorkflowLearningRequest, policy: "legacy_cost" | "ordered_only" = "legacy_cost") {
+  return deriveWorkflow(request, policy);
+}
+
+function deriveWorkflow(request: WorkflowLearningRequest, compatibility: TraceDerivation): WorkflowLearningResult<WorkflowLearningArtifact> {
   if (!request.collect) return { ok: false, code: "collection_disabled", message: "collection is disabled; nothing was read or saved" };
 
   const traces = request.traces;
@@ -87,7 +79,7 @@ export function learnWorkflow(request: WorkflowLearningRequest, compatibility: R
   if (traces.some(trace => !workflowMatches(trace, request))) return { ok: false, code: "task_family_mismatch", message: "scope and every task-family premise must match" };
 
   const effective = effectiveWorkflowTraces(traces);
-  const groups = conditionGroups(effective);
+  const groups = conditionGroups(request, effective, compatibility);
   const choices = groups.map(group => group.candidates.at(-1));
   const changes: { round: number; branchId: string; supportingTraceIds: readonly string[] }[] = [];
   let rounds = 0;
@@ -107,7 +99,10 @@ export function learnWorkflow(request: WorkflowLearningRequest, compatibility: R
         if (!compared.ok) return compared;
         const previous = branchFor(request, group, selected, compatibility);
         if (!previous.ok) return previous;
-        if (selected === undefined || compareWorkflowUse(compared.value.statistics, previous.value.statistics) < 0) selected = candidate;
+        const comparison = compareWorkflowUse(compared.value.statistics, previous.value.statistics);
+        const fewerRetries = comparison === 0 && usesOrderedFailures(compatibility)
+          && repeatedFailuresPerSuccess(group, compared.value) < repeatedFailuresPerSuccess(group, previous.value);
+        if (selected === undefined || comparison < 0 || fewerRetries) selected = candidate;
       }
 
       if (round === 1 || selected?.key !== choices[index]?.key) {
@@ -135,7 +130,7 @@ export function learnWorkflow(request: WorkflowLearningRequest, compatibility: R
   }
 
   if (request.correction !== undefined && (request.parentVersionId === undefined
-    || !branches.some(branch => Object.entries(request.correction?.when ?? request.conditions ?? {}).every(([key, value]) => branch.when[key] === value)
+    || !branches.some((branch, index) => groups[index]?.correction !== undefined
       && branch.nodes.some(node => node.id === request.correction?.nodeId)))) {
     return { ok: false, code: "invalid_correction", message: "a correction requires a parent and a supported node" };
   }

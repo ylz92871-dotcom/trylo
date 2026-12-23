@@ -167,7 +167,7 @@ describe('reads (§6.5 auto)', () => {
   });
 });
 
-describe('file writes (workspace roots plus OS temp — §6.3 write rules)', () => {
+describe('file writes inside the workspace', () => {
   const CASES: [string, Record<string, unknown>][] = [
     ['take_screenshot', { filePath: 'shot.png' }],
     ['take_snapshot', { filePath: 'snap.yml' }],
@@ -175,15 +175,15 @@ describe('file writes (workspace roots plus OS temp — §6.3 write rules)', () 
     ['take_heapsnapshot', { filePath: 'heap.heapsnapshot' }],
   ];
 
-  it('describes negotiated workspace roots and temp writes without recording the output path', () => {
+  it('records the workspace zone without recording the output path', () => {
     for (const filePath of ['shot.png', 'D:/work/proj/中文 preview/shot.png']) {
       const route = classifyChromeDevtoolsTool(ctx('take_screenshot', { filePath }, 'workspace_write'));
       expect(route.behavior).toBe('prompt');
       expect(route.reasonCode).toBe('file_write_requires_approval');
-      expect(route.audit.pathZones).toEqual([{ field: 'filePath', zone: 'workspace-or-os-temp' }]);
+      expect(route.audit.pathZones).toEqual([{ field: 'filePath', zone: 'workspace' }]);
       expect(JSON.stringify(route.audit)).not.toContain(filePath);
       if (route.behavior === 'prompt' && route.preview.kind === 'summary')
-        expect(route.preview.reason).toBe('将把输出写入文件（目标须位于当前工作区或系统临时目录），需审批');
+        expect(route.preview.reason).toBe('保存浏览器输出到工作区需审批');
     }
   });
 

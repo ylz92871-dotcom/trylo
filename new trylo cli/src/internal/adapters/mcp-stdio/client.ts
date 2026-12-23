@@ -1,3 +1,4 @@
+import { emitWarning } from "node:process";
 import type { JsonObject } from "../../protocol/envelope.js";
 import { executionDeadline } from "../execution-deadline.js";
 import { TRYLO_VERSION } from "../../protocol/version.js";
@@ -121,6 +122,7 @@ type ClientState = {
   transport: StdioTransport | undefined;
   serverInfo: McpServerInfo | undefined;
   closed: boolean;
+  closing: Promise<void> | undefined;
   listCache: ReadonlyArray<McpToolSpec> | undefined;
 };
 
@@ -134,6 +136,7 @@ export function createMcpStdioClient(spec: McpClientSpec): McpStdioClient {
     transport: undefined,
     serverInfo: undefined,
     closed: false,
+    closing: undefined,
     listCache: undefined,
   };
   return {
@@ -245,7 +248,7 @@ async function listClientTools(
   const activeTransport = state.transport as StdioTransport;
   const response = await activeTransport.request(
     requestMessage(state.nextId(), "tools/list", {}),
-    undefined,
+    AbortSignal.timeout(DEFAULT_MCP_LIST_TIMEOUT_MS),
   );
   const parsed = interpretToolList(activeTransport, response, state.spec.serverId, state.droppedToolNames);
   if (!parsed.ok) {
@@ -338,6 +341,7 @@ async function callClientTool(
     }
 
     if (request.signal?.aborted === true) {
+      await killChild(activeTransport);
       return { ok: true, outcome: { outcome: "cancelled" } };
     }
 
@@ -345,14 +349,7 @@ async function callClientTool(
       return { ok: true, outcome: crashedOutcome(activeTransport) };
     }
 
-    const outcome = interpretToolResult(response, activeTransport);
-
-    if (timedOut) {
-      await killChild(activeTransport);
-      return { ok: true, outcome: timeoutOutcome() };
-    }
-
-    return { ok: true, outcome };
+    return { ok: true, outcome: interpretToolResult(response, activeTransport) };
   } finally {
     timer?.cancel();
     if (request.signal !== undefined) {
@@ -531,6 +528,7 @@ async function readClientResource(
     }
 
     if (request.signal?.aborted === true) {
+      await killChild(activeTransport);
       return refuseResource("cancelled", "read cancelled while waiting for the server");
     }
 
@@ -552,18 +550,9 @@ async function readClientResource(
  * has no identity worth reporting; the capability-refusal path deliberately
  * keeps it so diagnostics can still name the server that was refused.
  */
-async function closeClient(state: ClientState): Promise<void> {
-  if (state.closed) {
-    return;
-  }
-
-  state.closed = true;
-  state.listCache = undefined;
+function closeClient(state: ClientState): Promise<void> {
   state.serverInfo = undefined;
-
-  if (state.transport !== undefined) {
-    await state.transport.terminate();
-  }
+  return closeQuietly(state);
 }
 
 const clientIsConnected = (state: ClientState): boolean =>
@@ -605,7 +594,9 @@ function handleIncoming(
 
     // The session cannot be trusted to continue: a server that needs
     // elicitation will keep asking, and this client will keep refusing.
-    void closeQuietly(state);
+    void closeQuietly(state).catch(error => {
+      emitWarning(error instanceof Error ? error.message : String(error), { code: "mcp_cleanup_failed" });
+    });
 
     return;
   }
@@ -618,17 +609,11 @@ function handleIncoming(
   }
 }
 
-async function closeQuietly(state: ClientState): Promise<void> {
-  if (state.closed) {
-    return;
-  }
-
+function closeQuietly(state: ClientState): Promise<void> {
   state.closed = true;
   state.listCache = undefined;
-
-  if (state.transport !== undefined) {
-    await state.transport.terminate();
-  }
+  state.closing ??= state.transport?.terminate() ?? Promise.resolve();
+  return state.closing;
 }
 
 async function killChild(activeTransport: StdioTransport): Promise<void> {

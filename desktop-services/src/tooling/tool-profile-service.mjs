@@ -33,6 +33,12 @@ import { toolRuntimeIdentity } from './tool-runtime-identity.mjs'
 import { CORE_TOOL_RUNTIME_REVISION } from './tool-catalog.mjs'
 import { MODEL_PREVIEW_NAMES, MODEL_PREVIEW_VERSION } from './model-preview-contract.mjs'
 import { SOFTWARE_NAMES, SOFTWARE_VERSION } from './software-workspace-contract.mjs'
+import { VIDEO_TOOLS, VIDEO_VERSION } from './video/contract.mjs'
+import { DESIGN } from './physical-design/contract.mjs'
+import { designHealth } from './physical-design/runtime.mjs'
+import { EMBODIMENT, EMBODIMENT_NAMES } from './embodiment/contract.mjs'
+import { embodimentHealth, findEmbodimentRuntime } from './embodiment/runtime.mjs'
+import { approvalPathFor } from './embodiment/service.mjs'
 import { macosComputerExecutable } from './computer-control/macos/runtime.mjs'
 import {
   MACOS_COMPUTER_ID,
@@ -735,6 +741,85 @@ export function createToolProfileService(options = {}) {
       }
     }
 
+    // Local editing is independent of browser, cloud media and desktop control.
+    if (options.videoRuntime && projectRoot && conversationId) {
+      try {
+        if (mcpServers['trylo-video']) throw new Error('video_server_name_collision');
+        const runtime = await options.videoRuntime(projectRoot);
+        if (!runtime) throw new Error('video_ffmpeg_missing');
+        mcpServers['trylo-video'] = { command: process.execPath,
+          args: [hostEntrypoint, '--video-mcp', projectRoot, runtime.ffmpeg, runtime.ffprobe,
+            ...(runtime.python ? [runtime.python] : [])], env: {} };
+        packageHealth.push({
+          id: 'video', classifierId: 'video', displayName: '本地视频剪辑', serverName: 'trylo-video',
+          version: VIDEO_VERSION, adoption: 'stable', state: 'installed', available: true, active: true,
+          builtIn: true, runtimeIdentity: `video@${VIDEO_VERSION}`, detail: 'Local FFmpeg and FFprobe',
+          autoUpdate: false, expectedTools: VIDEO_TOOLS.map(tool => tool.name), protocol: 'not-checked', checkedAt: now(),
+          reportedVersion: null, versionMatches: null,
+        });
+      } catch (error) {
+        const missing = error.message === 'video_ffmpeg_missing';
+        unavailableCapabilities.push({ id: 'video', type: 'adapter',
+          reasonCode: missing ? 'video_ffmpeg_missing' : 'video_runtime_unavailable',
+          detail: String(error.message), userMessage: missing
+            ? '本地视频剪辑需要在系统 PATH 中提供 FFmpeg 和 FFprobe。' : '本地视频剪辑暂不可用，其他工具仍可继续使用。' });
+      }
+    }
+
+    // Independent of the CAD, computer control and browser selections on both surfaces.
+    let designRuntime = null;
+    if (options.designRuntime && projectRoot && conversationId) {
+      const { health: record, runtime } = await designHealth(options.designRuntime, projectRoot, now);
+      designRuntime = runtime ?? null;
+      const collision = Object.hasOwn(mcpServers, DESIGN.serverName);
+      const active = record.available && !collision;
+      packageHealth.push({ ...record, available: active, active,
+        ...(collision ? { state: 'condition-missing', reasonCode: 'server_name_collision' } : {}) });
+      if (active) {
+        mcpServers[DESIGN.serverName] = { command: process.execPath, env: {},
+          args: [hostEntrypoint, '--physical-design-mcp', runtime.python, runtime.entry,
+            ...(runtime.simulationPython ? [runtime.simulationPython] : [])] };
+      } else {
+        unavailableCapabilities.push({ id: DESIGN.id, type: 'adapter',
+          reasonCode: collision ? 'server_name_collision' : record.reasonCode,
+          userMessage: '机械臂离线分析暂不可用，其他工具可继续使用。' });
+      }
+    }
+
+    // The embodied closed loop shares the isolated MuJoCo interpreter `trylo-body`
+    // already resolved, and is mounted on both surfaces for the same reason CAD
+    // is: it is a host-owned, local-only capability with no install lifecycle.
+    //
+    // Approval discipline differs deliberately from `trylo-body`: compiling,
+    // stepping, observing, evaluating, rendering and publishing are local
+    // read-mostly simulation and stay unasked so the iteration loop works. The
+    // only call that executes caller-written Python (`sandbox_python`) is gated
+    // inside the server by a host approval record; `ask` on the whole server
+    // would ask for every step and break that loop without adding safety.
+    const resolveEmbodiment = options.embodimentRuntime
+      ?? (options.designRuntime ? root => findEmbodimentRuntime(root, { design: designRuntime, resolveDesign: options.designRuntime }) : null);
+    if (resolveEmbodiment && projectRoot && conversationId) {
+      const { health: record, runtime } = await embodimentHealth(resolveEmbodiment, projectRoot, now, { design: designRuntime });
+      const collision = Object.hasOwn(mcpServers, EMBODIMENT.serverName);
+      const active = record.available && Boolean(runtime) && !collision;
+      packageHealth.push({ ...record, available: active, active,
+        expectedTools: [...EMBODIMENT_NAMES],
+        ...(collision ? { state: 'condition-missing', reasonCode: 'server_name_collision' } : {}) });
+      if (active) {
+        // The gate path is the approval the MCP verifies per sandbox call; '-'
+        // means "no approval record exists", never "allow".
+        const sandboxGate = storageRoot && path.isAbsolute(storageRoot)
+          ? approvalPathFor({ storageRoot, projectRoot, conversationId }) : '-';
+        mcpServers[EMBODIMENT.serverName] = { command: process.execPath, env: {},
+          args: [hostEntrypoint, '--embodiment-mcp', runtime.python, runtime.entry, projectRoot, conversationId, sandboxGate] };
+      } else {
+        unavailableCapabilities.push({ id: EMBODIMENT.id, type: 'adapter',
+          reasonCode: collision ? 'server_name_collision' : (record.reasonCode ?? 'embodiment_runtime_unavailable'),
+          detail: record.detail,
+          userMessage: '通用具身仿真暂不可用，其他工具仍可继续使用。' });
+      }
+    }
+
     // 3. Materialise the two config files (content-addressed, stable).
     const mcpConfig = { mcpServers }
     const mcpContents = `${stableStringify(mcpConfig)}\n`
@@ -745,6 +830,8 @@ export function createToolProfileService(options = {}) {
     // bypassPermissions in the CLI (verified: permissions.ts step 1b
     // precedes step 2a), so this is bypass-immune.
     const askRules = catalog.list().map((m) => `mcp__${m.mcp.serverName}__*`)
+    if (mcpServers['trylo-video']) askRules.push('mcp__trylo-video__*')
+    if (options.designRuntime) askRules.push(`mcp__${DESIGN.serverName}__*`)
     if (modelPreview) askRules.push('mcp__trylo-preview__*')
     if (softwareWorkspace && computerUse) askRules.push('mcp__trylo-software__*')
     if (macosComputerEnabled) askRules.push(`mcp__${MACOS_COMPUTER_SERVER}__*`)

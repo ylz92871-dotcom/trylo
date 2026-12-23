@@ -66,7 +66,7 @@ test("a successful ask makes the shell wait on the person's answer", () => {
 test("the question panel shows the choices the model offered", () => {
   const state = askCall();
   const text = state.lines.map((line) => line.text).join("\n");
-  assert.match(text, /awaiting your answer/);
+  assert.match(text, /等待你回答/);
   assert.match(text, /Which auth method should we use\?/);
   assert.match(text, /1\. OAuth/);
   assert.match(text, /2\. API key/);
@@ -74,7 +74,7 @@ test("the question panel shows the choices the model offered", () => {
 
 test("the status bar names the wait while a question is open", () => {
   const state = askCall();
-  assert.match(statusBar(state, 120), /waiting on your answer \(ask-1\)/);
+  assert.match(statusBar(state, 120), /等待回答.*ask-1/);
 });
 
 test("a delivered answer clears the wait", () => {
@@ -94,7 +94,7 @@ test("a delivered answer clears the wait", () => {
     truncated: false,
   });
   assert.equal(state.waiting, undefined);
-  assert.match(statusBar(state, 120), /idle|last /);
+  assert.match(statusBar(state, 120), /就绪|已完成/);
 });
 
 test("a failed ask waits on nothing and shows no panel", () => {
@@ -114,7 +114,7 @@ test("a failed ask waits on nothing and shows no panel", () => {
     truncated: false,
   });
   assert.equal(state.waiting, undefined);
-  assert.equal(state.lines.some((line) => line.text.includes("awaiting your answer")), false);
+  assert.equal(state.lines.some((line) => line.text.includes("等待你回答")), false);
 });
 
 test("a submitted plan waits on approval and is shown", () => {
@@ -135,10 +135,10 @@ test("a submitted plan waits on approval and is shown", () => {
   assert.equal(state.waiting?.kind, "plan");
   const text = state.lines.map((line) => line.text).join("\n");
 
-  assert.match(text, /plan awaiting approval/);
+  assert.match(text, /等待计划审批/);
   assert.match(text, /Read the file/);
-  assert.match(text, /workspace edits stay blocked until then/);
-  assert.match(statusBar(state, 120), /waiting on your approval \(plan\)/);
+  assert.match(text, /批准前不能修改工作区/);
+  assert.match(statusBar(state, 120), /等待计划审批/);
 });
 
 test("a tool call in flight waits on that tool, and the next turn clears it", () => {
@@ -149,7 +149,7 @@ test("a tool call in flight waits on that tool, and the next turn clears it", ()
   });
 
   assert.deepEqual(state.waiting, { kind: "tool", names: ["run_shell"] });
-  assert.match(statusBar(state, 120), /waiting on tool run_shell/);
+  assert.match(statusBar(state, 120), /等待工具 run_shell/);
   state = reduceTuiEvent(state, {
     type: "run_start",
     sessionId: "repl-1",
@@ -204,5 +204,5 @@ test("a failure's body is quoted beyond its headline", () => {
   assert.match(text, /! found:    const a = 2;/);
   // Past the fold the body is not dropped, it is pointed at: the person knows
   // there is more and where to read it.
-  assert.match(text, /! … 1 more lines \(\/details for all\)/);
+  assert.match(text, /! … 另有 1 行，输入 \/details 查看/);
 });

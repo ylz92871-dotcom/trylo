@@ -1,4 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { ownedProcessLaunch, spawnOwnedProcess } from "./owned-process.js";
+import { type ChildProcess } from "node:child_process";
 import path from "node:path";
 
 import {
@@ -23,6 +24,7 @@ import {
 } from "./pty-sidecar-host.js";
 import { isProcessSessionIdShape, newProcessSessionId } from "./session-id.js";
 import { assertSessionStartAllowed, type SessionLifecycle } from "./session-start-admission.js";
+import { defaultTreeKillDeps, terminateWindowsTree, type TreeKillDeps } from "./process-tree.js";
 import { SessionStopRequests } from "./session-stop-requests.js";
 
 /**
@@ -81,6 +83,7 @@ export type PtySessionRegistryOptions = {
   readonly helper?: PtyHelperResolution;
   /** Injected so tests need not start a real console. */
   readonly spawnHelper?: (helperPath: string) => ChildProcess;
+  readonly treeKill?: TreeKillDeps;
 };
 
 export type PtySessionRegistryPort = {
@@ -90,7 +93,7 @@ export type PtySessionRegistryPort = {
   resize(sessionId: ProcessSessionId, rows: number, cols: number): boolean;
   list(): ProcessSessionList;
   get(sessionId: ProcessSessionId): ProcessSessionSnapshot | undefined;
-  shutdown(): void;
+  shutdown(): void | Promise<void>;
   readonly maxSessions: number | undefined;
 };
 
@@ -102,6 +105,7 @@ function snapshotOf(record: PtySession): ProcessSessionSnapshot {
     command: record.command,
     cwd: record.cwd,
     tty: true,
+    ...(record.pid === undefined ? {} : { pid: record.pid }),
     ...(record.end?.kind === "exited" ? { exitCode: record.end.exitCode } : {}),
     ...(record.end === undefined ? {} : { end: record.end }),
     bufferedBytes: record.buffer.byteLength,
@@ -114,6 +118,7 @@ function snapshotOf(record: PtySession): ProcessSessionSnapshot {
 export function createPtySessionRegistry(
   options: PtySessionRegistryOptions = {},
 ): PtySessionRegistryPort {
+  const treeKill = options.treeKill ?? defaultTreeKillDeps();
   const stops = new SessionStopRequests();
   const maxSessions = options.maxSessions;
   let lifecycle: SessionLifecycle = "open";
@@ -129,11 +134,13 @@ export function createPtySessionRegistry(
     spawnHelper:
       options.spawnHelper ??
       ((helperPath: string): ChildProcess =>
-        spawn(helperPath, [], {
+        spawnOwnedProcess(helperPath, [], {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
+          detached: treeKill.platform !== "win32",
         })),
     now,
+    treeKill,
   });
 
   /**
@@ -248,7 +255,8 @@ export function createPtySessionRegistry(
       const current = await host.ready();
 
       assertSessionStartAllowed(lifecycle, signal);
-      const buffer = createBoundedBuffer(start.maxBufferBytes || maxBufferBytes);
+      const buffer = createBoundedBuffer(start.maxBufferBytes || maxBufferBytes,
+        treeKill.platform === "win32" ? "windows-mixed" : "utf8");
       const record: PtySession = {
         ...(start.ownerId === undefined ? {} : { ownerId: start.ownerId }),
         id,
@@ -262,17 +270,18 @@ export function createPtySessionRegistry(
         startedAtMs: now(),
       };
 
+      const launch = ownedProcessLaunch(resolved.absolutePath, args, start.env, { console: "inherit" });
       current.sessions.set(id, record);
       host.send(
         encodeJsonFrame(PTY_OP.spawn, {
           id,
           // Absolute, always. See the resolution above.
-          program: resolved.absolutePath,
-          args,
+          program: launch.program,
+          args: launch.args,
           cwd: start.cwd,
           // Pairs, not an object: the sidecar clears the block and rebuilds it,
           // and an object would promise an ordering this protocol does not.
-          env: Object.entries(start.env),
+          env: Object.entries(launch.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
           rows: start.rows,
           cols: start.cols,
         }),
@@ -317,7 +326,7 @@ export function createPtySessionRegistry(
       // Only a session the helper still owns can be written to. A retained
       // terminal record is readable but not writable, which is why this sends
       // through the live sidecar rather than through the record.
-      if (host.current !== undefined) {
+      if (host.current !== undefined && (request.input.length > 0 || request.eof)) {
         host.send(
           encodeWriteFrame(
             request.eof ? PTY_OP.eof : PTY_OP.write,
@@ -350,15 +359,23 @@ export function createPtySessionRegistry(
           };
         }
 
-        host.send(encodeJsonFrame(PTY_OP.kill, { id: sessionId }));
-        // Injected clock, as on the pipes path: "did the ending arrive?" is a
-        // question about the helper, and how long we are willing to wait for the
-        // answer should not be a property of the machine running the test.
-        const deadline = now() + STOP_GRACE_MS;
-
-        while (!isTerminalProcessStatus(record.status) && now() < deadline) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        // Give a just-spawned session time to publish its actual console PID.
+        // Walking the tree must happen before a sidecar kill removes its root.
+        const ready = (): boolean => record.pid !== undefined || isTerminalProcessStatus(record.status);
+        if (treeKill.platform === "win32") {
+          await waitForSession(record, ready, STOP_GRACE_MS);
+          if (!isTerminalProcessStatus(record.status) && record.pid !== undefined) {
+            const terminated = await terminateWindowsTree({ pid: record.pid, exitCode: null, kill: () => false }, treeKill);
+            if (!terminated.ok) return { ok: false, code: "session_stop_failed", message: terminated.message };
+          } else if (!isTerminalProcessStatus(record.status)) {
+            host.send(encodeJsonFrame(PTY_OP.kill, { id: sessionId }));
+            return { ok: false, code: "session_stop_failed", message: "PTY helper never reported a PID for process-tree cleanup" };
+          }
+        } else {
+          host.send(encodeJsonFrame(PTY_OP.kill, { id: sessionId }));
         }
+
+        await waitForSession(record, () => isTerminalProcessStatus(record.status), STOP_GRACE_MS);
 
         if (!isTerminalProcessStatus(record.status)) {
           // The kill went out and nothing came back. `lost` rather than a guessed
@@ -404,9 +421,23 @@ export function createPtySessionRegistry(
       return record === undefined ? undefined : snapshotOf(record);
     },
 
-    shutdown(): void {
+    shutdown(): Promise<void> {
       lifecycle = "closed";
-      host.shutdown();
+      return host.shutdown();
     },
   };
+}
+
+function waitForSession(record: PtySessionRecord, ready: () => boolean, timeoutMs: number): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      record.waiters.delete(onChange);
+      resolve();
+    };
+    const onChange = (): void => { if (ready()) finish(); };
+    const timer = setTimeout(finish, timeoutMs);
+    record.waiters.add(onChange);
+  });
 }

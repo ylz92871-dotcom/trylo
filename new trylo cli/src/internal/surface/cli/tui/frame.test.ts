@@ -59,12 +59,12 @@ test("the same state and width render the same frame", () => {
   assert.equal(one, two);
 });
 
-test("an empty frame is the status bar, dimmed, and nothing else", () => {
+test("an empty frame is the status bar without implicit ANSI, and nothing else", () => {
   const frame = renderFrame(emptyTuiState(FACTS), 80);
   const lines = frame.split("\n");
   assert.equal(lines.length, 3);
   assert.equal(lines[0], "");
-  assert.match(lines[1] ?? "", /^\x1b\[2mfixture\/default \| iter -\/8 \| idle\x1b\[0m$/);
+  assert.match(lines[1] ?? "", /^就绪 · fixture\/default$/);
 });
 
 test("content lines render above the bar and hard-wrap at the width", () => {
@@ -115,7 +115,7 @@ test("a status bar wider than the terminal drops the least useful field whole", 
   assert.equal(bar.length <= 30, true, `${bar.length} columns in a 30-column terminal`);
   assert.equal(bar.includes("session"), false, "the session id was kept and something else dropped");
   assert.match(bar, /fixture\/default/, "the current model survived");
-  assert.match(bar, /idle/, "the phase survived");
+  assert.match(bar, /就绪/, "the phase survived");
 });
 
 test("a field longer than the whole terminal is still cut, with a marker", () => {

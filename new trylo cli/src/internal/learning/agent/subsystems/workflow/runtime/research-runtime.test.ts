@@ -505,3 +505,23 @@ test("authorized research can pass the old 32-step boundary on its original gran
   assert.equal(view.value.research?.length, 34);
   assert.equal(view.value.research?.at(-1)?.record.step, 33);
 });
+
+test("a compacted material read cannot support a new finding before or after restart", async t => {
+  const fx = await fixture(t, { calls: 15 });
+  const sourceRefs = [fx.source.evidence[0]!.ref];
+  const invalid: ScriptedStep = { action: { kind: "read_material", evidenceRefs: ["missing"] }, tokens: 10 };
+  const model = scriptedModel(fx.source.proposal, [
+    { action: { kind: "read_material", evidenceRefs: sourceRefs }, tokens: 10 },
+    ...Array.from({ length: 12 }, () => invalid),
+    { action: { kind: "record_finding", finding: { kind: "hypothesis", statement: "Old read is outside the current view.",
+      conditions: "same scope", sourceRefs } }, tokens: 10,
+      check: input => assert.ok(!input.observations.some(item => item.kind === "material_read")) },
+    { action: { kind: "stop", reason: "End the controlled test." }, tokens: 10 },
+  ]);
+  const result = await fx.run(model.port, "compaction-contract");
+  assert.ok(result.ok);
+  assert.equal(model.inputs.at(-1)?.observations.at(-1)?.kind, "invalid_response");
+  const view = await fx.ports.store.read();
+  assert.ok(view.ok);
+  assert.equal(view.value.research?.some(item => item.record.status === "continue" && item.record.observation.kind === "finding_recorded"), false);
+});

@@ -5,6 +5,8 @@
  */
 export { createToolPersonalAgentLearning, type ToolPersonalAgentFocus } from "./personal-agent.js";
 export { createToolCentralLearning } from "./central-learning.js";
+export { readToolStageEvidenceRequest } from "./central-observation.js";
+export { readToolModelOpportunity } from "./central-source.js";
 
 export {
   actionKey,
@@ -48,6 +50,7 @@ export {
 export * from "./evolution-runtime.js";
 export * from "./composition.js";
 export * from "./evolution-archive.js";
+export { retainUnverifiedToolGeneration, verifyRetainedToolGeneration } from "./verification-recovery.js";
 export * from "./evolution-reader.js";
 export * from "./evolution-trials.js";
 export * from "./evolution-use.js";
@@ -61,6 +64,7 @@ export * from "./acquisition-review.js";
 export * from "./npm-adaptation-runtime.js";
 export * from "./usage-context.js";
 export type { ToolPlanningSupplement } from "./pipeline-services.js";
+export type { ToolObservedInput } from "../domain/evolution/learning-plan.js";
 export * from "./pipeline-assets.js";
 export * from "./pipeline-queue.js";
 export * from "./pipeline-worker.js";

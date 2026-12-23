@@ -232,6 +232,7 @@ export interface AppShellProps {
   readonly collaborationResources?: DesktopCollaborationResources
   readonly onDiscussCollaborationIssue?: (issueId: string) => void
   readonly onRequestTemporaryExpert?: () => void
+  readonly onUseExpert?: (expert: { readonly expertId: string; readonly displayName: string }) => void
   readonly libraryApprovals?: readonly ChatMessage[]
   readonly onRespondLibraryApproval?: (id: string, allow: boolean) => void
   /** Opens the Learning panel on the pending-approval tab. */
@@ -1148,6 +1149,7 @@ export function AppShell(props: AppShellProps): ReactElement {
           collaborationResources={props.collaborationResources}
           onDiscussCollaborationIssue={props.onDiscussCollaborationIssue}
           onRequestTemporaryExpert={props.onRequestTemporaryExpert}
+          onUseExpert={props.onUseExpert}
           libraryApprovals={props.libraryApprovals}
           onRespondLibraryApproval={props.onRespondLibraryApproval}
           onOpenLearningPending={props.onOpenLearningPending}

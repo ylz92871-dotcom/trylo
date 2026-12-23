@@ -20,6 +20,11 @@ import type { FilePath } from '../host-adapter/types'
 
 const CWD = 'D:/CC/trylo/workspace' as FilePath
 
+it('snapshots the subagent preference used by the shared Code and Work runner', () => {
+  expect(settingsForCodeRun({ subagentMode: 'automatic' }, CWD).subagentMode).toBe('automatic')
+  expect(settingsForCodeRun({}, CWD).subagentMode).toBe('on_request')
+})
+
 it.each([
   { collectNewLearning: false, retention: 'normal' as const },
   { collectNewLearning: true, retention: 'session_only' as const },

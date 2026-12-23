@@ -928,6 +928,35 @@ describe('buildTryloV1Args', () => {
 })
 
 describe('TryloV1Runner lifecycle', () => {
+  it('passes proactive delegation to the child on resume while keeping the dispatch tool available', async () => {
+    await startTryloV1({
+      cliPath: CLI_PATH,
+      cwd: CWD,
+      prompt: 'Review these changes',
+      subagentMode: 'automatic',
+      binding: markSessionEstablished(beginSessionCreate('subagents-turn')),
+      onEvents: () => {},
+    })
+    const { args } = h.record.spawns.at(-1)!
+    expect(args).toContain('--resume')
+    expect(args).toContain('--subagent')
+    expect(args[args.indexOf('--append-system-prompt') + 1]).toContain(
+      'Proactively dispatch a subagent',
+    )
+  })
+
+  it('mounts delegation by request and leaves frozen teams to their own policy', () => {
+    const common = { cliPath: CLI_PATH, cwd: CWD }
+    const ordinary = buildTryloV1Args(common).args
+    const team = buildTryloV1Args({ ...common, teamMode: true, subagentMode: 'automatic' }).args
+    expect(ordinary).toContain('--subagent')
+    expect(ordinary[ordinary.indexOf('--append-system-prompt') + 1]).toContain(
+      'When the user explicitly requests a subagent',
+    )
+    expect(team).toContain('--subagent')
+    expect(team[team.indexOf('--append-system-prompt') + 1]).not.toContain('Subagent delegation')
+  })
+
   it.each([undefined, 64000])(
     'retains optional central thought cap %s from start through native spawn',
     async (thoughtMaxTokens) => {
@@ -1376,6 +1405,7 @@ describe('TryloV1Runner — session binding (P08 §6.2)', () => {
     })
     expect(h.record.spawns[0]!.args).toContain('--session')
     expect(h.record.spawns[0]!.args).toContain('desktop-abc')
+    expect(h.record.spawns[0]!.args).toContain('--session-title')
 
     emitStdout(processId, linesForSession('desktop-abc'))
     // `run_start` is the CLI confirming the session — and it must name
@@ -1393,6 +1423,7 @@ describe('TryloV1Runner — session binding (P08 §6.2)', () => {
     expect(args).toContain('--resume')
     expect(args).toContain('desktop-abc')
     expect(args).not.toContain('--session')
+    expect(args).not.toContain('--session-title')
     expect(resumed.processId).toBeTruthy()
   })
 

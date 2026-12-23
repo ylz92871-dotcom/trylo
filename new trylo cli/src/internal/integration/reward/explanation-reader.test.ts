@@ -58,6 +58,33 @@ test("source keeps full registration population, first close, post-cohort pairin
   assert.equal(JSON.stringify(raw), JSON.stringify(records()), "analysis never changes its source view");
 });
 
+test("a legacy pre-execution refusal without a request is skipped, not treated as source corruption", () => {
+  const envelope = (sequence: number, kind: string, payload: SessionRecord["payload"]): SessionRecord => ({
+    formatVersion: "1", sequence, type: "envelope", sessionId: "reader-session", turnId: "t", at,
+    payload: { envelope: { protocolVersion: "0.0", sequence, producerSequence: sequence, eventId: `evt-${sequence}`,
+      producerId: "loop", timestamp: at, sessionId: "reader-session", turnId: "t", attemptId: "a", kind, payload } } });
+  const start: SessionRecord = { formatVersion: "1", sequence: 0, type: "session_start", sessionId: "reader-session", at,
+    payload: { fingerprint: { schemaVersion: "1", workspaceId: "workspace", providerId: "fixture", model: "fixture", toolCatalogHash: "tools" } } };
+  const base = [
+    start,
+    envelope(1, "tool_use", { toolCallId: "one", name: "echo" }),
+    envelope(2, "tool_result", { toolCallId: "one", status: "succeeded" }),
+  ];
+
+  const legacy = decodeFeedbackSource({ records: [...base,
+    envelope(3, "tool_result", { toolCallId: "ghost", status: "failed", code: "invalid_arguments" })], tornTail: false }, "reader-session");
+
+  assert.ok(legacy.ok);
+  assert.equal(legacy.source.bindings.length, 1);
+  assert.equal(legacy.source.bindings[0]!.unit.status, "success");
+
+  const corrupt = decodeFeedbackSource({ records: [...base,
+    envelope(3, "tool_result", { toolCallId: "ghost", status: "failed", code: "tool_crashed" })], tornTail: false }, "reader-session");
+
+  assert.equal(corrupt.ok, false);
+  if (!corrupt.ok) assert.equal(corrupt.reason, "source_response_without_request");
+});
+
 test("disabled and failed source reads do not manufacture empty cohorts or read the Board", async () => {
   let io = 0;
   const input = { enabled: () => false, sessionId: "reader-session", delta: 0.05,

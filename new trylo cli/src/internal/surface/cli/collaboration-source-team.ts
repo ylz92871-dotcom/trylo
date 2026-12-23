@@ -4,14 +4,55 @@ import type { BoardState } from "../../learning/control/state.js";
 import type { LearningIssue } from "../../learning/control/coordination-contract.js";
 import { isTeamLearningIssueReport } from "../../learning/control/coordination-contract.js";
 import { coordinationForJob } from "../../learning/control/coordination-state.js";
+import { contentHashOf } from "../../learning/control/hash.js";
 import type { SkillCatalogPort } from "../../ports/skills.js";
 import type { SubagentTeam } from "../../subagent/team.js";
-import { teamProfileFor } from "./team-profile-wiring.js";
+import { bindTeamProfile, prepareTeamProfile, type PreparedTeamProfile } from "./team-profile-wiring.js";
 
 type SourceTeamResult = { readonly ok: true; readonly team?: SubagentTeam; readonly taskId?: string; readonly sourceIssueId?: string } | { readonly ok: false; readonly reason: string };
 
 const row = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(value);
+
+type TeamSourceReader = { readonly scope: string; readonly readFile: (filename: string) => string | undefined;
+  readonly realPath?: (filename: string) => string | undefined };
+type FrozenTeamResult = { readonly ok: true; readonly profile: PreparedTeamProfile; readonly sourceRef: string }
+  | { readonly ok: false; readonly reason: string };
+type HistoricalTeam = Pick<SubagentTeam, "runId" | "profileId" | "members"> & { readonly surface: "code" | "work" };
+export type HistoricalCollaborationTeam = { readonly team: HistoricalTeam; readonly sourceRef: string };
+
+function sourceReports(issue: LearningIssue) {
+  const reports = issue.reports.filter(isTeamLearningIssueReport);
+  const members = reports.filter(report => report.source.memberId !== "personal_agent");
+  return members.length ? members : reports;
+}
+
+export function matchesCollaborationSourceTeam(issue: LearningIssue, team: SubagentTeam): boolean {
+  const reports = sourceReports(issue);
+  return reports.length > 0 && reports.every(({ source }) => source.teamRunId === team.runId
+    && (source.memberId === "personal_agent" || team.members.some(member => member.memberId === source.memberId)));
+}
+
+/** Read historical team structure without binding today's skills or making the team executable. */
+export function readHistoricalCollaborationTeam(input: TeamSourceReader, issue: LearningIssue): HistoricalCollaborationTeam | undefined {
+  const reports = sourceReports(issue);
+  const source = reports[0]?.source;
+  if (input.scope !== issue.scope || !source || reports.some(report => report.source.teamRunId !== source.teamRunId)) return undefined;
+
+  const frozen = readFrozenProfile(input, source.teamRunId);
+  if (!frozen.ok) return undefined;
+
+  const { profile, sourceRef } = frozen;
+  const team: HistoricalTeam = { runId: profile.runId, surface: profile.surface,
+    ...(profile.profileId === undefined ? {} : { profileId: profile.profileId }),
+    members: profile.members.map(member => ({ memberId: member.memberId, baseRole: member.baseRole, displayName: member.displayName,
+      ...(member.expert === undefined ? {} : { expert: member.expert }),
+      role: { name: member.baseRole, description: member.displayName,
+        // A live skill can further narrow the tool list. Its historical restriction is unknown.
+        ...(member.skills.length || member.allowedTools === undefined ? {} : { allowedTools: member.allowedTools }),
+        ...(member.disallowedTools === undefined ? {} : { disallowedTools: member.disallowedTools }) } })) };
+  return matchesCollaborationSourceTeam(issue, team) ? { team, sourceRef } : undefined;
+}
 
 /** Independent learning reads one actual report's freeze, never a guessed or newly dispatched team. */
 export async function readFocusedCollaborationTeam(input: { readonly board: Pick<BoardStore, "load">; readonly scope: string;
@@ -35,35 +76,54 @@ export async function readFocusedCollaborationTeam(input: { readonly board: Pick
       return { ok: true, ...(issue === undefined ? {} : { sourceIssueId: issue.issueId }), ...(personal === undefined ? {} : { taskId: personal.source.taskId }) };
     }
 
-    const runId = report.source.teamRunId;
-    if (!identifier(runId)) return { ok: false, reason: "source_team_run_invalid" };
+    const frozen = readFrozenProfile(input, report.source.teamRunId);
+    if (!frozen.ok) return frozen;
+    if (!frozen.profile.members.some(member => member.memberId === report.source.memberId)) return { ok: false, reason: "source_team_roster_invalid" };
 
-    const teamRoot = path.resolve(input.scope, ".trylo", "team"), source = path.resolve(teamRoot, runId, "profile.v1.json");
-    const relative = path.relative(teamRoot, source);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) return { ok: false, reason: "source_team_path_invalid" };
-
-    const raw = input.readFile(source);
-    if (raw === undefined) return { ok: false, reason: "source_team_unavailable" };
-
-    if (raw.length > 2_000_000) return { ok: false, reason: "source_team_profile_invalid" };
-
-    let frozen: unknown;
-    try { frozen = JSON.parse(raw); }catch { return { ok: false, reason: "source_team_profile_invalid" }; }
-
-    const roster = sourceRoster(frozen);
-    if (roster === undefined || !roster.members.some(m => m.memberId === report.source.memberId)) return { ok: false, reason: "source_team_roster_invalid" };
-
-    const systemPrompt = `<trylo_team_access>\ndecision: spawn_team\nteamRunId: ${runId}\n${roster.lines.join("\n")}\n</trylo_team_access>`;
-    const resolved = teamProfileFor({ workspaceRoot: input.scope, systemPrompt,
-      ...(input.skills === undefined ? {} : { skills: input.skills }), readFile: filename => path.resolve(filename) === source ? raw : undefined });
+    const resolved = bindTeamProfile(frozen.profile, input.skills);
     if (!resolved.ok || resolved.team === undefined) return { ok: false, reason: "source_team_profile_unavailable" };
 
-    // Names are encoded only in the synthesized parser block; the returned read model keeps the actual frozen labels.
-    return { ok: true, ...(issue === undefined ? {} : { sourceIssueId: issue.issueId }), taskId: resolved.team.runId, team: { ...resolved.team, members: resolved.team.members.map(member => {
-      const actual = roster.members.find(m => m.memberId === member.memberId)!;
-      return { ...member, displayName: actual.displayName, role: { ...member.role, description: actual.displayName } };
-    }) } };
+    return { ok: true, ...(issue === undefined ? {} : { sourceIssueId: issue.issueId }), taskId: resolved.team.runId, team: resolved.team };
   } catch { return { ok: false, reason: "source_team_unavailable" }; }
+}
+
+function readFrozenProfile(input: TeamSourceReader, runId: string): FrozenTeamResult {
+  if (!identifier(runId)) return { ok: false, reason: "source_team_run_invalid" };
+  const source = path.resolve(input.scope, ".trylo", "team", runId, "profile.v1.json");
+
+  let raw: string | undefined;
+  try {
+    let filename = source;
+    if (input.realPath) {
+      const root = input.realPath(input.scope), resolved = input.realPath(source);
+      if (!root || !resolved) return { ok: false, reason: "source_team_unavailable" };
+      if (path.relative(path.join(root, path.relative(input.scope, source)), resolved) !== "") {
+        return { ok: false, reason: "source_team_path_invalid" };
+      }
+      filename = resolved;
+    }
+    raw = input.readFile(filename);
+  } catch { return { ok: false, reason: "source_team_unavailable" }; }
+
+  if (raw === undefined) return { ok: false, reason: "source_team_unavailable" };
+  if (raw.length > 2_000_000) return { ok: false, reason: "source_team_profile_invalid" };
+
+  let frozen: unknown;
+  try { frozen = JSON.parse(raw); }
+  catch { return { ok: false, reason: "source_team_profile_invalid" }; }
+
+  const roster = sourceRoster(frozen);
+  if (roster === undefined) return { ok: false, reason: "source_team_roster_invalid" };
+
+  const systemPrompt = `<trylo_team_access>\ndecision: spawn_team\nteamRunId: ${runId}\n${roster.lines.join("\n")}\n</trylo_team_access>`;
+  const parsed = prepareTeamProfile({ workspaceRoot: input.scope, systemPrompt,
+    readFile: filename => path.resolve(filename) === source ? raw : undefined });
+  if (!parsed.ok || !parsed.prepared) return { ok: false, reason: "source_team_profile_unavailable" };
+
+  const labels = new Map(roster.members.map(member => [member.memberId, member.displayName]));
+  const profile = { ...parsed.prepared, members: parsed.prepared.members.map(member => ({
+    ...member, displayName: labels.get(member.memberId) ?? member.displayName })) };
+  return { ok: true, profile, sourceRef: `collaboration-frozen-profile:${contentHashOf([input.scope, runId, raw])}` };
 }
 
 function focusedIssue(state: BoardState, scope: string, nowMs: number): LearningIssue | undefined {

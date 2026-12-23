@@ -126,7 +126,7 @@ describe('routing (§6.2)', () => {
     expect(router.classify(request({ managedPackageIds: undefined })).behavior).toBe('auto_allow');
   });
 
-  it('exposes the managed server names for diagnostics (core four + the CAD/EDA adapters)', () => {
+  it('exposes the managed server names for diagnostics including offline design', () => {
     const router = createToolRiskClassifier();
     expect(router.serverNames()).toEqual([
       'trylo-office',
@@ -135,6 +135,8 @@ describe('routing (§6.2)', () => {
       'trylo-macos',
       'trylo-chrome',
       'trylo-preview',
+      'trylo-video',
+      'trylo-body',
       'trylo-software',
       'trylo-solidworks',
       'trylo-autocad',

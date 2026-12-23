@@ -97,7 +97,7 @@ export const MAX_GLOSS_CHARS = 24;
 export const MAX_VARIANTS_PER_NICHE = 8;
 
 /**
- * dormant 阈值：反例够多而支持为零。
+ * 反例净差或连续反例达到阈值时暂停。新支持允许再次试用。
  *
  * **不进候选，不删。** 反例即删档会把「一次偶然反例」变成永久损失，而反例
  * 本身只是下一拍的一个事实。
@@ -128,6 +128,11 @@ export function isMethodPointer(value: string): value is MethodPointer {
 export type MethodLedger = {
   readonly supports: number;
   readonly counterexamples: number;
+  /** Derived from ordered accounting only. Positive for consecutive supports,
+   * negative for counterexamples. Missing legacy order is never invented. */
+  readonly accountRun?: number;
+  /** Board evidence order, comparable across versions. Never a fielding count. */
+  readonly lastAccountSeq?: number;
   /** 上场次数（初版：上场一次记一次，见 OPEN-M2-2）。 */
   readonly uses: number;
   /**

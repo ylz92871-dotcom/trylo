@@ -27,8 +27,18 @@ export type ExpertIdentity = { readonly expertId: string; readonly version: numb
   /** Uncommitted configurations need a discriminator; they are not saved versions. */
   readonly draft?: { readonly requestId: string; readonly revision: number } };
 
+/** Catalog metadata for shipped, read-only specialists. Never part of persisted user snapshots. */
+export type ExpertBuiltinMeta = {
+  readonly category: string;
+  readonly tags: readonly string[];
+  readonly examples: readonly string[];
+  readonly featured?: boolean;
+};
+
 export type ExpertVersion = ExpertIdentity & { readonly configuration: ExpertConfiguration;
-  readonly createdAt: number; readonly requestId: string };
+  readonly createdAt: number; readonly requestId: string;
+  /** Present only on built-in catalog entries bundled with Trylo. */
+  readonly builtin?: ExpertBuiltinMeta };
 
 export type ExpertRecord = { readonly expertId: string; readonly experienceKey: string;
   readonly status: "active" | "archived"; readonly versions: readonly ExpertVersion[] };

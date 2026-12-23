@@ -5,7 +5,6 @@ import type { PermissionPort } from "../ports/permission.js";
 import type { ToolBinding, ToolCallRequest, ToolOutcome, ToolPort } from "../ports/tools.js";
 import type { Envelope } from "../protocol/envelope.js";
 import { createChildAttemptWorker, DEFAULT_PROFILE_PORT } from "./child-attempt.js";
-import { SubagentGovernanceTracker } from "./governance.js";
 import { SubagentRuntime } from "./runtime.js";
 
 function createMockPermission(): PermissionPort {
@@ -155,23 +154,21 @@ test("SA-S-1 真实执行器：工具边界拦截，未授权工具在子任务�
     JSON.stringify(envelopes.filter(envelope => envelope.kind === "tool_result")));
 });
 
-test("SA-S-1 真实执行器：Token 预算硬顶，超额消耗中止子 turn", async () => {
+test("SA-S-1 真实执行器：累计用量不设 token 硬顶，超过旧上限的子 turn 继续完成", async () => {
   const provider = createFixtureProvider(DEFAULT_FIXTURE_SCRIPT);
   const permission = createMockPermission();
   const { tools } = createMockWorkspaceTools();
-
-  const governance = new SubagentGovernanceTracker({ tokenBudget: 20 }); // strict low token budget
-  const runtime = new SubagentRuntime({ tools, governance });
+  const runtime = new SubagentRuntime({ tools });
 
   const worker = createChildAttemptWorker({
     provider,
     permission,
     profile: DEFAULT_PROFILE_PORT,
-    prompt: "inspect package.json with low budget",
+    prompt: "inspect package.json without a token cap",
   });
 
   const handle = runtime.spawn({
-    name: "budget_capped_subagent",
+    name: "uncapped_subagent",
     lineage: {
       parentAgentId: "main-agent",
       rootAttemptId: "att-root-101",
@@ -179,14 +176,12 @@ test("SA-S-1 真实执行器：Token 预算硬顶，超额消耗中止子 turn",
     permissions: {
       allowedTools: ["read_file"],
     },
-    governance: {
-      tokenBudget: 20,
-    },
     worker,
   });
 
   const res = await handle.wait();
 
-  assert.equal(res.status, "failed");
-  assert.equal(res.error?.code, "token_budget_exhausted");
+  assert.equal(res.status, "completed");
+  assert.ok(res.usage.inputTokens + res.usage.outputTokens > 20, "usage is still accounted after crossing the former cap");
+  assert.equal(res.budget?.tokenLimit, undefined);
 });

@@ -23,9 +23,61 @@ import { createRewardV2BoardPort } from "../reward/v2-board-port.js";
 import { createCentralDeliberationReceiptsAtRoot } from "./deliberation-receipts.js";
 import { methodResearchRecord } from "../../learning/agent/subsystems/method/adapters/central-research-records.js";
 import { isCentralRuntimeMaterial } from "../../learning/central/runtime/validation.js";
+import { isCentralUnreadNavigationMaterial } from "../../learning/central/runtime/material-role.js";
+import { enqueueToolLearningPlan, nominateToolLearningSource } from "../../learning/agent/subsystems/tool/runtime/index.js";
+import { planVersionId, type ToolLearningPlan } from "../../learning/agent/subsystems/tool/domain/evolution/pipeline.js";
+import { selectedCentralSourceNotices } from "./deliberation-source-notices.js";
 
 const scope = "workspace:runtime-source", signal = new AbortController().signal;
 const at = "2026-11-05T00:00:00.000Z";
+
+test("a native model opportunity adds a fresh navigation preview to its previously observed issue", async t => {
+  const boardRoot = await mkdtemp(testScratchPath("tool-opportunity-preview-")), workspaceId = "workspace-id:tool-opportunity";
+  t.after(() => rm(boardRoot, { recursive: true, force: true }));
+  const need = "Structured receipt checking and aggregation";
+  const marker = "controlled-sensitive-suffix-for-tool-preview-verification";
+  const reason = "Rechecking signed totals by hand can lose an invalid row. ".repeat(6) + marker;
+  const reportId = "original-report", evidenceRef = `opportunity:${reportId}`;
+  const plan: ToolLearningPlan = { schemaVersion: 1, type: "tool_learning_plan", scope: workspaceId, capability: need, createdAt: at,
+    trigger: { runId: "original-turn", proposalKey: "tool-opportunity", evidenceRefs: [evidenceRef], action: "replace_or_add" },
+    opportunity: { reportId, source: "model", executions: [], catalog: [],
+      assessment: { kind: "opportunity", need, reason, toolCallIds: [], existingCapability: "insufficient" } } };
+  const enqueued = await enqueueToolLearningPlan(boardRoot, plan);
+  assert.ok(enqueued.ok, JSON.stringify(enqueued));
+  const assigned = await nominateToolLearningSource({ boardRoot, scope: workspaceId, centralScope: scope, now: () => Date.parse(at) }, plan, signal);
+  assert.ok(assigned.ok, JSON.stringify(assigned));
+
+  const base = { boardRoot, scope, ports: [], enabled: () => true, compatibleScopes: [workspaceId] };
+  const historical = await createCentralRuntimeSource(base).snapshot(scope, signal);
+  const original = historical.opportunities.find(row => row.subject.plane === "agent" && row.subject.issueId === assigned.issueId);
+  assert.ok(original);
+  assert.ok(original.description.startsWith("tool:"));
+  const query = { subjects: [], sourceRefs: historical.sourceRefs, consideredSourceRefs: [original.sourceRef] };
+  const enhanced = createCentralRuntimeSource({ ...base, toolWorkspaceId: workspaceId });
+  const later = await enhanced.snapshot(scope, signal, query);
+  assert.equal(later.opportunities.length, 1);
+  assert.ok(later.opportunities[0]?.description.includes(need));
+  assert.equal(later.opportunities[0]?.sourceRef, original.sourceRef);
+  const catalog = later.materials.find(row => row.ref.startsWith("central-runtime-catalog:"));
+  assert.ok(catalog && isCentralUnreadNavigationMaterial(catalog));
+  const [notice] = selectedCentralSourceNotices(catalog, later.sourceRefs);
+  assert.deepEqual(notice?.toolOpportunity, { source: "model", need, reason: reason.slice(0, 240).trim() });
+  assert.equal(notice?.readRef, original.sourceRef);
+  assert.ok(notice && !historical.sourceRefs.includes(notice.noticeRef));
+  assert.ok(!catalog.text.includes(marker));
+
+  const read = await enhanced.read(scope, [original.sourceRef], 32768, signal);
+  assert.ok(!read[0]?.text.includes(need));
+  await assert.rejects(enhanced.read(scope, [planVersionId(enqueued.jobId)], 32768, signal), /central_runtime_source_missing/);
+  const repeated = await enhanced.snapshot(scope, signal, { ...query, sourceRefs: [...historical.sourceRefs, notice.noticeRef] });
+  assert.equal(repeated.opportunities.length, 0);
+
+  for (const option of [{ toolWorkspaceId: "wrong-primary" }, { toolWorkspaceId: workspaceId, secrets: [marker] }]) {
+    const withheld = await createCentralRuntimeSource({ ...base, ...option }).snapshot(scope, signal);
+    assert.ok(!JSON.stringify(withheld).includes(need));
+    assert.ok(withheld.opportunities.some(row => row.description === original.description));
+  }
+});
 
 test("a selected native method return exposes its original body as a readable source", async () => {
   const intent: CentralLearningIntentDraft = { intentId: "intent:returned-method", subject: { plane: "central", questionRef: "intent:returned-method" },
@@ -69,6 +121,24 @@ function fixture(initial: readonly LearningIssue[], overrides: Partial<Parameter
     enabled: () => true, ...overrides });
   return { source, reads: () => reads, set: (value: BoardState) => { state = value; }, state: () => state };
 }
+
+test("a rejecting peer leaves healthy pending materials visible in the same snapshot", async () => {
+  const healthy = { ref: "peer:task-correction", kind: "source" as const, text: "Original correction.", sourceRefs: [] };
+  const healthyPeer = {
+    async snapshot() { return { boardSequence: 1, opportunities: [], materials: [healthy], sourceRefs: [healthy.ref] }; },
+    async read() { return [healthy]; },
+  };
+  const brokenPeer = {
+    async snapshot() { throw new Error("peer temporarily unavailable"); },
+    async read() { return []; },
+  };
+  const f = fixture([], { peerSources: [brokenPeer, healthyPeer] });
+
+  const snapshot = await f.source.snapshot(scope, signal);
+
+  assert.ok(snapshot.sourceRefs.includes(healthy.ref));
+  assert.ok(snapshot.materials.some(item => item.ref === healthy.ref));
+});
 
 test("the actual provider connection is one stable control fact and a changed connection becomes visible", async () => {
   const connection = { providerId: "fixture", model: "first", providerConnectionRef: "provider:first" };

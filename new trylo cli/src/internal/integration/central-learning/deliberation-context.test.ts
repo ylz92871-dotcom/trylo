@@ -15,6 +15,7 @@ import { nativeChangeCatalog, nativeChangeReadRef } from "./runtime-source-chang
 import { centralMaterialReadInventory } from "./deliberation-read-inventory.js";
 import { validateCentralDeliberationSources } from "./deliberation-prompt.js";
 import { isCentralDeliberationReceiptRequest } from "./deliberation-receipts.js";
+import { centralToolOpportunityNoticeRef } from "./deliberation-source-notices.js";
 
 const scope = "workspace:delivery-budget";
 
@@ -96,6 +97,38 @@ test("focused PA coordination advertises the original report read without claimi
   const legacy = { ...material, ref: `central-runtime-constraint:${contentHashOf(oldText)}`, text: oldText };
   assert.ok(!centralMaterialReadInventory(input, [legacy]).advertised.has(originalRef), "historical constraints keep their exact old menu");
   assert.ok(!centralMaterialReadInventory(input, [{ ...material, text: text + " " }]).advertised.has(originalRef));
+});
+
+test("a current Tool opportunity is optional readable discovery during an unrelated focused Method review", () => {
+  const issueId = "tool-issue:discovery", readRef = `central-runtime-issue:${"a".repeat(64)}`;
+  const toolOpportunity = { source: "model" as const, need: "Check and aggregate receipts", reason: "Manual deduplication is unreliable" };
+  const noticeRef = centralToolOpportunityNoticeRef(readRef, toolOpportunity);
+  const text = canonicalJson({ role: "original_report_catalog_not_read_body", availableIssues: 1, shownIssues: 1, nextReadRef: null,
+    entries: [{ issueId, readRef, noticeRef, owner: "tool", role: "original_report", problem: "tool:old",
+      reportCount: 1, toolOpportunity }] });
+  const catalog: CentralRuntimeMaterial = { kind: "source", ref: `central-runtime-catalog:${contentHashOf(text)}`, text, sourceRefs: [noticeRef] };
+  const focusText = canonicalJson({ role: "PA_current_constraint_not_business_evidence", issueId: "method-issue:other",
+    decision: { kind: "focused_learning" } });
+  const focus: CentralRuntimeMaterial = { kind: "source", ref: `central-runtime-constraint:${contentHashOf(focusText)}`, text: focusText, sourceRefs: [] };
+  const base = request();
+  const input: CentralDeliberationRequest = { ...base, materials: [focus, catalog],
+    opportunities: [{ subject: { plane: "agent", domain: "tool", issueId }, sourceRef: readRef, description: toolOpportunity.need, constraints: [] }],
+    operation: { ...base.operation, sourceRefs: [focus.ref] } };
+  const packed = packCentralDeliberationContext(input, () => true);
+  assert.deepEqual(packed.operation.sourceRefs, [focus.ref]);
+  assert.deepEqual(all(packed).find(row => row.ref === focus.ref), focus);
+  const navigation = all(packed).find(row => row.text.includes(toolOpportunity.reason));
+  assert.ok(navigation && isCentralUnreadNavigationMaterial(navigation));
+  assert.deepEqual(navigation.sourceRefs, [catalog.ref]);
+  assert.ok(centralMaterialReadInventory(packed, all(packed)).advertised.has(readRef));
+  assert.ok(!centralDeliveredSourceRefs(packed).includes(noticeRef), "display beside a different operation does not consume the Tool notice");
+  assert.ok(all(packCentralDeliberationContext(packed, () => true)).some(row => row.ref === navigation.ref));
+
+  const tooSmall = packCentralDeliberationContext(input, candidate => !all(candidate).some(row => row.text.includes(toolOpportunity.reason)));
+  assert.deepEqual(all(tooSmall).find(row => row.ref === focus.ref), focus);
+  assert.ok(!all(tooSmall).some(row => row.text.includes(toolOpportunity.reason)));
+  const unrelated = packCentralDeliberationContext({ ...input, opportunities: [] }, () => true);
+  assert.ok(!all(unrelated).some(row => row.text.includes(toolOpportunity.reason)));
 });
 
 test("native feedback navigation delivers selected change notices without claiming feedback bodies", () => {

@@ -83,3 +83,17 @@ test("migrations survive the round-trip when present", () => {
 
   assert.equal(loaded.meta.migrations?.length, 1);
 });
+
+test("a generated title round-trips beside a manual displayName", () => {
+  const meta = { ...defaultSessionMeta(), title: "整理会话标题" };
+  const loaded = parseSessionMeta(serializeSessionMeta(meta));
+  assert.equal(loaded.ok, true);
+  if (loaded.ok) assert.deepEqual(loaded.meta, meta);
+});
+
+test("blank or oversized generated titles are rejected as corrupt", () => {
+  for (const title of ["", "   ", "x".repeat(101)]) {
+    const loaded = parseSessionMeta(JSON.stringify({ version: 1, title }));
+    assert.equal(loaded.ok, false, JSON.stringify(title));
+  }
+});

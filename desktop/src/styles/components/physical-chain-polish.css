@@ -1,0 +1,412 @@
+/* WP-38 polish layer for the synthesized-body side panel.
+   Loaded once after physical-chain.css. It only adjusts spacing, density,
+   focus, contrast, chart legibility and narrow-rail wrapping inside
+   .physical-chain; theme tokens and the retired manual simulation sheets are
+   left untouched. Every selector stays inside the panel subtree. */
+
+/* ---------------------------------------------------------------------------
+   Playback density
+   The timing controls are three toolbars inside one block. The base sheet
+   gives every toolbar section padding and a divider, which costs ~72px of
+   vertical space before the first event chip and separates rows that belong
+   to one control group. */
+
+.physical-chain .physical-chain__playback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-4);
+  border-block-end: 1px solid var(--border-faint);
+}
+
+.physical-chain .physical-chain__playback > .physical-chain__toolbar {
+  gap: var(--space-1) var(--space-2);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* The icon buttons come from the old simulation sheet; define their size here
+   so the new panel does not depend on that global selector. */
+.physical-chain .physical-chain__playback .physical-icon {
+  flex: none;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  color: var(--fg-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+}
+
+.physical-chain .physical-chain__playback .physical-icon:enabled:hover {
+  color: var(--fg);
+  background: var(--bg-elevated);
+  border-color: var(--border);
+}
+
+.physical-chain .physical-chain__playback select {
+  max-width: 100%;
+  min-height: 26px;
+  padding: 0 var(--space-1);
+  color: var(--fg);
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  font: inherit;
+}
+
+.physical-chain .physical-chain__playback select:hover {
+  border-color: var(--border-strong);
+}
+
+/* The scrubber is the primary control in this block; it takes the remaining
+   row width and keeps a usable track on a 320px rail. */
+.physical-chain .physical-chain__scrub {
+  flex: 1 1 120px;
+  min-width: 64px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--mode-accent);
+  cursor: pointer;
+}
+
+/* Event and phase chips stay one line high; the numbers inside them are
+   secondary and do not need a full-size button body. */
+.physical-chain .physical-chain__playback button:not(.physical-icon) {
+  gap: var(--space-1);
+  min-height: 26px;
+  padding: 2px var(--space-2);
+  font-size: var(--text-xs);
+  line-height: var(--leading-tight);
+}
+
+/* The active phase is exposed as aria-current, which the base sheet does not
+   paint. Give it the same selected language as aria-pressed. */
+.physical-chain .physical-chain__playback button[aria-current='step'] {
+  color: var(--mode-accent-strong);
+  background: var(--mode-accent-soft);
+  border-color: var(--mode-accent-edge);
+}
+
+.physical-chain .physical-chain__playback button[aria-current='step']:enabled:hover {
+  color: var(--mode-accent-strong);
+  background: var(--mode-accent-soft);
+  border-color: var(--mode-accent-edge);
+}
+
+.physical-chain .physical-chain__playback > .physical-chain__hint {
+  margin: 0;
+  padding-inline: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Sections
+   The editor nests a form section, a disclosure section and one section per
+   field group. Repeating the base 12/16 padding at every level spends 36px of
+   a 320px rail on indentation alone. */
+
+.physical-chain .physical-chain__section .physical-chain__section {
+  padding: 0;
+  border: 0;
+}
+
+.physical-chain .physical-chain__section .physical-chain__section + .physical-chain__section {
+  margin-block-start: var(--space-3);
+}
+
+.physical-chain form.physical-chain__section > .physical-chain__section {
+  margin-block-start: var(--space-2);
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border-faint);
+}
+
+/* Review disclosures already render their own chevron. Drop the duplicated
+   native marker, align the icon with the label, and show the open state. */
+.physical-chain .physical-chain__section > summary:has(> svg) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  list-style: none;
+}
+
+.physical-chain .physical-chain__section > summary:has(> svg)::-webkit-details-marker {
+  display: none;
+}
+
+.physical-chain .physical-chain__section > summary > svg {
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.physical-chain .physical-chain__section[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+/* ---------------------------------------------------------------------------
+   Scene caption and empty state */
+
+.physical-chain .physical-playback__label {
+  inset-inline: var(--space-4);
+  max-width: calc(100% - var(--space-8));
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+
+.physical-chain .physical-chain__scene.physical-chain__empty {
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+}
+
+/* A diagnosis is not a measured scene. Keeping the scene's 300px reservation
+   for idle/history/error/empty pushes the primary run control below a 720px
+   rail; let the notice size to its content instead. */
+.physical-chain:not([data-state='result']) .physical-chain__scene.physical-chain__empty {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Rows
+   A long value must wrap under its label instead of pushing the row wider;
+   the metric keeps right alignment on one line. */
+
+.physical-chain .physical-chain__row > :last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  text-align: end;
+}
+
+/* ---------------------------------------------------------------------------
+   Verdicts
+   The review marks the overall result with data-verdict but only the old
+   report sheet paints it. Unknown stays neutral; pass and fail keep AA text
+   contrast in both themes. */
+
+.physical-chain [data-verdict='pass'] {
+  color: var(--success);
+}
+
+.physical-chain [data-verdict='fail'] {
+  color: var(--danger);
+}
+
+.physical-chain [data-verdict='unknown'] {
+  color: var(--fg-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   Charts
+   The chart module is shared with the manual simulation. Only the chain
+   instance is adjusted: a visible grid, readable readout column and a denser
+   comparison header. */
+
+.physical-chain .physical-chain__section.physical-signals {
+  padding-block: var(--space-2);
+}
+
+.physical-chain .physical-signals__toolbar {
+  gap: var(--space-2);
+}
+
+.physical-chain .physical-signals__plots {
+  display: grid;
+  gap: 2px;
+}
+
+.physical-chain .physical-signals__plots .physical-signals__row {
+  min-height: max(46px, clamp(44px, 7cqw, 52px));
+}
+
+.physical-chain .physical-signals__reading {
+  min-width: 0;
+  line-height: 1.2;
+}
+
+/* The axis name and its command used to be one unbreakable string ("第 1 转轴
+   · 指令 0.000 rad"), which wrapped to three lines beside a 46px plot. The
+   short axis token and the command are separate pieces now, and the reading
+   column gets the width they need without borrowing the plot's. */
+.physical-chain .physical-signals {
+  --signal-readout: 96px;
+}
+
+/* The shared sheet narrows the reading to 74px below 370px, which rebuilds the
+   three-line stack at the real 380px rail. Keep the width the axis token and
+   command need; the ultra-narrow block below still wins with 50px. */
+@container physical-signals (max-width: 370px) {
+  .physical-chain .physical-signals__row,
+  .physical-chain .physical-signals__seek {
+    --signal-readout: 96px;
+  }
+}
+
+.physical-chain .physical-signals__reading-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-1);
+  min-width: 0;
+}
+
+.physical-chain .physical-signals__reading-label {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.physical-chain .physical-signals__command {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.physical-chain .physical-signals__reading strong {
+  overflow-wrap: anywhere;
+}
+
+/* The base grid uses the hairline divider, which is ~1.2:1 on the panel
+   background. A muted stroke at 55% keeps it quiet but visible in both
+   themes without changing the shared sheet. */
+.physical-chain .physical-signals__grid {
+  stroke: var(--ink-mute);
+  stroke-opacity: 0.55;
+}
+
+/* The zero baseline carries the effort sign. The muted 55% grid stroke is
+   ~2:1 on the panel; a full-strength muted token keeps zero above 3:1 in both
+   themes without adding a palette entry or touching the shared sheet. */
+.physical-chain .physical-signals__zero {
+  stroke: var(--fg-muted);
+  stroke-opacity: 1;
+  stroke-width: 1.2;
+}
+
+.physical-chain .physical-signals__prior-key {
+  max-width: 46%;
+}
+
+.physical-chain .physical-signals__cursor {
+  opacity: 0.85;
+}
+
+/* ---------------------------------------------------------------------------
+   Focus
+   Keep the ring inside tight rows and clear of the scrolling panel edges. */
+
+.physical-chain :where(button, summary, input, select, textarea):focus-visible {
+  scroll-margin-block: var(--space-2);
+}
+
+.physical-chain .physical-chain__section > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.physical-chain .physical-chain__playback :where(button, select, input):focus-visible {
+  outline-offset: 1px;
+}
+
+/* ---------------------------------------------------------------------------
+   Narrow rail */
+
+@container chain (max-width: 420px) {
+  .physical-chain .physical-chain__playback {
+    padding-inline: var(--space-3);
+  }
+
+  .physical-chain .physical-chain__playback > .physical-chain__toolbar {
+    gap: var(--space-1);
+  }
+
+  /* A 64px track squeezed beside icons, two readouts and a speed select is
+     not scrubbable; give the slider its own row. */
+  .physical-chain .physical-chain__scrub {
+    flex-basis: 100%;
+  }
+
+  .physical-chain .physical-chain__row > :last-child {
+    text-align: start;
+  }
+
+  .physical-chain .physical-signals__toolbar {
+    gap: var(--space-1);
+  }
+
+  .physical-chain .physical-signals__caption {
+    justify-content: flex-start;
+  }
+
+  .physical-chain .physical-signals__prior-key {
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .physical-chain .physical-chain__section > summary > svg {
+    transition: none;
+  }
+}
+
+/* 200% of a 320px rail leaves ~160px of CSS width. The shared chart keeps
+   74px of readout and 26px of decorative scale, which no longer fits; drop the
+   aria-hidden scale column and give the plot the remaining width. */
+@container chain (max-width: 260px) {
+  .physical-chain .physical-signals,
+  .physical-chain .physical-signals__row,
+  .physical-chain .physical-signals__seek {
+    --signal-readout: 50px;
+    --signal-scale: 0px;
+    --signal-peak: 62px;
+  }
+
+  .physical-chain .physical-signals__scale {
+    display: none;
+  }
+
+  /* At 50px of readout the command line cannot keep its numbers readable; the
+     measured value still carries the unit and the full reading stays in the
+     slider's aria-valuetext. */
+  .physical-chain .physical-signals__command {
+    display: none;
+  }
+
+  /* The header unit sits in the collapsed scale column; the readings already
+     carry their own unit, so the duplicate header label is hidden. */
+  .physical-chain .physical-signals__row > .physical-signals__unit {
+    display: none;
+  }
+
+  .physical-chain .physical-signals__peaks {
+    width: var(--signal-peak);
+  }
+
+  .physical-chain .physical-signals__peak {
+    margin-left: 0;
+    padding-inline: 2px;
+    gap: 2px;
+    font-size: 11px;
+  }
+
+  .physical-chain .physical-signals__unit {
+    overflow-wrap: anywhere;
+  }
+
+  /* The scene keeps seven view controls in one bottom-right row. At 200% of
+     a 320px rail that row is 201px wide and pushes the first two controls out
+     of the clipped scene. Let the row wrap inside the scene instead. */
+  .physical-chain .physical-scene__controls {
+    right: var(--space-2);
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: calc(100% - var(--space-4));
+    row-gap: 2px;
+  }
+}

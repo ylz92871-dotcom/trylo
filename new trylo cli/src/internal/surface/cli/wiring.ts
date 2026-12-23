@@ -89,6 +89,8 @@ export type Wiring = {
   readonly providerId: string;
   readonly model: string;
   readonly subagentRuntime?: SubagentRuntime;
+  /** Control-tool session registry for host-initiated Ultra exploration. */
+  readonly subagentControlTool?: import("../../ports/tools.js").ToolPort;
   /**
    * 本次运行所背书的持久账本；开关关闭时**不存在这个字段**（而不是一个空对象），
    * 所以「有没有账本」是一个可以 `in` 判断的事实，不需要相信某个哨兵值。
@@ -126,14 +128,15 @@ export function wirePorts(input: WiringInput): Wiring | WiringFailure {
     ...(input.shellMode === undefined ? {} : { shellMode: input.shellMode }),
   });
   const images = imageReferencesFor(input);
-  const provider = buildProvider({ ...input, workspaceRoot: sandbox.policy.workspaceRoot }, images?.read);
-  if (isFailure(provider)) return provider;
+  const taskTransport = buildProvider({ ...input, workspaceRoot: sandbox.policy.workspaceRoot }, images?.read);
+  if (isFailure(taskTransport)) return taskTransport;
 
   const needsLearningProvider = methodSwitchFor(input.learning?.switch) !== undefined
     || input.centralLearning !== undefined || input.collaborationLearning !== undefined && input.collaborationLearning.choice !== "off";
   const learningProvider = needsLearningProvider
-    ? buildLearningProvider({ ...input, workspaceRoot: sandbox.policy.workspaceRoot }, provider, images?.read) : provider;
+    ? buildLearningProvider({ ...input, workspaceRoot: sandbox.policy.workspaceRoot }, taskTransport, images?.read) : taskTransport;
   if (isFailure(learningProvider)) return learningProvider;
+  const provider = input.taskProviderGuard?.(taskTransport) ?? taskTransport;
 
   const grants = input.grants ?? createPermissionGrantCache();
   const methodBase = methodPortOf({ ...input, provider: learningProvider,
@@ -243,6 +246,7 @@ export function wirePorts(input: WiringInput): Wiring | WiringFailure {
     : composeSandbox(baseSandbox, new Set([...collaboration.tools.snapshot().map(tool => tool.name), ...centralNames]));
 
   let subagentRuntime: SubagentRuntime | undefined;
+  let subagentControlTool: import("../../ports/tools.js").ToolPort | undefined;
   const presentationProvider = mcp?.wrapProvider?.(provider) ?? provider;
   const personalAgentProvider = collaboration?.wrapProvider(presentationProvider) ?? presentationProvider;
   let parentProvider = personalAgentProvider;
@@ -309,6 +313,7 @@ export function wirePorts(input: WiringInput): Wiring | WiringFailure {
     });
 
     subagentRuntime = built.runtime;
+    subagentControlTool = built.controlTool;
     parentProvider = built.provider;
     // WP14：晚绑定的 fork 委托出口在这里闭合——skill 工具执行时，子代理端口
     // 已经存在。挂在同一个端口上，血统/治理/取消只有一份实现（WP22）。
@@ -392,6 +397,7 @@ export function wirePorts(input: WiringInput): Wiring | WiringFailure {
     providerId: input.providerId,
     model: input.model,
     ...(subagentRuntime !== undefined ? { subagentRuntime } : {}),
+    ...(subagentControlTool !== undefined ? { subagentControlTool } : {}),
     ...(permissionLedger === undefined ? {} : { permissionLedger }),
   };
 }

@@ -604,7 +604,6 @@ export class SubagentRuntime {
       recordUsage,
       setActivity: activity => { this.governance.setActivity(record.subagentId, activity); },
       inheritedGrants: inheritedGrantView(record.request.permissions.inheritedGrants),
-      remainingTokens: () => this.governance.snapshot(record.subagentId)?.tokensRemaining,
       ...(record.request.input === undefined ? {} : { input: record.request.input }),
     };
 
@@ -630,11 +629,6 @@ export class SubagentRuntime {
         this.finalize(record, "timed_out", undefined, {
           code: "subagent_timed_out",
           message: "Subagent exceeded timeout limit",
-        });
-      } else if (reason === "token_budget_exhausted") {
-        this.finalize(record, "failed", undefined, {
-          code: "token_budget_exhausted",
-          message: "Subagent exceeded token budget",
         });
       } else {
         this.finalize(record, "cancelled", undefined, {

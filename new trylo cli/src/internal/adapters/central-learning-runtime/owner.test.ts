@@ -56,21 +56,36 @@ test("coalesced lifecycle wakes retain pending advisory feedback through owner r
   }
 });
 
-test("coalescing refuses overflow of the existing wake contract without losing pending references", async () => {
+test("coalescing accepts a full batch plus new sources and drains both batches after restart", async () => {
   let saved: RuntimeIntent = { ...initial(), wakeSequence: 1, sourceRefs: Array.from({ length: 32 }, (_, i) => `source:${i}`) };
-  const before = saved;
+  const first = saved.sourceRefs, batches: string[][] = [];
+  const store = { owns: () => true, writeIntent(value: unknown) {
+    saved = value as RuntimeIntent;
+    return { ok: true as const };
+  } };
   const owner = createCentralScopeOwner({ scope, ownerId: "pending-owner", intent: saved,
-    store: { owns: () => true, writeIntent(value) {
-      saved = value as RuntimeIntent;
-      return { ok: true };
-    } },
-    driver: { async drive() { return { state: "waiting" }; } } });
+    store, driver: { async drive({ signal }) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return { state: "waiting" };
+    } } });
 
   try {
-    assert.deepEqual(owner.wake({ reason: "additional_source", sourceRefs: ["source:additional"] }),
-      { ok: false, reason: "runtime_wake_source_refs_capacity" });
-    assert.equal(saved, before, "a refused batch cannot acknowledge or overwrite any original wake");
+    assert.equal(owner.wake({ reason: "additional_source", sourceRefs: ["source:additional", first[0]!] }).ok, true);
+    await tick();
   } finally { await owner.close("restart"); }
+
+  const recovered = createCentralScopeOwner({ scope, ownerId: "restarted-owner", intent: saved,
+    store, driver: { async drive({ wake }) {
+      batches.push([...wake.sourceRefs]);
+      return { state: "waiting" };
+    } } });
+
+  try {
+    recovered.start();
+    await tick();
+    assert.deepEqual(batches, [first, ["source:additional"]]);
+    assert.equal(saved.consumedSequence, saved.wakeSequence);
+  } finally { await recovered.close("restart"); }
 });
 
 test("verified startup root repairs only this folded key while preserving a newer stop and wake", { skip: path.sep !== "\\" }, async () => {

@@ -17,6 +17,7 @@ import type { CentralLearningTurnFactory } from "./central-learning-turn.js";
 export type WiringInput = {
   readonly centralLearning?: CentralLearningTurnFactory;
   readonly providerGuard?: (provider: ProviderPort) => ProviderPort;
+  readonly taskProviderGuard?: (provider: ProviderPort) => ProviderPort;
   /** Explicit metered transport policy; generic provider wrappers keep normal retries. */
   readonly requestAttemptPolicy?: "single_request";
   readonly additionalTools?: ToolPort;

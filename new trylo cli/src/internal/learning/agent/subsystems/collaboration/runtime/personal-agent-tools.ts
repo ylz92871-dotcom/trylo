@@ -86,6 +86,12 @@ export function createPersonalAgentTools(options: {
         case "collaboration_feedback": {
           const issues = experienceFeedbackInputIssues(args.feedback);
           if (issues.length) return { outcome: "error", code: "feedback_invalid", message: issues.map(issue => issue.message).join(" ") };
+          // The issue report adds this receipt as evidence after writing it. Reject circular references before either write.
+          const feedback = args.feedback;
+          if (feedback && typeof feedback === "object" && "sourceRefs" in feedback && "receiptId" in feedback
+            && Array.isArray(feedback.sourceRefs) && feedback.sourceRefs.includes(feedback.receiptId)) {
+            return { outcome: "error", code: "feedback_invalid", message: "feedback.sourceRefs cannot cite its own receiptId. Cite the actual outcome or dispatch." };
+          }
           value = await options.feedback(args.feedback);
           break;
         }

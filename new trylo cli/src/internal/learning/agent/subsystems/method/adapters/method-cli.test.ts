@@ -100,7 +100,7 @@ type WireRequest = { readonly messages: readonly WireMessage[];
 
 /** Script only the model side; catalog, real fielding, adoption and read_file
  * still cross the production CLI, tool execution and persistent Board. */
-function startEndpoint(): Promise<Endpoint> {
+function startEndpoint(expectFeedbackOnly = false): Promise<Endpoint> {
   const phases: string[] = [];
   const tool = (res: ServerResponse, name: string, args: Readonly<Record<string, unknown>>, phase: string) => {
     phases.push(phase);
@@ -114,13 +114,19 @@ function startEndpoint(): Promise<Endpoint> {
     req.on("end", () => {
       try {
         const request = JSON.parse(body) as WireRequest;
+        const text = request.messages.map(item => item.content ?? "").join("\n");
         if (!request.tools?.some(item => item.function?.name === "method_context")) {
-          phases.push("off");
+          if (expectFeedbackOnly) {
+            assert.deepEqual(request.tools ?? [], [], "the reserved report keeps the actual tool catalog empty");
+            assert.match(text, /\[method feedback only\][\s\S]*\[m1\].*keep every write inside the workspace root/);
+            assert.doesNotMatch(text, /\[method (?:context hook|adoption|slot)\]/, "the final answer must not re-offer or ask to adopt");
+            assert.match(request.messages.filter(item => item.role === "tool").at(-1)?.content ?? "", /cli-fixture/);
+            phases.push("feedback");
+          } else phases.push("off");
           sse(res, [{ choices: [{ delta: { content: ANSWER }, finish_reason: "stop" }], usage: USAGE }]);
           return;
         }
 
-        const text = request.messages.map(item => item.content ?? "").join("\n");
         const outputs = request.messages.filter(item => item.role === "tool").flatMap(item => {
           try { return [JSON.parse(item.content ?? "") as Record<string, unknown>]; }
           catch { return []; } // Plain read_file output is not a context-tool result.
@@ -237,7 +243,7 @@ function answerText(stdout: string): string {
 /**
  * 异步 spawn：假 provider 端点活在本进程里，同步 spawn 会阻塞那个必须回应它的事件循环。
  */
-function run(fx: Fixture, endpoint: string, sessionId = "ses-cli"): Promise<RunResult> {
+function run(fx: Fixture, endpoint: string, sessionId = "ses-cli", maxIterations?: number): Promise<RunResult> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     TRYLO_HOME: fx.home,
@@ -258,6 +264,7 @@ function run(fx: Fixture, endpoint: string, sessionId = "ses-cli"): Promise<RunR
     "cli-model",
     "--format",
     "stream-json",
+    ...(maxIterations === undefined ? [] : ["--max-iterations", String(maxIterations)]),
   ];
 
   return new Promise((resolve) => {
@@ -381,6 +388,29 @@ test("P1-5/F11: the real CLI fields a card and records its feedback, recoverable
     assert.equal(feedback.helped, true);
     assert.equal(feedback.observation?.adoption, "adopted", "recovered learning evidence requires actual adoption");
     assert.deepEqual(endpoint.phases, ["context", "adopt", "read", "feedback"]);
+  } finally {
+    await endpoint.close();
+    fx.cleanup();
+  }
+});
+
+test("a tool-free final report can return feedback for the method that was adopted and executed", async () => {
+  const fx = fixture(), endpoint = await startEndpoint(true);
+  try {
+    assert.ok((await createMethodBoardWriter(fx.boardRoot).commitCard(presetCommit())).ok);
+    const result = await run(fx, endpoint.url, "ses-final-feedback", 4);
+
+    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    assert.deepEqual(endpoint.phases, ["context", "adopt", "read", "feedback"]);
+    assert.equal(answerText(result.stdout).includes("trylo-method-feedback"), false);
+    const recovered = probeRestart(fx.boardRoot);
+    assert.equal(recovered.fieldings.length, 3);
+    assert.equal(recovered.feedbacks.length, 1);
+    const feedback = recovered.feedbacks[0]!;
+    const exposure = recovered.fieldings.find(item => item.exposureId === feedback.exposureId);
+    assert.equal(exposure?.versionId, PRESET_VERSION_ID);
+    assert.equal(feedback.observation?.adoption, "adopted");
+    assert.equal(feedback.helped, true);
   } finally {
     await endpoint.close();
     fx.cleanup();

@@ -119,7 +119,7 @@ export function createCollaborationExecution(options: {
       responsibilityContexts.set(round.memberId, { executionId: round.executionId ?? round.taskId, taskId: round.taskId, round: round.round,
         ...(round.configuration === undefined ? {} : { configurationRef: round.configuration.configurationRef, identity: round.configuration.identity }), responsibilities });
       const context = { surface: options.team?.surface ?? "code", useScope: { workspaceId: options.scope, taskId: options.taskId },
-        dependency: round.handoff?.artifacts.length ? "artifact" as const : "unknown" as const,
+        dependency: round.dependencies.length > 0 || round.handoff?.artifacts.length ? "artifact" as const : "unknown" as const,
         responsibilities };
 
       if (round.configuration) {

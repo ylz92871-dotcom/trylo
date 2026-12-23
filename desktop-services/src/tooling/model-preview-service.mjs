@@ -32,6 +32,9 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     async changed(session, _generation, error, files) {
       if (!bridgeId || !session.model || sessions.get(session.scope) !== session) return;
       const model = session.model, owner = bridgeId;
+      const event = session.watchEvent = Symbol();
+      const currentEvent = () => session.model === model && bridgeId === owner && session.watchEvent === event;
+      const watchFailed = Boolean(error);
       const samePath = file => {
         const absolute = path.resolve(session.projectRoot, file);
         return process.platform === 'win32' ? absolute.toLowerCase() === model.path.toLowerCase() : absolute === model.path;
@@ -39,17 +42,20 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
       if (!error && files.length && files.every(samePath)) {
         try {
           const current = await modelFile(session.projectRoot, model.path);
-          if (session.model !== model || bridgeId !== owner) return;
+          if (!currentEvent()) return;
           // A foreground open may already have adopted these exact bytes.
           if (current.fileSignature === model.fileSignature) return;
           model.fileSignature = current.fileSignature;
         } catch { error = new Error('model_preview_file_unavailable'); }
       }
-      if (session.model !== model || bridgeId !== owner) return;
+      if (!currentEvent()) return;
       model.revision = revisionFor(session, model.fileSignature, 'watch');
-      if (error) session.autoRefresh = false;
+      if (watchFailed) {
+        session.autoRefresh = false;
+        session.watchBridge = undefined;
+      }
       emit('modelPreviewChanged', { bridgeId, scope: session.scope, projectRoot: session.projectRoot, workspaceRoot: session.workspaceRoot, conversationId: session.conversationId,
-        path: model.path, revision: model.revision, fileSignature: model.fileSignature, ...(error ? { error: 'model_preview_watch_unavailable' } : {}) });
+        path: model.path, revision: model.revision, fileSignature: model.fileSignature, ...(error ? { error: watchFailed ? 'model_preview_watch_unavailable' : 'model_preview_file_unavailable' } : {}) });
     } });
   function rejectPending(predicate, reason) {
     for (const [id, entry] of pending) if (predicate(entry)) {
@@ -77,9 +83,14 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     session.model = undefined;
   }
   function connectWatch(session) {
-    session.watchBridge = bridgeId;
-    try { watchers.open(session); session.autoRefresh = true; }
-    catch { session.autoRefresh = false; } // Reading and rendering remain available without a watcher.
+    try {
+      watchers.open(session);
+      session.autoRefresh = true;
+      session.watchBridge = bridgeId;
+    } catch {
+      session.autoRefresh = false;
+      session.watchBridge = undefined;
+    }
   }
   function advanced(session, model, revision, owner, response) {
     return !response?.destroyed && bridgeId === owner && session.model === model && model.revision !== revision;
@@ -114,7 +125,6 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     rejectPending(entry => entry.session === session, 'model_preview_superseded');
     const model = { ...file, revision: revisionFor(session, file.fileSignature, 'open') };
     session.model = model;
-    connectWatch(session);
     return ready(session, model, response);
   }
   async function execute(session, operation, raw, response) {
@@ -123,8 +133,9 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     if (operation === 'open') return open(session, input.path, response);
     if (operation === 'close') {
       if (!session.model) return { closed: true };
-      const result = await command(session, operation, { path: session.model.path }, response);
-      closeSession(session);
+      const model = session.model;
+      const result = await command(session, operation, { path: model.path }, response);
+      if (session.model === model) closeSession(session);
       return result;
     }
     if (!session.model) throw new Error('model_preview_not_open: Call preview_open with a workspace model first.');
@@ -134,7 +145,9 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     if (current.fileSignature !== model.fileSignature) { await open(session, current.path, response); model = session.model; }
     for (;;) {
       if (session.model !== model) throw new Error('model_preview_superseded');
-      if (session.ackBridge !== bridgeId || session.readyRevision !== model.revision) await ready(session, model, response);
+      if (session.watchBridge !== bridgeId || session.ackBridge !== bridgeId || session.readyRevision !== model.revision) {
+        await ready(session, model, response);
+      }
       const revision = model.revision, owner = bridgeId;
       try {
         const result = await command(session, operation, { ...input, path: model.path, revision,
@@ -182,6 +195,7 @@ export function createModelPreviewService({ emit = () => {}, watch, schedule, ca
     attach() {
       if (disposed) throw new Error('model_preview_host_closed');
       rejectPending(() => true, 'model_preview_bridge_replaced');
+      for (const session of sessions.values()) { watchers.close(session); session.watchBridge = undefined; }
       bridgeId = crypto.randomUUID();
       return { bridgeId };
     },

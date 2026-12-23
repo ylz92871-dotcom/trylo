@@ -12,6 +12,10 @@ function subsystem(domain: string): ContentSubsystem {
   return domain === "prompt" ? "method" : domain === "tool" || domain === "workflow" || domain === "skill" ? domain : "collaboration";
 }
 
+export function publicAnswerRef(factId: string, id: string, index: number): string {
+  return `content-answer:${contentHashOf([factId, id, index])}`;
+}
+
 /** Reuse only previously recorded, source-bound public results. Model results remain model claims. */
 export function contentRecordMaterialBatch(record: ReturnType<typeof readContentRecords>[number], scope: string): ContentMaterialBatch {
     const { packet, output } = record;
@@ -27,7 +31,7 @@ export function contentRecordMaterialBatch(record: ReturnType<typeof readContent
     const claims = [...output.applied.knowledge.map(row => ({ id: row.id, text: row.statement, conditions: row.conditions, citations: row.citations })),
       ...output.applied.applications.map(row => ({ id: row.id, text: row.result, conditions: row.conditions, citations: row.citations }))];
     const derived = claims.map((claim, index) => {
-      const ref = `content-answer:${contentHashOf([record.factId, claim.id, index])}`;
+      const ref = publicAnswerRef(record.factId, claim.id, index);
       return { claim, ref, source: { ref, runId: record.factId, sequence: index, scope, origin: "model_proposal" as const,
         text: canonicalJson({ role: "previous_domain_model_result_not_independent_verification", result: claim.text,
           conditions: claim.conditions, sourceFactId: record.factId, processId: output.processId, citations: claim.citations }) } };

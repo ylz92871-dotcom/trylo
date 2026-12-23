@@ -9,6 +9,7 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
   let qualityIndex = -1;
   let failed = false;
   let tail = Promise.resolve();
+  let releaseDelivery;
   const current = () => active && isCurrent();
   const acknowledge = sessionId => {
     if (current() && (typeof sessionId === 'number' || typeof sessionId === 'string')) ack(sessionId);
@@ -21,6 +22,12 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
       ...(format === 'jpeg' ? { quality: JPEG_QUALITIES[qualityIndex] } : {}),
     });
   };
+  async function fail(detail) {
+    failed = true;
+    try { await send('Page.stopScreencast'); }
+    catch { /* A transport failure can also prevent a stop response. */ }
+    if (current()) onError(detail);
+  }
   const deliver = async ({ data, metadata, sessionId } = {}, receivedQuality = qualityIndex, receivedAt) => {
     if (!current() || failed) return;
     // stopScreencast already released the previous producer; its ACK must not
@@ -30,9 +37,7 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
     if (data.length > MAX_SCREENCAST_DATA) {
       acknowledge(sessionId);
       if (qualityIndex >= JPEG_QUALITIES.length - 1) {
-        failed = true;
-        if (current()) onError('浏览器画面超过传输上限，已停止预览；请重新连接，或使用工具截图查看原图。');
-        await send('Page.stopScreencast');
+        await fail('浏览器画面超过传输上限，已停止预览；请重新连接，或使用工具截图查看原图。');
         return;
       }
       await send('Page.stopScreencast');
@@ -41,7 +46,8 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
       return;
     }
     try {
-      await emit('viewportFrame', {
+      const abandoned = new Promise(resolve => { releaseDelivery = resolve; });
+      const write = emit('viewportFrame', {
         data,
         mimeType: data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('iVBOR') ? 'image/png'
           : qualityIndex < 0 ? 'image/png' : 'image/jpeg',
@@ -50,7 +56,11 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
         pageScaleFactor: metadata.pageScaleFactor,
         receivedAt,
       });
-    } finally { acknowledge(sessionId); }
+      await Promise.race([write, abandoned]);
+    } finally {
+      releaseDelivery = undefined;
+      acknowledge(sessionId);
+    }
   };
   return {
     start,
@@ -59,13 +69,13 @@ export function createScreencastStream({ send, emit, ack, onError, isCurrent = (
       const receivedQuality = qualityIndex;
       const receivedAt = Date.now();
       tail = tail.then(() => deliver(frame, receivedQuality, receivedAt)).catch(error => {
-        if (current() && !failed) {
-          failed = true;
-          onError(`浏览器画面传输失败：${String(error?.message ?? error).slice(0, 140)}`);
-        }
+        if (current() && !failed) return fail(`浏览器画面传输失败：${String(error?.message ?? error).slice(0, 140)}`);
       });
       return tail;
     },
-    dispose() { active = false; },
+    dispose() {
+      active = false;
+      releaseDelivery?.();
+    },
   };
 }

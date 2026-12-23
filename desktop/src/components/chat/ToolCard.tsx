@@ -55,12 +55,8 @@ import {
 } from './tool-event-presentation'
 import type { BinaryRef, ToolResultContent } from '../../tooling/tool-result-content'
 import { openCachedToolResource, useBinaryRefObjectUrl } from '../../tooling/tool-result-store'
-import {
-  TARGET_RESULT_PREFIX,
-  targetResultFactsOf,
-  WINDOWS_TOOL_NAMES,
-} from '../../tooling/classifiers/windows-mcp-classifier'
-import type { TargetResultFacts } from '../../tooling/classifiers/windows-mcp-classifier'
+import { ComputerWorkflowPanel, type ComputerControlBinding } from './ComputerWorkflowPanel'
+import { isComputerWorkflowTool } from './computer-workflow-evidence'
 // WCC-P2-03: pinned provider routing display. Pure capability-table lookup —
 // no approval semantics ride on this row.
 import { providerRoutingLabelForTool } from '../../tooling/providers/provider-observation-watcher'
@@ -70,8 +66,10 @@ import {
 } from '../../agent-learning/skill-pending-review'
 
 export interface ToolCardProps {
+  readonly onOpenArtifact?: (path: string) => void
   readonly workspacePath?: string
   readonly message: ToolMessage
+  readonly computerControl?: ComputerControlBinding
   readonly variant?: 'event'
   /** Start expanded until the user clicks to collapse (used when locking onto a tool in side panel). */
   readonly defaultExpanded?: boolean
@@ -175,6 +173,7 @@ const TOOL_META: Record<
 }
 
 function toolMeta(name: string): { label: string; Icon: LucideIcon } {
+  if (name.startsWith('mcp__trylo-video__')) return { label: toolEventVerb(name), Icon: Video }
   const m = TOOL_META[name.toLowerCase()]
   if (m) return m
   return { label: name || 'tool', Icon: Terminal }
@@ -250,10 +249,11 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
     setUserOverride(!open)
   }
 
+  const computer = isComputerWorkflowTool(m.tool)
   const meta = toolMeta(m.tool)
   const StatusIcon = STATUS_ICON[m.status]
   const eventRow = props.variant === 'event'
-  const target = toolEventTarget(m)
+  const target = computer ? undefined : toolEventTarget(m)
   const skillReview =
     m.tool === 'skill_proposals' && m.status === 'done' && !m.outputError
       ? readSkillPendingReview(m.outputText)
@@ -281,7 +281,7 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
         </span>
         <span className="tool__name">{eventRow ? toolEventVerb(m.tool) : meta.label}</span>
         <span className="tool__summary" title={target}>
-          {eventRow ? toolEventTargetLabel(m) : m.summary || '…'}
+          {computer ? '查看控制证据' : eventRow ? toolEventTargetLabel(m) : m.summary || '…'}
         </span>
         {m.durationMs !== undefined && (
           <span className="tool__time">
@@ -296,7 +296,7 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
             className={m.status === 'running' ? 'tool__status-icon--spin' : undefined}
           />
           <span>
-            {eventRow
+            {computer && m.status === 'done' ? '已返回' : eventRow
               ? toolEventStatus(m.status)
               : m.status === 'running'
                 ? `${activityLabel(m.tool)}…`
@@ -304,8 +304,8 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
           </span>
         </span>
       </button>
-      <GeneratedMediaPreview message={m} workspacePath={props.workspacePath} />
-      {!props.hideViewedImages && (
+      {!computer && <GeneratedMediaPreview message={m} workspacePath={props.workspacePath} onOpenArtifact={props.onOpenArtifact} />}
+      {!computer && !props.hideViewedImages && (
         <ViewedImageStrip tools={[m]} workspacePath={props.workspacePath} compact={eventRow} />
       )}
       {skillReview ? (
@@ -325,7 +325,9 @@ function ToolCardImpl(props: ToolCardProps): ReactElement {
       <div className={`disclosure${open ? ' disclosure--open' : ''}`} aria-hidden={!open}
         ref={element => element?.toggleAttribute('inert', !open)}>
         <div className="disclosure__inner">
-          {showBody ? <ToolCardBody message={m} card={props} /> : null}
+          {showBody && (computer
+            ? <ComputerWorkflowPanel message={m} control={props.computerControl} />
+            : <ToolCardBody message={m} card={props} />)}
         </div>
       </div>
     </div>
@@ -341,9 +343,7 @@ function isBrowserTool(tool: string): boolean {
 function isOfficeTool(tool: string): boolean {
   return tool.startsWith('mcp__trylo-office__')
 }
-function isComputerTool(tool: string): boolean {
-  return tool.startsWith('mcp__trylo-windows__')
-}
+
 function isCadTool(tool: string): boolean {
   return (
     tool.startsWith('mcp__trylo-solidworks__') ||
@@ -354,9 +354,7 @@ function isCadTool(tool: string): boolean {
     tool.startsWith('mcp__trylo-blender__')
   )
 }
-function isCdpTool(tool: string): boolean {
-  return tool.startsWith('mcp__trylo-chrome__')
-}
+
 
 function ToolCardBody(props: { message: ToolMessage; card: ToolCardProps }): ReactElement {
   const m = props.message
@@ -367,23 +365,8 @@ function ToolCardBody(props: { message: ToolMessage; card: ToolCardProps }): Rea
   const packageId = packageIdOfTool(m.tool)
   const runtimeArtifacts =
     packageId !== null && m.status === 'done' ? runtimeArtifactsOf(m.outputText) : []
-  // WCC-P2-02: the server's target-facts block (trylo-target:{…}) is parsed
-  // into a dedicated row and hidden from the raw output, so the user sees
-  // WHO was acted on, HOW it was dispatched, and WHAT was verified without
-  // reading JSON.
-  const targetFacts: TargetResultFacts | null = isComputerTool(m.tool)
-    ? targetResultFactsOf(
-        m.outputContent ??
-          (m.outputText !== undefined ? [{ type: 'text', text: m.outputText }] : undefined),
-      )
-    : null
-  const visibleOutputText =
-    m.outputText !== undefined
-      ? m.outputText
-          .split('\n')
-          .filter((line) => !line.startsWith(TARGET_RESULT_PREFIX))
-          .join('\n')
-      : undefined
+  const provider = providerRoutingLabelForTool(m.tool, m.input)
+  const visibleOutputText = m.outputText
   const routingReceipts =
     m.outputContent?.flatMap((block) =>
       block.type === 'structured' &&
@@ -399,11 +382,6 @@ function ToolCardBody(props: { message: ToolMessage; card: ToolCardProps }): Rea
         block.type === 'structured' &&
         block.schema === ROUTING_RECEIPT_SCHEMA &&
         isRoutingReceipt(block.value)
-      ) &&
-      !(
-        block.type === 'text' &&
-        typeof block.text === 'string' &&
-        block.text.startsWith(TARGET_RESULT_PREFIX)
       ),
   )
   return (
@@ -414,12 +392,6 @@ function ToolCardBody(props: { message: ToolMessage; card: ToolCardProps }): Rea
           <span className="tool__row-extra"> · {(m.durationMs / 1000).toFixed(1)}s</span>
         )}
       </Field>
-      {targetFacts !== null && (
-        <TargetFactsRow
-          facts={targetFacts}
-          ok={m.status === 'done' && m.outputError === undefined}
-        />
-      )}
       {m.input !== undefined && (
         <Field label={eventRow ? (m.tool.toLowerCase() === 'bash' ? '命令' : '输入') : 'input'}>
           <ToolInput tool={m.tool} input={m.input} />
@@ -501,28 +473,11 @@ function ToolCardBody(props: { message: ToolMessage; card: ToolCardProps }): Rea
           </button>
         </Field>
       )}
-      {isComputerTool(m.tool) && (
-        <Field label="电脑控制">
-          <span className="tool__muted">
-            白名单 {WINDOWS_TOOL_NAMES.length} 工具 · 原图可在电脑悬浮窗查看
-          </span>
+      {(provider || m.tool.startsWith('mcp__trylo-chrome__')) && (
+        <Field label="应用级路由">
+          <span className="tool__muted">{provider ? `${provider} provider · 审批策略不变` : '不受 provider 路由'}</span>
         </Field>
       )}
-      {/* WCC-P2-03: read-only provider routing display. The label comes from
-          the provider capability table; CDP tools outside it (e.g.
-          evaluate_script) stay unattributed — no new permission surface. */}
-      {isCdpTool(m.tool) &&
-        (providerRoutingLabelForTool(m.tool) !== null ? (
-          <Field label="应用级路由">
-            <span className="tool__muted">
-              browser-cdp provider · 观察与验证证据已记录 · 审批策略不变
-            </span>
-          </Field>
-        ) : (
-          <Field label="应用级路由">
-            <span className="tool__muted">不受 provider 路由（保留在既有审批流）</span>
-          </Field>
-        ))}
       {isCadTool(m.tool) && (
         <Field label="CAD/EDA">
           <span className="tool__muted">
@@ -789,76 +744,6 @@ function ToolStructuredBlock(props: { value: unknown; schema?: string }): ReactE
       )}
     </div>
   )
-}
-
-/** WCC-P2-02: who was acted on, how it was dispatched, and what was
- *  verified — straight from the server's trylo-target facts (receipt-backed,
- *  no text parsing). dispatch/effect are shown SEPARATELY because an accepted
- *  dispatch is not a verified effect (spec C-02). */
-const EFFECT_LABELS: Readonly<Record<string, string>> = {
-  confirmed_success: '已确认生效',
-  confirmed_no_effect: '确认无效果',
-  unknown_outcome: '效果未知（勿盲目重试）',
-  stale_target: '目标已失效（未发送）',
-  ambiguous_target: '目标歧义（未发送）',
-  unsupported: '不支持（未发送）',
-  permission_denied: '权限拒绝（未发送）',
-  refused: '已拒绝（未发送）',
-}
-const DISPATCH_LABELS: Readonly<Record<string, string>> = {
-  not_sent: '未发送',
-  accepted: '已受理',
-  possible: '可能已投递',
-  indeterminate: '结果不确定',
-}
-
-function TargetFactsRow(props: { facts: TargetResultFacts; ok: boolean }): ReactElement {
-  const { window: target } = props.facts
-  const title = target.title && target.title.trim() !== '' ? target.title : `HWND ${target.hwnd}`
-  const foregroundMatched =
-    props.facts.foregroundDigest === null
-      ? '前台未知'
-      : props.facts.foregroundDigest === target.digest
-        ? '前台一致'
-        : '前台已切走'
-  return (
-    <>
-      <Field label="目标窗口">
-        <span className="tool__muted">
-          {title} · PID {target.pid} · {foregroundMatched}
-        </span>
-      </Field>
-      {(props.facts.dispatch !== undefined || props.facts.effect !== undefined) && (
-        <Field label="投递 / 效果">
-          <span className="tool__muted">
-            {DISPATCH_LABELS[props.facts.dispatch ?? ''] ?? props.facts.dispatch ?? '—'}
-            {' / '}
-            <span className={props.facts.effect === 'confirmed_success' ? '' : 'tool__row-extra'}>
-              {EFFECT_LABELS[props.facts.effect ?? ''] ?? props.facts.effect ?? '—'}
-            </span>
-            {props.facts.channel !== undefined ? ` · 通道 ${props.facts.channel}` : ''}
-          </span>
-        </Field>
-      )}
-      {/* §11.3 用户接管 (WCC-P2-04): the server reported a user takeover
-          during the dispatch window. Display only — the classifier owns the
-          approval escalation. */}
-      {props.facts.takeover !== undefined && (
-        <Field label="用户接管">
-          <span className="tool__muted">
-            {TAKEOVER_LABELS[props.facts.takeover] ?? props.facts.takeover} · 后续操作已转为逐次审批
-          </span>
-        </Field>
-      )}
-    </>
-  )
-}
-
-const TAKEOVER_LABELS: Readonly<Record<string, string>> = {
-  safe_release: '用户接管 · 已安全释放按住的按键/鼠标',
-  yielded: '控制权已交还用户',
-  cancelled: '已取消（未派发）',
-  verifying: '验证阶段用户接管 · 只读验证完成，禁止后续 mutation',
 }
 
 function Field(props: { label: string; children: ReactNode }): ReactElement {

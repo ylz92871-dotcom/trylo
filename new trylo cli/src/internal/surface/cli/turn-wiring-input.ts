@@ -75,6 +75,7 @@ export function turnWiringInput(
     ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
     ...(input.warm === undefined ? {} : { warm: input.warm }),
     ...(input.providerGuard === undefined ? {} : { providerGuard: input.providerGuard }),
+    ...(input.taskProviderGuard === undefined ? {} : { taskProviderGuard: input.taskProviderGuard }),
     ...(input.requestAttemptPolicy === undefined ? {} : { requestAttemptPolicy: input.requestAttemptPolicy }),
     workspaceRoot: input.workspaceRoot,
     ...(input.fileAccess === undefined ? {} : { fileAccess: input.fileAccess }),

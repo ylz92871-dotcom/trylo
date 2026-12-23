@@ -9,6 +9,14 @@ import { tryloHome } from "../session-paths.js";
 
 export type ConnectionFormResult = ConnectionSaveResult & { readonly useNow?: true };
 
+/** Keep the key out of readline history. The echo-off reader writes nothing, even on Enter. */
+export async function readConnectionKey(ctx: CliContext, io: TuiIo): Promise<string | undefined> {
+  io.write("API Key（输入不回显，Ctrl+C 取消）  ");
+  const secret = await ctx.readSecret();
+  io.write("\n");
+  return secret;
+}
+
 /** Draft edits are memory-only until the operator chooses a save action. */
 export async function reviewConnection(ctx: CliContext, io: TuiIo, initial: ConnectionDraft): Promise<ConnectionFormResult | undefined> {
   let draft = initial;
@@ -66,7 +74,7 @@ async function editDraft(ctx: CliContext, io: TuiIo, draft: ConnectionDraft): Pr
   if (field === undefined) return undefined;
 
   if (field === "secret") {
-    const secret = await ctx.readSecret();
+    const secret = await readConnectionKey(ctx, io);
     return secret === undefined ? undefined : { ...draft, credential: { kind: "secret", secret } };
   }
 

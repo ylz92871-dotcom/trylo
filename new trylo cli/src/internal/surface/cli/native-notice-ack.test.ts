@@ -29,9 +29,14 @@ test("a failed warning append cannot suppress the next turn on the same provider
     { sessionId: "s", turnId, correlationId: "c", text: "continue", model, budget: { maxIterations: 2 }, onEnvelope: (envelope) => notices.push(envelope),
       resumedTranscript: [{ kind: "user", sequence: 0, text: "before" }, { kind: "assistant_text", blockId: "old-text", sequence: 1, text: "old" }] });
 
-    if (fail) await assert.rejects(task, /execution_progress_failed/u); else await task;
+    const result = await task;
 
+    assert.equal(result.state.terminalReason, "completed", "a progress write failure does not abort the turn");
     assert.equal(notices.filter((envelope) => envelope.payload["code"] === "native_continuation_unavailable").length, 1);
+    if (fail) {
+      assert.ok(notices.some((envelope) => envelope.kind === "observation" && envelope.payload["code"] === "progress_not_saved"),
+        "the degraded journal is announced instead of thrown");
+    }
   }
 });
 
@@ -55,13 +60,17 @@ test("the recorder acknowledges a native notice only after its durable append su
     assert.equal((await recorder.progress.flush({ transcript: [], envelopes: [envelope] })).ok, false);
     assert.equal(acknowledged.length, 0);
     fail = false;
-    assert.equal((await recorder.progress.flush({ transcript: [], envelopes: [envelope] })).ok, false, "the failed writer remains terminal");
+    assert.equal((await recorder.progress.flush({ transcript: [], envelopes: [envelope] })).ok, true,
+      "a failed writer recovers on the next retry instead of staying terminal");
+    assert.deepEqual(acknowledged, ["notice-1"]);
     const retry = createTurnRecorder({ session: store, sessionId: "s", turnId: "retry", now: () => 0 });
+    const retryEnvelope: Envelope = { ...envelope, eventId: "e2", sequence: 2,
+      payload: { component: "provider", diagnostic: { noticeId: "notice-2" } } };
 
     assert.ok(retry);
     await retry.start({ startedAt: 0, toolCatalogHash: "h", continuation: { capture: () => undefined, restore: () => undefined, acknowledgeNotice: (id) => acknowledged.push(id) } });
-    assert.equal((await retry.progress.flush({ transcript: [], envelopes: [envelope] })).ok, true);
-    await retry.progress.flush({ transcript: [], envelopes: [envelope] });
-    assert.deepEqual(acknowledged, ["notice-1"]);
+    assert.equal((await retry.progress.flush({ transcript: [], envelopes: [retryEnvelope] })).ok, true);
+    await retry.progress.flush({ transcript: [], envelopes: [retryEnvelope] });
+    assert.deepEqual(acknowledged, ["notice-1", "notice-2"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

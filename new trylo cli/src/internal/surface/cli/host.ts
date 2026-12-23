@@ -15,6 +15,7 @@ import { createTurnLearning } from "./turn-learning.js";
 import { rewardObserverFor } from "./reward-wiring.js";
 import { combineEnvelopeObservers } from "./envelope-observers.js";
 import { createTurnRenderer } from "./render.js";
+import { startSessionTitleGeneration, type SessionTitleTask } from "./session-title.js";
 import { localRulesFor } from "./project-rules.js";
 import { memoryForTurnInput } from "./memory-wiring.js";
 import { memoryCommandWiring } from "./memory-command-provider.js";
@@ -84,6 +85,9 @@ async function runTurnWithPorts(
   });
   const recordedInput = recorder === undefined ? input : { ...input, session: recorder.session };
   const subagentSink = createSubagentJournalSink(recordedInput);
+  const subagentEventSink = (kind: string, payload: Record<string, unknown>, rootAttemptId: string): void => {
+    subagentSink.onEvent(kind, payload, rootAttemptId);
+  };
   const checkpoints = recordedInput.session !== undefined && (input.subagentEnabled === true || input.providerId === "fixture-subagent")
     ? createSubagentCheckpointJournal(input.resumeRecords ?? [], input.sessionId, async payload => {
       subagentSink.onEvent("observation", payload, `att-checkpoint-${input.turnId}`);
@@ -95,7 +99,7 @@ async function runTurnWithPorts(
       mcp,
       userLearning,
       toolGap,
-      subagentSink.onEvent,
+      subagentEventSink,
       // Per turn, by construction: `wirePorts` runs once per turn, so this
       // lookup's freeze lasts exactly this turn and the next turn re-reads the
       // current rule files. Nothing wider than a turn is constructed here.
@@ -116,6 +120,8 @@ async function runTurnWithPorts(
 
   const reward = await rewardObserverFor(input, wiring.toolCatalogHash);
   const checks = await createCheckLearningForTurn(input, wiring);
+  const hostWarnings: string[] = [];
+  let titleTask: SessionTitleTask | undefined;
 
   try {
     const refusal = await turnStartRefusal(wiring.ports.tools, input.toolSelection, wiring.permissionLedger, input.permissionLedger);
@@ -131,12 +137,13 @@ async function runTurnWithPorts(
     const startedAt = input.now();
     const bootstrapContext = bootstrapContextFor(input);
 
-    await recorder?.start({ startedAt, toolCatalogHash: wiring.toolCatalogHash,
+    const started = await recorder?.start({ startedAt, toolCatalogHash: wiring.toolCatalogHash,
       ...(input.bootstrap?.state !== "import_pending" || bootstrapContext === undefined ? {} : { bootstrapContext }),
       ...(input.userSourceAvailable === undefined ? {} : { userSourceAvailable: input.userSourceAvailable }),
       ...(wiring.ports.provider.continuation === undefined ? {} : { continuation: wiring.ports.provider.continuation }),
       ...(input.projectContext === undefined ? {} : { sources: input.projectContext.sources }),
     });
+    if (started !== undefined && !started.ok) hostWarnings.push("session_append_failed:turn_start:${started.code}");
     const taskProvider = wiring.centralLearning === undefined ? undefined
       : await wiring.centralLearning.beforeTask((checks?.ports ?? wiring.ports).provider, input.cancelSignal ?? new AbortController().signal);
     const budget = budgetOf(input);
@@ -158,6 +165,22 @@ async function runTurnWithPorts(
 
     subagentSink.setRenderer({ onEnvelope: combineEnvelopeObservers(renderer.onEnvelope, wiring.collaboration?.capture) });
 
+    // Starts concurrently with the turn; emitted when ready and awaited before
+    // the terminal `run_result`, so the title line always precedes the close.
+    if (input.sessionTitle !== undefined) {
+      const titleInput = input.sessionTitle;
+      titleTask = startSessionTitleGeneration({
+        provider: wiring.ports.provider,
+        model: wiring.model,
+        prompt: titleInput.prompt,
+        ...(input.cancelSignal === undefined ? {} : { signal: input.cancelSignal }),
+        onTitle: (title) => {
+          renderer.emit({ type: "session_title", sessionId: input.sessionId, title });
+          titleInput.onTitle(title);
+        },
+      });
+    }
+
     if (wiring.subagentRuntime !== undefined) input.bindAgentTools?.(wiring.ports.tools);
 
     const result = await runRecordedTurn(
@@ -169,8 +192,12 @@ async function runTurnWithPorts(
       combineEnvelopeObservers(renderer.onEnvelope, observe, reward?.capture, checks?.capture, input.onRunEnvelope, wiring.collaboration?.capture),
     );
 
-    await finishSubagentEvents(wiring.subagentRuntime, subagentSink);
+    const subagents = await finishSubagentEvents(wiring.subagentRuntime, subagentSink);
+    if (!subagents.ok) hostWarnings.push(`session_append_failed:subagent:${subagents.code}`);
     const topicWarnings = await finishTopicLearning(input, topics);
+    // The title layer is settled (or aborted by cancellation) before the
+    // renderer closes: nothing may follow `run_result` on the stream.
+    if (titleTask !== undefined) await titleTask.settled;
     const finished = await finishCheckLearningTurn({
       result,
       renderer,
@@ -179,11 +206,13 @@ async function runTurnWithPorts(
       startedAt,
       providerId: wiring.providerId,
       model: wiring.model,
-      extraWarnings: [...mcp?.warnings ?? [], ...topicWarnings],
+      extraWarnings: [...mcp?.warnings ?? [], ...topicWarnings, ...hostWarnings],
     }, checks);
 
-    try { await wiring.centralLearning?.afterTask(input.cancelSignal ?? new AbortController().signal); }
-    catch {
+    try {
+      const { sessionId, turnId } = recordedInput;
+      await wiring.centralLearning?.afterTask({ sessionId, turnId }, input.cancelSignal ?? new AbortController().signal);
+    } catch {
       // The normal task is already durably terminal. A failed learning source
       // nomination cannot change that outcome or imply any learner succeeded.
       input.sink.stderr("warning: central_learning_boundary_unavailable; original task result is retained\n");
@@ -191,6 +220,8 @@ async function runTurnWithPorts(
 
     return finished;
   } finally {
+    titleTask?.abort();
+    await titleTask?.settled;
     await closeCheckLearningTurn({ reward, input, wiring, toolGap, checks });
   }
 }

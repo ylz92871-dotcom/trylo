@@ -1,22 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { CentralCompletedOperation, CentralRuntimeMaterial } from "../../learning/central/runtime/contracts.js";
+import type { CentralCompletedOperation, CentralDeliberationRequest, CentralLearningIntentDraft, CentralRuntimeMaterial } from "../../learning/central/runtime/contracts.js";
+import { buildCentralRuntimeMaterialRecord } from "../../learning/central/runtime/material-record.js";
+import { CENTRAL_RUNTIME_LIMITS } from "../../learning/central/runtime/validation.js";
+import { isCentralUnreadNavigationMaterial } from "../../learning/central/runtime/material-role.js";
 import { buildCentralRuntimeRecord, emptyCentralRuntimeState, initialCentralRuntimeRef, lookupCentralRuntimeRecords,
   readCentralRuntimeRecords, type CentralRuntimeLookup } from "../../learning/central/runtime/records.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
+import { emptyBoardState } from "../../learning/control/state.js";
 import type { RewardV2Fact } from "../../learning/reward/v2-facts.js";
+import { createCentralChangeView } from "./change-input.js";
+import { packCentralDeliberationContext } from "./deliberation-context.js";
 import { centralMaterialFromPage } from "./deliberation-material.js";
 import { recallCentralComparisonContext } from "./runtime-comparison-context.js";
+import { createCentralRuntimeSource } from "./runtime-source.js";
 import type { createCentralRuntimeStore } from "./runtime-store.js";
 
 const scope = "workspace:comparison-context";
 
 type ComparisonStore = Pick<ReturnType<typeof createCentralRuntimeStore>, "lookupMany">;
 
-function businessPage(sessionId: string, text: string, originalScope = scope): CentralRuntimeMaterial {
-  return centralMaterialFromPage({ ref: `session-address:${canonicalJson({ journalSequence: 2, sessionId })}`,
+function businessPage(sessionId: string, text: string, originalScope = scope, journalSequence = 2): CentralRuntimeMaterial {
+  return centralMaterialFromPage({ ref: `session-address:${canonicalJson({ journalSequence, sessionId })}`,
     originalRef: `session-content:${contentHashOf([sessionId, text])}`, originalScope,
-    owner: "session", origin: "user_statement", coordinate: { runId: sessionId, sequence: 2 },
+    owner: "session", origin: "user_statement", coordinate: { runId: sessionId, sequence: journalSequence },
     start: 0, end: text.length, totalChars: text.length, text, sourceHash: contentHashOf(text) });
 }
 
@@ -37,7 +44,7 @@ function archived(materials: readonly CentralRuntimeMaterial[], outcome: Central
     return lookupCentralRuntimeRecords(facts, requestedScope, 2, queries);
   } };
 
-  return { cursor, store, calls, first };
+  return { cursor, store, calls, first, facts };
 }
 
 test("comparison context recalls the exact archived business page through a returned thought and rejects scope or identity substitutions", async () => {
@@ -107,13 +114,6 @@ test("comparison context ignores unrelated shells while preserving current mater
   assert.deepEqual(await recallCentralComparisonContext({ cursor: generic.cursor,
     materials: [businessPage("generic-b", "Read the source file and write the output file.")], intent: null, store: generic.store }), [],
     "generic task verbs do not identify a comparison premise across sessions");
-  const oversized = businessPage("large-old-a", `Duration invoice handoff: source-a.json records 24 hours. ${"original detail ".repeat(180)}`);
-
-  assert.ok(oversized.text.length > 2048);
-  const largeArchive = archived([oversized]);
-
-  assert.deepEqual(await recallCentralComparisonContext({ cursor: largeArchive.cursor, materials: [b, constraint], intent: null, store: largeArchive.store }), [],
-    "an old page beyond the recall window is skipped rather than truncated or relabeled");
   const largeCurrent = businessPage("large-new-b", `Duration invoice handoff: source-b.json records 1 day. ${"current detail ".repeat(180)}`);
   const current = Object.freeze([largeCurrent, constraint]), before = canonicalJson(current);
   const recalled = await recallCentralComparisonContext({ cursor: history.cursor, materials: current, intent: null, store: history.store });
@@ -123,6 +123,65 @@ test("comparison context ignores unrelated shells while preserving current mater
   assert.ok(recalled.reduce((sum, row) => sum + row.text.length, 0) <= 2048);
   assert.equal(canonicalJson(current), before, "comparison recall cannot crop a current page or alter PA withdrawal");
   assert.deepEqual(directories, [catalog, constraint]);
+});
+
+test("an oversized related original stays unread until the packed read handle retrieves that exact Board page", async () => {
+  const original = businessPage("old", `Confirm shipment tracking number. ${"original detail ".repeat(180)}`);
+  const current = businessPage("new", "Validate shipment tracking number.");
+  const history = archived([original]), before = canonicalJson(history.cursor);
+  assert.ok(original.text.length > 2048 && original.text.length <= 8192);
+  const recalled = await recallCentralComparisonContext({ ...history, materials: [current], intent: null });
+  assert.equal(recalled.length, 1);
+  const navigation = recalled[0]!;
+  assert.ok(isCentralUnreadNavigationMaterial(navigation));
+  assert.ok(navigation.text.length <= 2048 && !navigation.text.includes("original detail"));
+  assert.deepEqual(navigation.sourceRefs, [original.ref]);
+  const address = JSON.parse(navigation.text);
+  assert.equal(address.readRef, original.ref);
+  assert.equal(address.sourceHash, contentHashOf(original.text));
+  assert.equal(address.totalChars, original.text.length);
+
+  const request: CentralDeliberationRequest = { schemaVersion: 1, scope, budgetId: "budget:comparison",
+    configuration: { schemaVersion: 1, configurationRef: "config:comparison", authorizationRef: "auth:comparison",
+      allowance: { schemaVersion: 2, unit: "total_model_tokens", maxTokens: 10000, maxCalls: 1, maxSteps: 1, maxPromptChars: 7000 } },
+    boardSequence: 2, resources: { boardSequence: 2, budgetId: "budget:comparison", limits: { tokens: 10000, calls: 1, steps: 1 },
+      occupied: { tokens: 0, calls: 0, steps: 0 }, available: { tokens: 10000, calls: 1, steps: 1 }, status: "available", holdReason: null },
+    stateRef: "state:comparison", state: history.cursor.state, opportunities: [], organization: [], materials: [current, navigation],
+    operation: { kind: "think", operationId: "operation:compare", purpose: "Inspect the current business condition.",
+      expectedChange: "Reconsider a related earlier premise.", sourceRefs: [current.ref] } };
+  const packed = packCentralDeliberationContext(request, value => JSON.stringify(createCentralChangeView(value).view).length <= 7000);
+  const { dictionary, view } = createCentralChangeView(packed);
+  const read = dictionary.entries.find(row => row.kind === "read" && row.ref === original.ref);
+  assert.ok(read && JSON.stringify(view).includes(read.handle));
+  assert.ok(!dictionary.entries.some(row => row.kind === "source" && row.ref === original.ref));
+  assert.equal(dictionary.citation(read.handle, "original detail"), undefined);
+  const readRef = dictionary.read(read.handle);
+  assert.equal(readRef, original.ref);
+  const state = { ...emptyBoardState(), sequence: 2, rewardV2Facts: history.facts };
+  const reader = createCentralRuntimeSource({ scope, boardRoot: "unused", enabled: () => true, ports: [],
+    board: { async load() { return { ok: true, state, generation: 1 }; } } });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await reader.read(scope, [readRef], 8192, signal), [original]);
+  await assert.rejects(reader.read("workspace:other", [readRef], 8192, signal), /scope/);
+  assert.equal(history.calls.length, 1);
+  assert.equal(canonicalJson(history.cursor), before);
+});
+
+test("a related cross-session original outranks an unrelated same-session page within the original window", async () => {
+  const current = businessPage("current", "Validate shipment tracking number.", scope, 3);
+  const unrelated = businessPage("current", "Orchid petals require violet spectrum exposure. ".repeat(22));
+  const related = businessPage("previous", "Validate shipment tracking number. ".repeat(17));
+  assert.ok(Math.max(unrelated.text.length, related.text.length) <= 2048 && unrelated.text.length + related.text.length > 2048);
+  const history = archived([unrelated, related]);
+  assert.deepEqual(await recallCentralComparisonContext({ ...history, materials: [current], intent: null }), [related]);
+  assert.equal(history.calls.length, 1);
+});
+
+test("comparison recognizes field boundaries across casing and separators without rewriting the original", async () => {
+  const current = businessPage("new", "复核 shipmentTrackingNumber 与 APIStatus");
+  const related = businessPage("old", "Confirm shipment_tracking_number and api_status.");
+  const history = archived([related]);
+  assert.deepEqual(await recallCentralComparisonContext({ ...history, materials: [current], intent: null }), [related]);
 });
 
 test("a selected new thought recalls a related original after every earlier thought failed without changing their receipts", async () => {
@@ -155,4 +214,90 @@ test("a selected new thought recalls a related original after every earlier thou
   assert.deepEqual(cursor.history.consumedSourceRefs, []);
   assert.deepEqual(cursor.history.consideredSourceRefs, []);
   assert.equal(canonicalJson(cursor), before, "archive lookup cannot change failure, consumption, operation identity or agenda state");
+});
+
+function purpose(id: string, goal: string, refs: readonly string[]): CentralLearningIntentDraft {
+  return { intentId: id, subject: { plane: "central", questionRef: "question:" + id }, goal, conditions: [], residual: [],
+    knowledge: [], commitment: { purpose: goal, assumptions: [], reconsiderWhen: [] }, sourceRefs: refs,
+    rationale: "Prior task", revisionReason: "Inspected the original source",
+    continuation: { kind: "ended", goalState: "answered", reason: "Recorded the example" } };
+}
+
+function deepArchive(pages: readonly CentralRuntimeMaterial[], intents: readonly CentralLearningIntentDraft[],
+  retained: readonly CentralLearningIntentDraft[] = []) {
+  const empty = emptyCentralRuntimeState(scope);
+  const original = { ...buildCentralRuntimeRecord({ previousRef: initialCentralRuntimeRef(scope),
+    state: { ...empty, intents, materials: pages }, reason: "retain_sources", sourceRefs: [] }), sequence: 1 };
+  const compacted = { ...buildCentralRuntimeRecord({ previousRef: original.id,
+    state: { ...empty, intents: retained }, reason: "release_ended_purposes", sourceRefs: [] }), sequence: 2 };
+  const intervening = Array.from({ length: 600 }, (_, index) => businessPage("other-" + index, "Validate orchid pollen."));
+  const facts = [original, compacted, ...intervening.map((page, index) =>
+    ({ ...buildCentralRuntimeMaterialRecord(scope, page), sequence: index + 3 }))];
+  const cursor = readCentralRuntimeRecords(facts, scope, facts.length);
+  const calls: CentralRuntimeLookup[][] = [];
+  const store: ComparisonStore = { async lookupMany(requestedScope, queries) {
+    assert.equal(requestedScope, scope);
+    calls.push([...queries]);
+    return lookupCentralRuntimeRecords(facts, scope, facts.length, queries);
+  } };
+
+  return { cursor, original, calls, store };
+}
+
+test("a compacted purpose locates its original across 600 newer pages in one bounded retrieval", async t => {
+  const goal = "Normalize shipment_tracking_number";
+  const original = businessPage("previous", goal);
+  const unrelated = businessPage("other", "Humidity during seed germination");
+  const current = businessPage("now", "Normalize shipmentTrackingNumber");
+  const closed = purpose("original", goal, [original.ref, unrelated.ref]);
+  const archived = deepArchive([original, unrelated], [closed]);
+  const before = canonicalJson(archived.cursor);
+  const result = await recallCentralComparisonContext({ ...archived, intent: null, materials: [current] });
+  const [batch] = archived.calls;
+  t.diagnostic(`intervening=600 batches=${archived.calls.length} reads=${batch?.length} matches=${result.length}`);
+
+  assert.deepEqual(result.map(row => row.ref), [original.ref], "the goal locates candidates but the original page still has to match");
+  assert.equal(archived.calls.length, 1);
+  assert.ok(batch && batch.length <= CENTRAL_RUNTIME_LIMITS.materials);
+  assert.ok(batch.some(row => row.kind === "material" && row.ref === original.ref && row.factRef === archived.original.id));
+  assert.equal(new Set(batch.map(row => canonicalJson(row))).size, batch.length);
+  assert.deepEqual(result[0], original);
+  assert.ok(result.reduce((size, row) => size + row.text.length, 0) <= 2048);
+  assert.equal(canonicalJson(archived.cursor), before);
+
+  const substituted: ComparisonStore = { async lookupMany(requestedScope, queries) {
+    const values = await archived.store.lookupMany(requestedScope, queries);
+    return values.map((row, i) => row.status === "found" && queries[i]?.factRef === archived.original.id
+      ? { ...row, factRef: "different-archive" } : row);
+  } };
+  await assert.rejects(recallCentralComparisonContext({ cursor: archived.cursor, store: substituted,
+    intent: null, materials: [current] }), /central_runtime_source_missing/);
+});
+
+test("a live condition, original subject or shared source finds prior work without importing withdrawn or stale goals", async () => {
+  const matching = "Offset reconciliation";
+  const common = businessPage("original-requirement", "Work from this retained task");
+  const condition = businessPage("condition", matching), subject = businessPage("subject", matching);
+  const shared = businessPage("shared", matching), withdrawn = businessPage("withdrawn", matching);
+  const resumed = businessPage("resumed", matching), unlinked = businessPage("unlinked", matching);
+  const eligible = [condition, subject, shared], ineligible = [withdrawn, resumed, unlinked];
+  const originalSubject = purpose("original-subject", "Legacy processing", [subject.ref]);
+  const reopened = purpose("reopened", matching, [resumed.ref]);
+  const archive = deepArchive([...eligible, ...ineligible, common], [
+    purpose("condition", matching, [condition.ref]), originalSubject,
+    purpose("shared", "Legacy processing", [common.ref, shared.ref]),
+    { ...purpose("retired", matching, [withdrawn.ref]), continuation: { kind: "ended", goalState: "withdrawn", reason: "Cancelled" } },
+    reopened, purpose("unlinked", "Legacy processing", [unlinked.ref]),
+  ], [{ ...reopened, sourceRefs: [], goal: "New assignment", continuation: { kind: "open" } }]);
+  const intent: CentralLearningIntentDraft = { ...purpose("next", "Verify ledger", [common.ref]), subject: originalSubject.subject,
+    conditions: [matching], continuation: { kind: "open" } };
+  const result = await recallCentralComparisonContext({ ...archive, materials: [], intent });
+
+  assert.equal(archive.calls.length, 1);
+  assert.ok(archive.calls[0]!.length <= CENTRAL_RUNTIME_LIMITS.materials);
+  const lookedUp = new Set(archive.calls[0]!.flatMap(row => row.kind === "material" ? [row.ref] : []));
+  assert.ok(eligible.every(page => lookedUp.has(page.ref)));
+  assert.ok(ineligible.every(page => !lookedUp.has(page.ref)));
+  assert.ok(result.length > 0 && result.every(row => eligible.some(page => page.ref === row.ref)));
+  assert.ok(result.reduce((size, row) => size + row.text.length, 0) <= 2048);
 });

@@ -69,7 +69,7 @@ test("a real 40k original user requirement enters the normal 24k source budget a
     assert.equal(modelPacket.answers.length, 0);
     const read = await stages.readMaterial({ stageRef: begun.stageRef, evidenceRef: rawRef, start: userText.length - tail.length, maximumChars: 512 }, signal);
 
-    assert.ok(read.ok, JSON.stringify(read));
+    assert.ok(read.ok && read.record, JSON.stringify(read));
     assert.ok("source" in read);
     assert.equal(read.source.owner, "session");
     assert.equal(read.source.sourceHash, contentHashOf(userText));

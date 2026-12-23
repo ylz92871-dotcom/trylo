@@ -1,4 +1,6 @@
 import type { BoardState } from "../../learning/control/state.js";
+import { assetAvailable } from "../../learning/agent/subsystems/tool/runtime/index.js";
+import { decodeToolTaskFeedbackArtifact } from "../../learning/agent/subsystems/tool/domain/evolution/task-feedback.js";
 import type { CentralRuntimeMaterial } from "../../learning/central/runtime/contracts.js";
 import type { OrganizationFeedback, OrganizationProjection } from "../../learning/central/organization/contracts.js";
 import { organizationFeedbackKey } from "../../learning/central/organization/retrieval.js";
@@ -40,17 +42,90 @@ function issueReferences(board: BoardState, scope: string) {
   return (values: readonly string[]) => unique(values.flatMap(ref => [...refs.get(ref) ?? []]));
 }
 
+type NativeChanges = ReturnType<typeof projectOrganizationNativeFeedbackChanges>;
+
+/** Only the owner's scoped task assessments can supply an alias. A feedback
+ * ID is version-local, so two different facts sharing an alias need their exact
+ * revision. Arbitrary call IDs and evidence refs never identify a verdict. */
+function selectedAssessments(board: BoardState, sources: ReadonlySet<string>, changes: NativeChanges) {
+  const versions = new Map<string, string>(), selected = new Set<string>();
+  const aliases = new Map<string, string | null>();
+  const assets = new Map(board.assets.map(asset => [asset.versionId, asset]));
+  const match = (name: string, fact: string) => {
+    if (!sources.has(name)) return;
+    const previous = aliases.get(name);
+    aliases.set(name, previous === undefined || previous === fact ? fact : null);
+  };
+
+  for (const { domain, kind, factRef, revisionRef, unitRef } of changes) {
+    if (domain !== "tool" || factRef !== revisionRef || kind !== "quality" && kind !== "correction") continue;
+    const delivery = unitRef.startsWith("tool-assessment:delivery:") ? unitRef.slice("tool-assessment:".length) : undefined;
+    if (!sources.has(factRef) && !sources.has(unitRef) && (delivery === undefined || !sources.has(delivery))) continue;
+
+    const assessment = decodeToolTaskFeedbackArtifact(assets.get(factRef)?.content);
+    if (assessment === undefined) continue;
+    const { feedback } = assessment;
+    versions.set(factRef, feedback.versionId);
+    if (sources.has(factRef)) selected.add(factRef);
+    match(unitRef, factRef);
+    if (delivery === feedback.feedbackId && feedback.source === "verifier") match(delivery, factRef);
+  }
+
+  for (const fact of aliases.values()) if (fact !== null) selected.add(fact);
+  return new Map([...selected].map(ref => [ref, versions.get(ref)!]));
+}
+
+/** Receipts locate additional issues, never a producer or selector. The active
+ * agenda and a delayed verdict can name different issues in one wake. */
+export function organizationFeedbackNavigation(board: BoardState, scope: string, workspaceId: string, selection: OrganizationFeedbackSelection) {
+  const issuesFor = issueReferences(board, scope);
+  const money = new Set((board.centralLearningBudgets ?? []).flatMap(budget => [budget.budgetId,
+    ...(budget.accounting ?? []).map(reservation => reservation.reservationId)]));
+  const sources = new Set((selection.sourceRefs ?? []).filter(ref => !money.has(ref)));
+  const requestedIssues = new Set(issuesFor([...(selection.issueRefs ?? []), ...sources]));
+  let changes: NativeChanges | undefined;
+  const nativeChanges = () => changes ??= projectOrganizationNativeFeedbackChanges(board, { scope, workspaceId });
+  const recovered = new Set<string>();
+  const navigation = { issuesFor, sources, requestedIssues, recovered, nativeChanges };
+  if (sources.size === 0 || !(board.learningIssues ?? []).some(issue => issue.scope === scope && !requestedIssues.has(issue.issueId)
+    && issue.reports.some(row => "subsystem" in row.source && row.source.subsystem === "tool"))) return navigation;
+
+  const receipts = new Map((board.toolUses ?? []).filter(use => use.workspaceId === workspaceId
+    && (sources.has(use.useId) || sources.has(use.versionId))).map(use => [use.useId, use.versionId]));
+  const hasAssessment = [...sources].some(ref => /^(?:tool-feedback|tool-assessment|tool-correction|delivery):/.test(ref));
+  const assessments = hasAssessment ? selectedAssessments(board, sources, nativeChanges()) : new Map<string, string>();
+  if (receipts.size === 0 && assessments.size === 0) return navigation;
+
+  // The Tool owner verifies plan lineage, workspace, version and use hash.
+  // Historical receipts may outlive withdrawal. They cannot reopen that asset.
+  const versions = new Set([...receipts.values(), ...assessments.values()]);
+  const available = new Set(board.assets.filter(asset => versions.has(asset.versionId) && asset.kind === "tool_package"
+    && assetAvailable(board, asset)).map(asset => asset.versionId));
+  if (available.size === 0) return navigation;
+
+  for (const change of nativeChanges()) {
+    if (change.domain !== "tool" || change.revisionRef !== change.factRef || requestedIssues.has(change.issueId)) continue;
+    const version = change.kind === "adoption" ? receipts.get(change.factRef)
+      : change.kind === "quality" ? assessments.get(change.factRef) : undefined;
+    if (version === undefined || !available.has(version) || !change.sourceRefs.includes(version)) continue;
+    if (issuesFor([change.issueId]).includes(change.issueId)) recovered.add(change.issueId);
+  }
+
+  for (const issueId of recovered) requestedIssues.add(issueId);
+  return navigation;
+}
+
 /** Prepare a finite reconciliation queue, not a paged semantic agenda. Owners
  * read each original issue once; only actual source-unit relationships fan out. */
 export function organizationFeedbackQueue(input: { readonly board: BoardState; readonly view: OrganizationProjection;
   readonly workspaceId: string; readonly selection: OrganizationFeedbackSelection; readonly relations: OrganizationDecisionRelationIndex;
+  readonly navigation?: ReturnType<typeof organizationFeedbackNavigation>;
   readonly secrets?: readonly string[];
   readonly project: typeof projectOrganizationDomainFeedback; readonly check: () => void }) {
-  const { board, view, selection, relations } = input, issuesFor = issueReferences(board, view.scope);
-  const money = new Set((board.centralLearningBudgets ?? []).flatMap(budget => [budget.budgetId,
-    ...(budget.accounting ?? []).map(reservation => reservation.reservationId)]));
-  const explicit = new Set(selection.decisionRefs ?? []), sources = new Set((selection.sourceRefs ?? []).filter(ref => !money.has(ref)));
-  const requestedIssues = new Set(issuesFor([...(selection.issueRefs ?? []), ...sources]));
+  const { board, view, selection, relations } = input;
+  const explicit = new Set(selection.decisionRefs ?? []);
+  const navigation = input.navigation ?? organizationFeedbackNavigation(board, view.scope, input.workspaceId, selection);
+  const { issuesFor, sources, requestedIssues } = navigation;
   const safeReferences = new Map(view.decisions.map(({ value }) => {
     const relation = relations.byDecision.get(value.decisionRef);
     return [value.decisionRef, unique([...value.sourceRefs, ...value.issueRefs, ...value.stageRefs,
@@ -85,7 +160,7 @@ export function organizationFeedbackQueue(input: { readonly board: BoardState; r
   }
 
   const background: CentralRuntimeMaterial[] = [], sourceRefs: string[] = [];
-  const changes = issueIds.length === 0 ? [] : projectOrganizationNativeFeedbackChanges(board, { scope: view.scope, workspaceId: input.workspaceId });
+  const changes = issueIds.length === 0 ? [] : navigation.nativeChanges();
 
   for (const issueId of issueIds) {
     input.check();
@@ -100,7 +175,12 @@ export function organizationFeedbackQueue(input: { readonly board: BoardState; r
 
     sourceRefs.push(frame.sourceRef);
 
-    for (const unit of indexOrganizationDomainRows(frame, { scope: view.scope,
+    // A version's historical frame can contain other workspaces. Invocations
+    // and assessments must match an exact unit verified by this workspace's owner.
+    const scoped = { ...frame, records: frame.records.filter(row =>
+      row.kind !== "tool_invocation" && row.kind !== "tool_task_assessment"
+      || Array.isArray(row.nativeUnits) && row.nativeUnits.length > 0) };
+    for (const unit of indexOrganizationDomainRows(scoped, { scope: view.scope,
       ...(input.secrets === undefined ? {} : { secrets: input.secrets }) })) {
       const previous = priorUnits.get(unitKey(unit.feedback)) ?? [];
       const owners = new Map<string, OrganizationFeedbackRelation>();

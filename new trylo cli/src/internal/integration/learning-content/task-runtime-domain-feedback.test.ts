@@ -154,7 +154,7 @@ test("normal task and worker material consume original domain feedback; late fac
 
     const page = await stages.readMaterial({ stageRef: largeBegin.stageRef, evidenceRef: currentLargeRef, start: 69000, maximumChars: 1024 }, cancellation);
 
-    assert.ok(page.ok);
+    assert.ok(page.ok && page.record);
     assert.ok("source" in page);
     assert.equal(page.source.owner, "domain_feedback");
     assert.equal(page.source.sourceHash, contentHashOf(contentDomainFeedbackText(currentProjection())));

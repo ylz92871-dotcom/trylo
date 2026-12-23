@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnOwnedProcess } from "../process-session/owned-process.js";
+import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { JsonValue } from "../../protocol/envelope.js";
 import {
   encodeMessage,
@@ -10,6 +11,7 @@ import {
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from "../../mcp/jsonrpc.js";
+import { defaultTreeKillDeps, terminateProcessTree, type TreeKillDeps } from "../process-session/process-tree.js";
 import { childEnvironment } from "./transport-env.js";
 
 /**
@@ -44,6 +46,7 @@ export type StdioTransportSpec = {
   readonly cwd: string;
   /** Bytes of stderr kept for diagnostics before it is dropped. */
   readonly maxStderrBytes: number;
+  readonly treeKill?: TreeKillDeps;
 };
 
 export type StdioTransport = {
@@ -75,27 +78,29 @@ type TransportState = {
   readonly child: ChildProcessWithoutNullStreams;
   readonly maxStderrBytes: number;
   readonly pending: Map<JsonRpcId, (response: JsonRpcResponse) => void>;
-  readonly abortHandlers: Map<JsonRpcId, () => void>;
+  readonly treeKill: TreeKillDeps;
   readonly incoming: Set<(message: JsonRpcIncomingRequest | JsonRpcNotification) => void>;
   readonly failureListeners: Set<(failure: StdioTransportFailure) => void>;
   buffer: string;
   stderrBytes: number;
   stderrTruncated: boolean;
   exited: boolean;
-  terminated: boolean;
+  termination: Promise<void> | undefined;
   failure: StdioTransportFailure | undefined;
 };
 
 export function createStdioTransport(spec: StdioTransportSpec): StdioTransport {
   let child: ChildProcessWithoutNullStreams;
+  const treeKill = spec.treeKill ?? defaultTreeKillDeps();
 
   try {
-    child = spawn(spec.command, [...spec.args], {
+    child = spawnOwnedProcess(spec.command, spec.args, {
       cwd: spec.cwd,
       env: childEnvironment(spec.env),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell: false,
+      detached: treeKill.platform !== "win32",
     }) as ChildProcessWithoutNullStreams;
   } catch (error) {
     // `spawn` throws synchronously for a few malformed specs (bad cwd, bad
@@ -108,14 +113,14 @@ export function createStdioTransport(spec: StdioTransportSpec): StdioTransport {
     child,
     maxStderrBytes: spec.maxStderrBytes,
     pending: new Map(),
-    abortHandlers: new Map(),
+    treeKill,
     incoming: new Set(),
     failureListeners: new Set(),
     buffer: "",
     stderrBytes: 0,
     stderrTruncated: false,
     exited: false,
-    terminated: false,
+    termination: undefined,
     failure: undefined,
   };
 
@@ -154,7 +159,7 @@ export function createStdioTransport(spec: StdioTransportSpec): StdioTransport {
     },
     stderrBytes: () => state.stderrBytes,
     stderrTruncated: () => state.stderrTruncated,
-    exited: () => state.exited,
+    exited: () => state.exited || state.failure !== undefined || state.termination !== undefined,
     terminate: () => terminateChild(state),
   };
 }
@@ -168,13 +173,18 @@ function wireChildEvents(state: TransportState): void {
   child.stdout.on("data", (chunk: string) => handleStdoutChunk(state, chunk));
   child.stderr.on("data", (chunk: string) => handleStderrChunk(state, chunk));
 
+  child.stdin.on("error", (error) => emitFailure(state, { code: "write_failed", detail: error.message }));
+  child.stdout.on("error", (error) => emitFailure(state, { code: "framing", detail: error.message }));
+  child.stdout.on("end", () => {
+    if (state.termination === undefined) emitFailure(state, { code: "child_exited", detail: "server stdout closed" });
+  });
+
   child.on("error", (error) => {
     // A missing binary surfaces here as ENOENT. `spawn` did not throw, so this
     // is the only notification a caller gets.
     const code = (error as { readonly code?: unknown }).code;
 
     state.exited = true;
-    settleAll(state, { code: "child_exited", detail: "child failed to start" });
     emitFailure(state, {
       code: code === "ENOENT" ? "spawn_failed" : "child_exited",
       detail: error.message,
@@ -188,8 +198,7 @@ function wireChildEvents(state: TransportState): void {
       detail: `exit ${String(exitCode)} signal ${String(signal)}`,
     };
 
-    settleAll(state, detail);
-    emitFailure(state, detail);
+    if (state.termination === undefined) emitFailure(state, detail);
   });
 }
 
@@ -230,6 +239,7 @@ function emitFailure(state: TransportState, detail: StdioTransportFailure): void
   }
 
   state.failure = detail;
+  settleAll(state, detail);
 
   for (const listener of state.failureListeners) {
     listener(detail);
@@ -240,9 +250,6 @@ function emitFailure(state: TransportState, detail: StdioTransportFailure): void
 function settleAll(state: TransportState, detail: StdioTransportFailure): void {
   for (const [id, resolve] of [...state.pending]) {
     state.pending.delete(id);
-    // The abort listener is dropped with the entry: the same signal object may
-    // already be aborted, and nothing will ever answer this id again.
-    state.abortHandlers.delete(id);
     resolve({
       jsonrpc: "2.0",
       id,
@@ -266,7 +273,6 @@ function dispatchMessage(state: TransportState, message: DecodedMessage): void {
       }
 
       state.pending.delete(id);
-      state.abortHandlers.delete(id);
       resolve(message.response);
 
       return;
@@ -296,12 +302,11 @@ function rejectWith(state: TransportState, id: JsonRpcId, detail: string): void 
   }
 
   state.pending.delete(id);
-  state.abortHandlers.delete(id);
   resolve({ jsonrpc: "2.0", id, error: { code: -32000, message: detail } });
 }
 
 function writeFrame(state: TransportState, text: string): boolean {
-  if (state.exited || state.terminated || state.child.stdin.destroyed) {
+  if (state.exited || state.failure !== undefined || state.termination !== undefined || state.child.stdin.destroyed) {
     return false;
   }
   try {
@@ -317,7 +322,7 @@ function sendRequest(
   message: JsonRpcRequest,
   signal?: AbortSignal,
 ): Promise<JsonRpcResponse> {
-  if (state.exited || state.terminated) {
+  if (state.exited || state.failure !== undefined || state.termination !== undefined) {
     return Promise.resolve({
       jsonrpc: "2.0",
       id: message.id,
@@ -334,69 +339,36 @@ function sendRequest(
   }
 
   return new Promise<JsonRpcResponse>((resolve) => {
-    state.pending.set(message.id, resolve);
-
-    if (signal !== undefined) {
-      const onAbort = (): void => {
-        rejectWith(state, message.id, "aborted: request was cancelled");
-      };
-      state.abortHandlers.set(message.id, onAbort);
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
+    const onAbort = (): void => rejectWith(state, message.id, "aborted: request was cancelled");
+    state.pending.set(message.id, response => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(response);
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     if (!writeFrame(state, encodeMessage(message))) {
-      rejectWith(state, message.id, "write_failed: could not write to the server");
+      emitFailure(state, { code: "write_failed", detail: "could not write to the server" });
     }
   });
 }
 
-async function terminateChild(state: TransportState): Promise<void> {
-  if (state.terminated) {
-    return;
+function terminateChild(state: TransportState): Promise<void> {
+  state.termination ??= reapChild(state);
+  return state.termination;
+}
+
+async function reapChild(state: TransportState): Promise<void> {
+  const { child, treeKill } = state;
+  settleAll(state, { code: "child_exited", detail: "the connection was closed" });
+  try {
+    // The Windows walker needs a live parent. Do not close its stdin before walking.
+    const result = await terminateProcessTree(child, treeKill, { includeExitedGroup: true });
+    if (!result.ok) throw new Error(result.message);
+  } finally {
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
   }
-
-  state.terminated = true;
-
-  if (state.exited) {
-    return;
-  }
-
-  const { child } = state;
-
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const done = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve();
-    };
-
-    child.once("exit", done);
-
-    try {
-      child.stdin.end();
-    } catch {
-      // The child may already have closed its end.
-    }
-
-    try {
-      if (!child.kill()) {
-        done();
-      }
-    } catch {
-      // kill() throwing (already-dead child, say) settles the wait the same
-      // way — and the deadline timer below is the backstop either way.
-      done();
-    }
-
-    // A child that ignores SIGTERM must not hold the caller forever; the
-    // process is detached from this client's interests either way.
-    const timer = setTimeout(done, 2_000);
-
-    timer.unref?.();
-  });
 }
 
 /**

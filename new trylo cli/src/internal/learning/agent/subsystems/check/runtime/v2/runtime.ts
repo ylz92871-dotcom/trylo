@@ -1,5 +1,5 @@
-import type { CheckExperience, CheckInput, CheckRequirements } from "../../domain/v2/contracts.js";
-import { checkInputJson, checkerAsToolCandidate, checkerMatches, parseCheckExperience, parseCheckInput,
+import type { CheckExperience, CheckInput, CheckRequirements, LearnedChecker } from "../../domain/v2/contracts.js";
+import { checkInputJson, checkerAsToolCandidate, checkerMatches, checkerMatchesTask, parseCheckExperience, parseCheckInput,
   parseCheckRequirements, parseCheckerVerdict } from "../../domain/v2/parse.js";
 import { contentHashOf } from "../../../../../control/hash.js";
 import { isJsonValue, keysAre, recordOf, textOf } from "../../../../../domains/tool/evolution/parse.js";
@@ -42,7 +42,7 @@ export function createExecutableCheckLearning(options: CheckerEngineOptions) {
     return save(parsed.value);
   }
 
-  async function check(raw: CheckerTaskInput, signal: AbortSignal) {
+  async function check(raw: CheckerTaskInput, signal: AbortSignal, boundary?: "before_completion") {
     if (options.collection() === "disabled") return { ok: true as const, runs: [] };
 
     const parsed = parseTask(raw);
@@ -54,7 +54,11 @@ export function createExecutableCheckLearning(options: CheckerEngineOptions) {
 
     // A run is bound to the exact task coordinates and frozen checker version.
     const selected = selectVersions(loaded.catalog, task);
+    const reserveCompletion = boundary === "before_completion" && task.input.phase === "after_tool"
+      && selectVersions(loaded.catalog, task, checker => checkerMatchesTask(checker,
+        { task: task.input.task, phase: "before_completion" }, task.scope)).length > 0;
     const runs: CheckerRun[] = [];
+    let skipped: "completion_slot_reserved" | "turn_budget_exhausted" | undefined;
 
     for (const entry of selected) {
       if (signal.aborted) break;
@@ -63,15 +67,18 @@ export function createExecutableCheckLearning(options: CheckerEngineOptions) {
         scope: task.scope, versionId: entry.versionId, input: task.input })}`;
       const checked = await runClaimedChecker(options, { runId, versionId: entry.versionId,
         scope: task.scope, sessionId: task.sessionId, turnId: task.turnId, requirements: task.requirements,
-        input: task.input, inputDigest: contentHashOf(task.input) }, () => executeChecker(options, entry.value.checker, task.input, signal), signal);
+        input: task.input, inputDigest: contentHashOf(task.input) }, () => executeChecker(options, entry.value.checker, task.input, signal), signal, { reserveCompletion });
       if (!checked.ok) return checked;
 
       if (checked.run !== undefined) runs.push(checked.run);
 
-      if (checked.reason === "turn_budget_exhausted") break;
+      if (checked.reason === "turn_budget_exhausted" || checked.reason === "completion_slot_reserved") {
+        skipped = checked.reason;
+        break;
+      }
     }
 
-    return { ok: true as const, runs };
+    return { ok: true as const, runs, ...(skipped === undefined ? {} : { skipped }) };
   }
 
   async function feedback(raw: Omit<CheckerFeedback, "schemaVersion" | "type">, signal: AbortSignal) {
@@ -156,8 +163,9 @@ async function executeChecker(options: CheckerEngineOptions, checker: CheckerCat
   }
 }
 
-function selectVersions(catalog: CheckerCatalog, task: CheckerTaskInput) {
-  const applicable = catalog.versions.filter(entry => checkerMatches(entry.value.checker, task.input, task.scope)
+function selectVersions(catalog: CheckerCatalog, task: CheckerTaskInput,
+  matches: (checker: LearnedChecker) => boolean = checker => checkerMatches(checker, task.input, task.scope)) {
+  const applicable = catalog.versions.filter(entry => matches(entry.value.checker)
     && (entry.value.evaluation === undefined || entry.value.evaluation.status === "supported"));
   const superseded = new Set<string>();
 

@@ -7,6 +7,7 @@ import type { RewardV2Fact } from "../../learning/reward/v2-facts.js";
 import type { RewardV2Draft } from "../../learning/reward/v2-facts.js";
 import type { EmpiricalTopicPolicy } from "../../learning/domains/shared/topics/empirical-model.js";
 import { createCentralResponseWindowDraft, centralResponseWindowsOf } from "./response-registration.js";
+import type { CentralResponseProtocol } from "./response-protocol.js";
 import { decideRegisteredCentralLearning } from "./central-decision.js";
 import { reduce } from "../../learning/control/reducer.js";
 import type { CoordinationAction } from "../../learning/control/coordination-contract.js";
@@ -46,7 +47,7 @@ function fixture(facts: readonly RewardV2Fact[], registeredAtSequence = 1) {
 }
 
 function assignedPolicyFixture(measurement: "after_assignment" | "before_assignment" | "without_assignment" | "missing",
-  assignmentTreatment: "frozen_offer" | "legacy_missing" = "frozen_offer") {
+  assignmentTreatment: "frozen_offer" | "legacy_missing" = "frozen_offer", protocol?: CentralResponseProtocol) {
   const input = fixture([]), original = input.windows[0]!;
   const policyTarget = { ...target, estimand: "learning_policy_response" as const };
   let board: BoardState = { ...input.board, sequence: 0, rewardV2Facts: [] };
@@ -68,7 +69,7 @@ function assignedPolicyFixture(measurement: "after_assignment" | "before_assignm
   const registration = createCentralResponseWindowDraft({ opportunity: original.opportunity, unitId: original.unitId,
     grantId: original.grantId, measurementIds: original.measurementIds,
     comparison: { kind: "learning_policy_vs_frozen_baseline", assignmentRef: initial.value.id,
-      registrationRef: "source:whole-policy-contrast", baselineRuleKey: target.baselineRuleKey } }, policyTarget);
+      registrationRef: "source:whole-policy-contrast", baselineRuleKey: target.baselineRuleKey } }, policyTarget, protocol);
   if (registration.status !== "ready") assert.fail(registration.reason);
 
   append(registration.value);
@@ -103,6 +104,51 @@ test("whole-policy feedback uses prospective original assignments and retains un
   assert.equal(unmeasured.status, "ready");
   assert.equal(unmeasured.history.length, 1);
   assert.deepEqual(unmeasured.history[0]!.outcome, { kind: "unknown", reason: "response_window_feedback_missing" });
+});
+
+const registeredProtocol: CentralResponseProtocol = {
+  scope: policy.scope, experimentRef: policy.experimentRef, experimentVersion: policy.experimentVersion,
+  conditionHash: policy.conditionHash, utilityUnit: policy.utilityUnit, policyFamilyRef: "family:protocol",
+  familySourceRef: "source:protocol-family", deltaBounds: { ...policy.deltaBounds, sourceRef: "source:bounds" },
+};
+
+test("a withdrawn assignment, registration or original source leaves a pending policy window at the affected prefix", () => {
+  const input = assignedPolicyFixture("after_assignment", "frozen_offer", registeredProtocol);
+  for (const entityId of [input.initial.id, "source:initial-assignment", "revision:initial-assignment",
+    "grant:one", "source:whole-policy-contrast", "policy:research-v1", "source:protocol-family", "source:bounds"]) {
+    const sequence = input.board.sequence + 1;
+    const tombstones = [{ entityId, entityType: "observation" as const, boardSequence: sequence, reason: "withdrawn" }];
+    const before = buildCentralResponseHistoryFromBoard({ ...input, board: { ...input.board, tombstones } });
+    if (before.status !== "ready") assert.fail(before.reason);
+    assert.equal(before.history[0]!.outcome.kind, "paired_window");
+
+    const withdrawn = buildCentralResponseHistoryFromBoard({ ...input, board: { ...input.board, sequence, tombstones } });
+    if (withdrawn.status !== "ready") assert.fail(withdrawn.reason);
+    assert.equal(withdrawn.history.length, 1);
+    assert.deepEqual(withdrawn.history[0]!.outcome, { kind: "unknown", reason: "response_window_withdrawn" }, entityId);
+    assert.equal(withdrawn.history[0]!.sequence, sequence);
+    assert.equal(withdrawn.history[0]!.episodeSequence, before.history[0]!.episodeSequence);
+  }
+});
+
+test("registered decisions cannot substitute a different experiment or version sharing the condition", () => {
+  const input = assignedPolicyFixture("after_assignment", "frozen_offer", registeredProtocol);
+  const budgetId = "budget:source";
+  const result = reduce(input.board, { type: "coordinate_learning", commandId: "test:budget", issuedAt: "2026-11-05T00:00:00.000Z",
+    action: { kind: "open_budget", expectedSequence: input.board.sequence, budget: { schemaVersion: 1, budgetId, scope: policy.scope,
+      unit: "total_model_tokens", limits: { tokens: 2000, calls: 4, steps: 4 }, authorizationRef: "test:root-authorization" } } });
+  if (!result.ok) assert.fail(result.reason);
+  const board = result.state;
+  const decide = (selector: EmpiricalTopicPolicy) => decideRegisteredCentralLearning({ schemaVersion: 1, board,
+    prediction: { basis: { scope: policy.scope, boardSequence: board.sequence, budgetId, utilityUnit: target.utilityUnit,
+      valuationRef: "source:test-prefix" }, target: input.target, opportunities: [],
+      limits: { maxObservations: 16, maxLatentDimension: 8, maxQueries: 8, maxComponents: 1 } },
+    measurementPolicies: [selector], candidates: [] });
+
+  assert.equal(decide(policy).status, "decided");
+  for (const mismatch of [{ ...policy, experimentVersion: "v2" }, { ...policy, experimentRef: "compare:two" }]) {
+    assert.deepEqual(decide(mismatch), { status: "rejected", reason: "central_decision_measurement_policy_binding" });
+  }
 });
 
 test("whole-policy assignments require the original frozen policy and resource treatment", () => {

@@ -1,10 +1,13 @@
-import type { LearningAssetVersion } from "../../../../control/contracts.js";
 import { contentHashOf } from "../../../../control/hash.js";
 import type { BoardState } from "../../../../control/state.js";
 import type { CollaborationExperienceContent, ExperienceOwner, PrepareExperienceInput, PreparedExperience } from "./contracts.js";
 import { isCollaborationExperienceContent } from "./parse.js";
 import { collaborationExperienceSourcesValid } from "./provenance.js";
-import { renderExperience } from "./render.js";
+import { trialSignals } from "./reconsideration.js";
+import { renderTrialWindow } from "./trial-window.js";
+import { liveExperienceAssets } from "./lineage.js";
+
+export { liveExperienceAssets } from "./lineage.js";
 
 export const COLLABORATION_EXPERIENCE_SELECTION_POLICY = "collaboration:owner-family-draft-condition-selector:v1";
 
@@ -12,7 +15,8 @@ export function experienceOwnerFingerprint(owner: ExperienceOwner): string {
   return `experience-owner:${contentHashOf(owner)}`;
 }
 
-export function experienceConditionsMatch(content: CollaborationExperienceContent, input: PrepareExperienceInput): boolean {
+export function experienceConditionsMatch(content: Pick<CollaborationExperienceContent, "owner" | "conditions" | "expertVersion">,
+  input: PrepareExperienceInput): boolean {
   if (experienceOwnerFingerprint(content.owner) !== experienceOwnerFingerprint(input.owner)) return false;
 
   if (content.expertVersion !== undefined && content.expertVersion !== input.expertVersion) return false;
@@ -27,35 +31,23 @@ export function experienceConditionsMatch(content: CollaborationExperienceConten
     && (c.responsibility === undefined || context?.responsibilities?.includes(c.responsibility) === true);
 }
 
-/** Draft authorization branches cannot replace saved experience. Within each branch, newest wins before applicability. */
-export function liveExperienceAssets(state: BoardState, scope: string): readonly LearningAssetVersion[] {
-  const latest = new Map<string, LearningAssetVersion>();
-
-  for (const asset of state.assets) {
-    if (asset.scope !== scope || !isCollaborationExperienceContent(asset.content)
-      || !state.proposals.some(p => p.proposalId === asset.createdFromProposalId && p.domain === "collaboration" && p.lifecycle === "evaluating")
-      || state.tombstones.some(t => t.entityId === asset.versionId || t.entityId === asset.createdFromProposalId)) continue;
-    const draft = asset.content.sourceExpert?.draft;
-    const branch = draft === undefined ? "saved" : contentHashOf({ draft, useScope: asset.content.conditions.useScope });
-    latest.set(`${experienceOwnerFingerprint(asset.content.owner)}:${asset.content.familyId}:${branch}`, asset);
-  }
-
-  return [...latest.values()];
+/** Compare only satisfied restrictions. Missing or conflicting context cannot earn priority. */
+export function experienceSpecificity(content: CollaborationExperienceContent): number {
+  const c = content.conditions;
+  return [c.taskFamily, c.dependency, c.responsibility, c.surface, c.useScope, content.expertVersion]
+    .filter(field => field !== undefined).length;
 }
 
 export function selectExperience(state: BoardState, scope: string, input: PrepareExperienceInput): PreparedExperience {
-  const cards: string[] = [], versionIds: string[] = [];
-
-  for (const asset of liveExperienceAssets(state, scope).slice().reverse()) {
+  const signals = trialSignals(state, scope, input.owner);
+  const candidates = liveExperienceAssets(state, scope).slice().reverse().flatMap(asset => {
     if (!isCollaborationExperienceContent(asset.content) || !experienceConditionsMatch(asset.content, input)
-      || !collaborationExperienceSourcesValid(state, scope, asset.content)) continue;
-    const card = renderExperience(asset.content);
-    if ([...cards, card].join("\n\n").length > input.maxChars) continue;
-    cards.push(card);
-    versionIds.push(asset.versionId);
-  }
+      || !collaborationExperienceSourcesValid(state, scope, asset.content)) return [];
+    const signal = signals.get(asset.versionId);
+    return [{ versionId: asset.versionId, content: asset.content, signal, specificity: experienceSpecificity(asset.content) }];
+  }).sort((a, b) => b.specificity - a.specificity);
 
-  const text = cards.join("\n\n");
+  const { text, versionIds } = renderTrialWindow(candidates, input.maxChars);
 
   return { text, versionIds, selectionId: `experience-selection:${contentHashOf({ scope, input, versionIds, text })}` };
 }

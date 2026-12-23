@@ -144,6 +144,7 @@ function applyToolResult(msgs: ChatMessage[], e: ToolResultEvent): ChatMessage[]
     ...m,
     status: e.ok ? 'done' : 'error',
     outputText: e.output,
+    ...(e.truncated !== undefined ? { truncated: e.truncated } : {}),
     ...(outputContent !== undefined ? { outputContent } : {}),
     outputError: e.error,
     durationMs: e.durationMs,
@@ -335,6 +336,7 @@ function applySubagent(msgs: ChatMessage[], e: SubagentEvent): ChatMessage[] {
       id: msgs.some(message => message.id === e.id)
         ? eventMessageId(msgs, e, `subagent-${e.id}`) : e.id,
       subagentId: e.id,
+      ...(e.round === undefined ? {} : { round: e.round }),
       ...(e.taskId === undefined ? {} : { taskId: e.taskId }),
       ...(e.budget === undefined ? {} : { budget: e.budget }),
       turnId: msgs[boundary]?.id,
@@ -358,7 +360,7 @@ function applySubagent(msgs: ChatMessage[], e: SubagentEvent): ChatMessage[] {
   if ((existing.subagentId ?? existing.id) !== e.id) return msgs;
   if (existing.status !== 'running' && existing.status !== 'waiting') return msgs;
   const round = e.round ?? existing.round ?? 1;
-  const conversation = [...(existing.conversation ?? (existing.prompt ? [{ round: 1, prompt: existing.prompt }] : []))];
+  const conversation = [...(existing.conversation ?? (existing.prompt ? [{ round: existing.round ?? 1, prompt: existing.prompt }] : []))];
   const roundIndex = conversation.findIndex(entry => entry.round === round);
   const entry = { ...(roundIndex < 0 ? {} : conversation[roundIndex]), round,
     ...(e.kind === 'update' && e.prompt !== undefined ? { prompt: e.prompt } : {}),
@@ -464,6 +466,9 @@ function applyOne(msgs: ChatMessage[], e: LoopEvent): ChatMessage[] {
         workflowSeenTraceIds: [...new Set([...seen, ...(old?.kind === 'notice' && old.workflow ? [old.workflow.traceId] : []), workflow.traceId])].slice(-128) };
       return old ? msgs.map(item => item.id === id ? message : item) : [...msgs, message];
     }
+    case 'session_title':
+      // Session naming is owned by the conversation history, not the message list.
+      return msgs;
     case 'goal_state': {
       const id = `goal:${e.goal.createdAtTurn}`;
       const old = msgs.find(message => message.id === id);

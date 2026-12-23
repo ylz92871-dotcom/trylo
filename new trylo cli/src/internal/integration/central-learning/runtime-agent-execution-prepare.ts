@@ -1,5 +1,5 @@
-import { createBoardReader, withBoardWriter } from "../../adapters/learning-store/file-event-store.js";
-import type { CentralLearningAllowance, CentralLearningGrantAllowance, CoordinationAction } from "../../learning/control/coordination-contract.js";
+import { createBoardReader } from "../../adapters/learning-store/file-event-store.js";
+import type { CentralLearningAllowance, CentralLearningGrantAllowance } from "../../learning/control/coordination-contract.js";
 import { centralLearningSpent } from "../../learning/control/coordination-contract.js";
 import { isCentralLearningAllowance, isCentralLearningGrantAllowance } from "../../learning/control/coordination-parse.js";
 import { allocationFits } from "../../learning/control/allocation-shape.js";
@@ -27,6 +27,8 @@ export type CentralRuntimeAgentExecutionOptions = {
   readonly rootAllowance: CentralLearningGrantAllowance; readonly authorizationRef: string;
   /** Saved exact identity, also available to consultation before any prepare. */
   readonly rootRef?: CentralLearningBudgetRootRef;
+  readonly toolWorkspaceId?: string;
+  readonly secrets?: readonly string[];
   readonly admit?: Parameters<typeof prepareCentralCandidates>[0]["admit"];
 };
 
@@ -77,27 +79,18 @@ export function runtimeAgentCeiling(options: RuntimeAgentOptions, board: BoardSt
   return ceiling;
 }
 
-export async function applyRuntimeAgentAction(options: RuntimeAgentOptions, action: CoordinationAction, signal: AbortSignal) {
-  assertRuntimeAgentActive(options, signal);
-  const applied = await withBoardWriter(options.boardRoot, store => store.apply({ type: "coordinate_learning",
-    commandId: `central-runtime-agent:${contentHashOf(action)}`, issuedAt: options.now(), action }),
-  { commandGuard: () => options.enabled() && !signal.aborted });
-  if (!applied.ok) throw new Error(applied.reason);
-  return applied.state;
-}
-
 /** Original domain prepare consumes a lifetime envelope. Add the already charged
- * prefix once, then require its actual offer to fit this operation's increment. */
+ * prefix once and quote the increment. Funding changes only after the original
+ * stage and operation have been checked. */
 export async function prepareRuntimeAgentSource(options: RuntimeAgentOptions, subject: CentralLearningSubject,
-  increment: CentralLearningAllowance, configured: CentralLearningGrantAllowance, signal: AbortSignal, allowReduction = false,
-  rootRef?: CentralLearningBudgetRootRef) {
+  increment: CentralLearningAllowance, configured: CentralLearningGrantAllowance, signal: AbortSignal, rootRef?: CentralLearningBudgetRootRef) {
   assertRuntimeAgentActive(options, signal);
-  let board = await readRuntimeAgentBoard(options);
+  const board = await readRuntimeAgentBoard(options);
   const ceiling = runtimeAgentCeiling(options, board, configured, rootRef);
 
   if (!isCentralLearningAllowance(increment)) throw new Error("central_runtime_agent_allowance_exceeds_authorization");
 
-  let issue = runtimeAgentIssue(options, board, subject);
+  const issue = runtimeAgentIssue(options, board, subject);
   const root = board.centralLearningBudgets?.find(row => row.scope === options.scope);
   const pool = root === undefined ? undefined : centralBudgetProjection(board, root.budgetId);
   if (root === undefined || pool === undefined) throw new CentralRuntimeBlocked("central_runtime_agent_budget_unavailable", [options.scope], "resources");
@@ -110,25 +103,14 @@ export async function prepareRuntimeAgentSource(options: RuntimeAgentOptions, su
     maxCalls: spent.calls + increment.maxCalls, maxSteps: spent.steps + increment.maxSteps };
   const fitsAuthorization = runtimeAllowanceWithin(increment, ceiling) && runtimeAllowanceWithin(lifetime, ceiling);
 
-  // Some original adapters reject a smaller authorization while an idle old cap
-  // remains committed. Only dispatch preparation may explicitly reduce that cap.
-  if (fitsAuthorization && pool.status !== "held" && allowReduction && previous !== undefined) {
-    const limits = { tokens: Math.min(previous.allowance.maxTokens, lifetime.maxTokens),
-      calls: Math.min(previous.allowance.maxCalls, lifetime.maxCalls), steps: Math.min(previous.allowance.maxSteps, lifetime.maxSteps) };
-    if (contentHashOf(limits) !== contentHashOf({ tokens: previous.allowance.maxTokens, calls: previous.allowance.maxCalls, steps: previous.allowance.maxSteps })) {
-      board = await applyRuntimeAgentAction(options, { kind: "rebudget", grantId: previous.grantId, expectedSequence: board.sequence,
-        authorizationRef: options.authorizationRef, planRef: `runtime-operation-cap:${contentHashOf([subject, increment])}`, limits }, signal);
-      issue = runtimeAgentIssue(options, board, subject);
-    }
-  }
-
   const port = options.ports.find(row => subject.plane === "agent" && row.domain === subject.domain);
   if (port === undefined) throw new Error("central_runtime_agent_domain_unavailable");
 
   const basis = { scope: options.scope, budgetId: root.budgetId, boardSequence: board.sequence,
     utilityUnit: "qualified_objective_completions", valuationRef: "central-runtime:optional-numerical-consultation:v1" };
-  const unavailable = (reason: string, sourceRefs: readonly string[], boundary: "preparation" | "dependency" = "preparation") => ({ status: "unavailable" as const,
-    unavailable: [{ issueId: issue.issueId, reason, sourceRefs }], basis, boundary });
+  const unavailable = (reason: string, sourceRefs: readonly string[], boundary: "preparation" | "dependency" = "preparation",
+    publicDetail?: string) => ({ status: "unavailable" as const,
+    unavailable: [{ issueId: issue.issueId, reason, sourceRefs, ...(publicDetail === undefined ? {} : { publicDetail }) }], basis, boundary });
   const admitted = await options.admit?.(issue.issueId, signal);
   if (admitted?.status === "blocked") return unavailable(admitted.reason, admitted.sourceRefs);
 
@@ -145,7 +127,8 @@ export async function prepareRuntimeAgentSource(options: RuntimeAgentOptions, su
   if (authorized === undefined) throw new CentralRuntimeBlocked("central_runtime_agent_budget_unavailable", [root.budgetId], "resources");
 
   const stage = await port.prepare({ issueId: issue.issueId, authorizedAllowance: authorized, operationAllowance: increment }, signal);
-  if (stage.status !== "ready") return unavailable(stage.reason, stage.sourceRefs, stage.status === "waiting" ? "dependency" : "preparation");
+  if (stage.status !== "ready") return unavailable(stage.reason, stage.sourceRefs,
+    stage.status === "waiting" ? "dependency" : "preparation", stage.publicDetail);
 
   if (stage.sourceContext !== undefined && !isCentralLearningSourceContext(stage.sourceContext)) {
     throw new CentralRuntimeBlocked("central_stage_source_context_invalid", [issue.issueId], "preparation");

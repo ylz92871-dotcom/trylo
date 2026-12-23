@@ -1,5 +1,6 @@
 import type { BoardStore } from "../../../../control/store-port.js";
 import type { BoardCommand } from "../../../../control/commands.js";
+import type { BoardState } from "../../../../control/state.js";
 import { contentHashOf } from "../../../../control/hash.js";
 
 export type CollaborationArtifactOptions = {
@@ -8,6 +9,7 @@ export type CollaborationArtifactOptions = {
   readonly now: () => string;
   readonly enabled?: () => boolean;
   readonly canPublish?: () => Promise<boolean>;
+  readonly revisionCurrent?: (state: BoardState) => boolean;
 };
 
 export type CollaborationArtifactDraft = {
@@ -57,6 +59,9 @@ export async function publishCollaborationArtifact(options: CollaborationArtifac
 
       const issue = latest.state.learningIssues?.find(item => item.issueId === draft.issueId && item.scope === options.scope);
       if (issue?.decision.kind !== "focused_learning") return { ok: false, reason: "issue_no_longer_focused" };
+
+      if ((command.type === "commit_asset" || command.type === "start_evaluation")
+        && options.revisionCurrent?.(latest.state) === false) return { ok: false, reason: "experience_sources_invalid" };
 
       const applied = await options.board.apply(command);
       if (!applied.ok) return { ok: false, reason: applied.reason };

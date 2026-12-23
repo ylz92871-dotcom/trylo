@@ -135,3 +135,39 @@ describe('ModelSelector long-list viewport', () => {
     expect(menu.scrollTop).toBe(120);
   });
 });
+
+it('uses one trigger for reasoning and keeps the existing model list behind the model name', () => {
+  const onSelectPool = vi.fn();
+  render(<ModelSelector configuredModel="own-model" poolModel="" onSelectConfigured={vi.fn()}
+    onSelectPool={onSelectPool} runOptions={{
+      model: 'own-model', effort: 'high', reasoning: { levels: ['low', 'high'], hint: '' },
+      context: {}, capacityEditable: true, subagentMode: 'on_request', onChange: vi.fn(),
+    }} />);
+  fireEvent.click(screen.getByRole('button', { name: /own-model/ }));
+  expect(screen.getByRole('slider', { name: '运行档位' }).getAttribute('aria-valuetext')).toBe('深入');
+  expect(screen.queryByRole('listbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '切换模型，own-model' }));
+  expect(screen.getByRole('listbox', { name: 'Select model' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.getByRole('slider', { name: '运行档位' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '切换模型，own-model' }));
+  fireEvent.click(screen.getByRole('option', { name: /grok-4.5/ }));
+  expect(onSelectPool).toHaveBeenCalledWith('grok-4.5');
+  expect(screen.getByRole('slider', { name: '运行档位' })).toBeTruthy();
+});
+
+it('shows common stops on the rail and keeps the provider’s full effort list in Advanced', () => {
+  render(<ModelSelector configuredModel="own-model" poolModel="" onSelectConfigured={vi.fn()}
+    onSelectPool={vi.fn()} runOptions={{
+      model: 'own-model', effort: undefined,
+      reasoning: { levels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], hint: '' },
+      context: {}, capacityEditable: true, subagentMode: 'on_request', onChange: vi.fn(),
+    }} />);
+  fireEvent.click(screen.getByRole('button', { name: /own-model/ }));
+  expect(screen.getByRole('slider', { name: '运行档位' }).getAttribute('max')).toBe('4');
+  fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+  const effort = screen.getByRole('combobox', { name: '推理强度' }) as HTMLSelectElement;
+  expect([...effort.options].map(option => option.value)).toEqual(
+    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  );
+});

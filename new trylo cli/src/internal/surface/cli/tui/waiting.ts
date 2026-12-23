@@ -1,5 +1,6 @@
 import { DEFAULT_WIDTH } from "./frame.js";
 import { markdownLines } from "./markdown.js";
+import { toolSucceeded } from "./tool-view.js";
 import type { ToolCallFact } from "./state.js";
 import type { TuiLine, TuiTone } from "./state.js";
 
@@ -67,7 +68,7 @@ export function waitingAfterResult(
   result: ResultFact,
   call: ToolCallFact | undefined,
 ): WaitingReason | undefined {
-  if (result.status !== "success") {
+  if (!toolSucceeded(result.status)) {
     return waiting;
   }
 
@@ -164,15 +165,12 @@ function planOf(call: ToolCallFact | undefined): string | undefined {
  * thing a person reads. Both come from the same call, so what the bar
  * summarises and what the panel shows cannot disagree.
  */
-const MAX_PANEL_QUESTIONS = 4;
-const MAX_PANEL_PLAN_LINES = 12;
-
 function lineOf(tone: TuiTone, text: string): TuiLine {
   return { tone, text };
 }
 
 export function panelLinesFor(result: ResultFact, call: ToolCallFact | undefined): ReadonlyArray<TuiLine> {
-  if (result.status !== "success") {
+  if (!toolSucceeded(result.status)) {
     return [];
   }
 
@@ -188,14 +186,13 @@ export function panelLinesFor(result: ResultFact, call: ToolCallFact | undefined
 }
 
 function questionPanelLines(questions: ReadonlyArray<AskUserQuestion>): ReadonlyArray<TuiLine> {
-  const shown = questions.slice(0, MAX_PANEL_QUESTIONS);
-  if (shown.length === 0) {
+  if (questions.length === 0) {
     return [];
   }
 
-  const lines: TuiLine[] = [lineOf("tool", "? awaiting your answer")];
+  const lines: TuiLine[] = [lineOf("tool", "? 等待你回答")];
 
-  for (const question of shown) {
+  for (const question of questions) {
     lines.push(lineOf("strong", `  [${question.header}] ${question.question}`));
 
     for (const [index, option] of question.options.entries()) {
@@ -208,11 +205,11 @@ function questionPanelLines(questions: ReadonlyArray<AskUserQuestion>): Readonly
     }
 
     if (question.multiSelect) {
-      lines.push(lineOf("system", "    (multiple choices allowed)"));
+      lines.push(lineOf("system", "    可多选"));
     }
   }
 
-  lines.push(lineOf("system", "  type your answers; they are recorded for the model"));
+  lines.push(lineOf("system", "  输入回答后，Trylo 会将内容发给模型"));
 
   return lines;
 }
@@ -222,14 +219,12 @@ function planPanelLines(plan: string | undefined): ReadonlyArray<TuiLine> {
     return [];
   }
 
+  // The result is only a submission receipt. Show all plan lines before asking.
   const rendered = markdownLines(plan, DEFAULT_WIDTH);
-  const shown = rendered.slice(0, MAX_PANEL_PLAN_LINES);
-  const hidden = rendered.length - shown.length;
 
   return [
-    lineOf("tool", "? plan awaiting approval:"),
-    ...shown.map((line) => ({ tone: line.tone, text: `  ${line.text}` })),
-    ...(hidden > 0 ? [lineOf("system", `  … ${hidden} more plan lines`)] : []),
-    lineOf("system", "  reply to approve or ask for changes; workspace edits stay blocked until then"),
+    lineOf("tool", "? 等待计划审批"),
+    ...rendered.map((line) => ({ tone: line.tone, text: `  ${line.text}` })),
+    lineOf("system", "  请回复同意或提出修改意见。批准前不能修改工作区。"),
   ];
 }

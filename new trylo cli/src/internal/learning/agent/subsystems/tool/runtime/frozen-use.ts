@@ -2,13 +2,15 @@ import { contentHashOf } from "../../../../control/hash.js";
 import type { CandidateExecutor, CandidateExecution } from "../domain/evolution/execution.js";
 import type { ToolEvolutionCandidate } from "../domain/evolution/contracts.js";
 import { TOOL_EVOLUTION_MAX_SAMPLE_BYTES } from "../domain/evolution/contracts.js";
-import { isJsonValue, jsonBytes, keysAre } from "../domain/evolution/parse.js";
+import { isJsonValue, jsonBytes, keysAre, recordOf } from "../domain/evolution/parse.js";
 import { candidateToolName, type ToolUseRecord } from "../domain/evolution/use.js";
 import type { ToolBinding, ToolCallRequest, ToolOutcome, ToolPort } from "../../../../../ports/tools.js";
+import type { JsonValue } from "../../../../../protocol/envelope.js";
 import { sanitizeToolDescription } from "../../../../../tooling/catalog/description-guard.js";
 import type { ToolRuntimeDescriptor } from "../../../../../tooling/contract/descriptor.js";
 import type { PipelineFailure } from "./pipeline-assets.js";
 import { recordFrozenToolUse } from "./use-recording.js";
+import { GUIDANCE_LINE_LENGTH } from "../domain/evolution/feedback-advice.js";
 
 export type FrozenUseOptions = {
   readonly boardRoot: string; readonly versionId: string; readonly sessionId: string; readonly workspaceId: string;
@@ -29,13 +31,17 @@ export function openFrozenToolUse(options: FrozenUseOptions, selected: FrozenUse
   execute: (input: Parameters<CandidateExecutor["execute"]>[1], signal: AbortSignal) => Promise<CandidateExecution> = (input, signal) =>
     "source" in selected.candidate ? options.executor.execute(selected.candidate, input, signal) : Promise.resolve({ kind: "unavailable", detail: "no executor for this package profile" })) {
   const candidate = selected.candidate;
+  const rootKinds = declaredRootKinds(candidate.inputSchema);
+  const structuredKinds = rootKinds === undefined || rootKinds.has("string") ? []
+    : (["object", "array"] as const).filter(kind => rootKinds.has(kind));
   const guidance = (selected.usageGuidance ?? []).filter(text => {
+    if (text.length > GUIDANCE_LINE_LENGTH) return false;
     const guarded = sanitizeToolDescription(text);
     if (!guarded.ok) options.warn("tool_feedback_guidance_refused: unsafe advisory text omitted");
     return guarded.ok;
   });
   // A later correction gets a bounded visible slot; otherwise long static mastery can hide every update.
-  const description = sanitizeToolDescription([...guidance.map(text => text.slice(0, 384)).slice(-2), candidate.description,
+  const description = sanitizeToolDescription([...guidance.slice(-2), candidate.description,
     ...candidate.mastery.whenToUse, ...candidate.mastery.preconditions, ...candidate.mastery.pitfalls].join("\n"));
   if (!description.ok) return { ok: false as const, code: description.code, message: "candidate description was refused" };
 
@@ -77,7 +83,10 @@ export function openFrozenToolUse(options: FrozenUseOptions, selected: FrozenUse
 
     if (closed || signal.aborted) return { outcome: "cancelled" };
 
-    const input = structuredClone(call.arguments.input), inputHash = contentHashOf(input);
+    const resolved = resolveTransportInput(call.arguments.input, structuredKinds);
+    if (resolved === undefined) return error("invalid_arguments", `Send input as an actual JSON ${structuredKinds.join(" or ")} allowed by the tool schema.`);
+
+    const input = structuredClone(resolved), inputHash = contentHashOf(input);
     const prior = calls.get(call.toolCallId);
     if (prior !== undefined) return prior.inputHash === inputHash ? prior.promise : error("tool_use_conflict", "tool call ID already binds another input");
 
@@ -121,6 +130,43 @@ export function openFrozenToolUse(options: FrozenUseOptions, selected: FrozenUse
     await Promise.allSettled([...calls.values()].map(item => item.promise)); } };
 
   return { ok: true as const, mount };
+}
+
+const JSON_ROOT_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
+const UNSUPPORTED_ROOT_ASSERTIONS = ["$ref", "$dynamicRef", "$recursiveRef", "allOf", "oneOf", "not", "if", "then", "else", "const", "enum"];
+
+/** Read only explicit root types and unambiguous unions. The candidate still
+ * owns the payload contract; unknown schemas retain the original input. */
+function declaredRootKinds(schema: unknown): ReadonlySet<string> | undefined {
+  if (!recordOf(schema) || UNSUPPORTED_ROOT_ASSERTIONS.some(key => Object.hasOwn(schema, key))) return undefined;
+
+  const declared = typeof schema.type === "string" ? [schema.type] : schema.type;
+  if (declared !== undefined && (!Array.isArray(declared) || declared.length === 0
+    || declared.some(value => typeof value !== "string" || !JSON_ROOT_TYPES.has(value)))) return undefined;
+
+  if (schema.anyOf === undefined) return declared === undefined ? undefined : new Set(declared);
+  if (!Array.isArray(schema.anyOf) || schema.anyOf.length === 0) return undefined;
+
+  const union = new Set<string>();
+  for (const branch of schema.anyOf) {
+    const kinds = declaredRootKinds(branch);
+    if (kinds === undefined) return undefined;
+    for (const kind of kinds) union.add(kind);
+  }
+
+  return declared === undefined ? union : new Set(declared.filter(kind => union.has(kind)));
+}
+
+function resolveTransportInput(input: JsonValue, allowed: readonly ("array" | "object")[]): JsonValue | undefined {
+  if (typeof input !== "string" || allowed.length === 0) return input;
+
+  let parsed: unknown;
+  try { parsed = JSON.parse(input); }
+  catch { return undefined; }
+
+  const shape = Array.isArray(parsed) ? "array" : recordOf(parsed) ? "object" : undefined;
+  return shape !== undefined && allowed.includes(shape) && isJsonValue(parsed)
+    && jsonBytes(parsed) <= TOOL_EVOLUTION_MAX_SAMPLE_BYTES ? parsed : undefined;
 }
 
 async function safeRead(read: FrozenUseRead) {

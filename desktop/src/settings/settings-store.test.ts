@@ -16,6 +16,14 @@ import {
   type TryloSettings,
 } from './settings-store'
 
+it('defaults old settings to on-request delegation and persists active delegation', () => {
+  window.localStorage.clear()
+  expect(loadSettings().subagentMode).toBe('on_request')
+  saveSettings({ ...settingsDefaults, subagentMode: 'automatic' })
+  expect(loadSettings().subagentMode).toBe('automatic')
+  window.localStorage.clear()
+})
+
 const SAMPLE: TryloSettings = {
   modelContextPreferences: {},
   modelReasoningPreferences: {},

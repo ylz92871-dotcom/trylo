@@ -1,3 +1,4 @@
+import { SubagentDrafts } from './subagent-drafts';
 import { forwardRef, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -32,13 +33,13 @@ describe('approved collaboration UI uses the production event chain', () => {
     feed({ type: 'subagent', kind: 'spawn', id: 'unlimited', taskId: 'long-task', status: 'running', prompt: '完成任务' });
     feed({ type: 'subagent', kind: 'end', id: 'unlimited', taskId: 'long-task', status: 'done',
       result: '已保留进度', budget: { tokensUsed: 150000, timeoutMode: 'active' } });
-    const view = render(<SubagentConversation agent={messages[1] as SubagentMessage} drafts={new Map()} onClose={() => {}} />);
+    const view = render(<SubagentConversation agent={messages[1] as SubagentMessage} drafts={new SubagentDrafts()} onClose={() => {}} />);
     expect(screen.getByText(/已用 150000 token/)).toBeVisible();
     expect(view.container.textContent).not.toMatch(/undefined|NaN/);
   });
   it('keeps a retired CoWork spawn without a session id read-only', () => {
     const send = vi.fn(async () => {});
-    render(<SubagentConversation agent={child('old-managed', 'managed-work')} drafts={new Map()} onClose={() => {}} onSend={send} />);
+    render(<SubagentConversation agent={child('old-managed', 'managed-work')} drafts={new SubagentDrafts()} onClose={() => {}} onSend={send} />);
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.getByText(/CoWork 执行器已退役/)).toBeVisible();
     expect(send).not.toHaveBeenCalled();
@@ -51,7 +52,7 @@ describe('approved collaboration UI uses the production event chain', () => {
     feed({ type: 'subagent', kind: 'spawn', id: 'run-a', taskId: 'task-a', agentType: 'worker', status: 'running', canReceiveInput: true, prompt: '检查文件' });
     feed({ type: 'subagent', kind: 'end', id: 'run-a', taskId: 'task-a', status: 'done', parked: true, canReceiveInput: true,
       result: '第一轮证据', budget: { tokenLimit: 1200, tokensUsed: 30, tokensRemaining: 1170, timeoutMs: 10000, timeRemainingMs: 9000, timeoutMode: 'active' } });
-    const view = render(<SubagentConversation agent={messages[1] as SubagentMessage} drafts={new Map()} onClose={() => {}} onSend={vi.fn()} />);
+    const view = render(<SubagentConversation agent={messages[1] as SubagentMessage} drafts={new SubagentDrafts()} onClose={() => {}} onSend={vi.fn()} />);
     expect(screen.getByRole('textbox')).toBeVisible();
     expect(screen.getByText(/剩余 1170/)).toBeVisible();
     feed({ type: 'subagent', kind: 'spawn', id: 'run-b', taskId: 'task-a', resumedFrom: 'run-a', status: 'running', agentType: 'worker', canReceiveInput: true, prompt: '继续检查', round: 2 });
@@ -59,13 +60,13 @@ describe('approved collaboration UI uses the production event chain', () => {
     const resumed = messages[1] as SubagentMessage;
     expect(resumed.subagentId).toBe('run-b');
     expect(resumed.conversation?.[0]?.result).toBe('第一轮证据');
-    view.rerender(<SubagentConversation agent={resumed} drafts={new Map()} onClose={() => {}} onSend={vi.fn()} />);
+    view.rerender(<SubagentConversation agent={resumed} drafts={new SubagentDrafts()} onClose={() => {}} onSend={vi.fn()} />);
     expect(screen.getByText('第一轮证据')).toBeVisible();
   });
 
   it('lets the user explicitly stop and restart current work', async () => {
     const send = vi.fn(async () => {});
-    render(<SubagentConversation agent={child('a', '执行')} drafts={new Map()} onClose={() => {}} onSend={send} />);
+    render(<SubagentConversation agent={child('a', '执行')} drafts={new SubagentDrafts()} onClose={() => {}} onSend={send} />);
     fireEvent.change(screen.getByRole('combobox', { name: '发送方式' }), { target: { value: 'restart' } });
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '改为检查测试' } });
     fireEvent.click(screen.getByRole('button', { name: '发送给该智能体' }));
@@ -94,30 +95,33 @@ describe('approved collaboration UI uses the production event chain', () => {
     expect(agentAvatarIndex({ id: 'different-ui-row', subagentId: 'member-0' })).toBe(Number(identity));
     expect(new Set(members.map(agentAvatarIndex)).size).toBeGreaterThan(3);
   });
-  it('replaces successful orchestration cards but retains failed calls and the original messages', () => {
+  it('keeps the delegation call visible while routine bookkeeping collapses into the roster', () => {
     const messages: ChatMessage[] = [user,
       { id: 'spawn-tool', kind: 'tool', role: 'assistant', turnId: 'u', createdAt: 2, tool: 'spawn_agent', toolCallId: 'spawn', status: 'done', summary: 'spawn' },
       child('a', 'worker'),
       { id: 'failed-send', kind: 'tool', role: 'assistant', turnId: 'u', createdAt: 3, tool: 'send_input', toolCallId: 'send', status: 'error', summary: 'failed', outputError: 'agent_closed' },
     ];
     render(surface(messages));
-    expect(document.querySelectorAll('.code-reasoning')).toHaveLength(1);
+    // The spawn is the only record that a teammate was delegated to, so it
+    // stays in the process transcript instead of being replaced by the roster.
+    expect(screen.getByText(/委派/)).toBeVisible();
+    expect(document.querySelectorAll('.code-reasoning')).toHaveLength(2);
     expect(screen.getByRole('button', { name: /2 个智能体/ })).toHaveAttribute('aria-expanded', 'false');
     expect(messages).toHaveLength(4);
   });
 
   it('pauses member following for manual reading and restores it only on request', () => {
     const first = { ...child('a', '连接排查'), result: '第一轮答复' };
-    const view = render(<SubagentConversation agent={first} drafts={new Map()} onClose={() => {}} />);
+    const view = render(<SubagentConversation agent={first} drafts={new SubagentDrafts()} onClose={() => {}} />);
     const body = screen.getByTestId('conversation-scroller');
     Object.defineProperties(body, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 200 } });
-    view.rerender(<SubagentConversation agent={{ ...first, result: '第一轮完整答复' }} drafts={new Map()} onClose={() => {}} />);
+    view.rerender(<SubagentConversation agent={{ ...first, result: '第一轮完整答复' }} drafts={new SubagentDrafts()} onClose={() => {}} />);
     // Native scrollbar dragging emits scroll without a wheel event.
     body.scrollTop = 800; fireEvent.scroll(body);
     fireEvent.keyDown(body, { key: 'PageUp' });
     body.scrollTop = 400; fireEvent.scroll(body);
     expect(screen.getByRole('button', { name: '回到最新消息' })).toBeVisible();
-    view.rerender(<SubagentConversation agent={{ ...first, result: '第二轮答复' }} drafts={new Map()} onClose={() => {}} />);
+    view.rerender(<SubagentConversation agent={{ ...first, result: '第二轮答复' }} drafts={new SubagentDrafts()} onClose={() => {}} />);
     expect(body.scrollTop).toBe(400);
     fireEvent.click(screen.getByRole('button', { name: '回到最新消息' }));
     expect(body.scrollTop).toBe(1000);
@@ -196,4 +200,85 @@ describe('approved collaboration UI uses the production event chain', () => {
     expect(agent.canReceiveInput).toBe(false);
     expect(adapter.feed(JSON.stringify({ type: 'subagent', kind: 'end', id: 'a', status: 'done', result: 'late' }))).toEqual([]);
   });
+});
+
+describe.each(['code', 'work'] as const)('%s member continuation', surfaceName => {
+  function renderMembers(messages: readonly ChatMessage[], onSend = vi.fn(async () => {})) {
+    return render(<AgentConversationSurface surface={surfaceName} messages={messages} running
+      emptyState={null} composer={null} onSubagentInput={onSend} />);
+  }
+
+  function open(name: string) {
+    fireEvent.click(screen.getByRole('button', { name: `打开${name}的参与详情` }));
+  }
+
+  it('keeps the pending receipt across panel switches and resets restart after acceptance', async () => {
+    let accept!: () => void;
+    const send = vi.fn(() => new Promise<void>(resolve => { accept = resolve; }));
+    renderMembers([user, { ...child('a', '排查'), taskId: 'task-a' }, child('b', '复核')], send);
+    open('排查');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '重新检查' } });
+    fireEvent.change(screen.getByLabelText('发送方式'), { target: { value: 'restart' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送给该智能体' }));
+    expect(send).toHaveBeenCalledWith('task-a', '重新检查', 'restart');
+
+    fireEvent.click(screen.getByLabelText('关闭成员会话'));
+    open('复核');
+    expect(screen.getByRole('textbox')).toBeEnabled();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '独立复核' } });
+    fireEvent.click(screen.getByLabelText('关闭成员会话'));
+    open('排查');
+    expect(screen.getByRole('textbox')).toBeDisabled();
+    expect(screen.getByLabelText('发送方式')).toHaveValue('restart');
+    fireEvent.click(screen.getByRole('button', { name: '发送给该智能体' }));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await act(async () => accept());
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(screen.getByLabelText('发送方式')).toHaveValue('append');
+    fireEvent.click(screen.getByLabelText('关闭成员会话'));
+    open('复核');
+    expect(screen.getByRole('textbox')).toHaveValue('独立复核');
+  });
+
+  it('presents the current assignment without marking the previous answer as a new reply', () => {
+    const adapter = new TryloV1EventAdapter();
+    let messages: ChatMessage[] = [user];
+    for (const frame of [
+      { kind: 'spawn', status: 'running', agentType: '排查', prompt: '检查连接' },
+      { kind: 'update', status: 'waiting', round: 1, result: '连接正常' },
+      { kind: 'update', status: 'running', round: 2, prompt: '核对断线恢复' },
+      { kind: 'update', status: 'waiting', round: 2 },
+    ]) messages = applyEvents(messages, adapter.feed(JSON.stringify({ type: 'subagent', id: 'a', ...frame })));
+    renderMembers(messages);
+    const summary = screen.getByLabelText('排查参与事件');
+    expect(summary).toHaveTextContent('核对断线恢复');
+    expect(summary).toHaveTextContent('等待中');
+    expect(summary).not.toHaveTextContent('连接正常');
+    open('排查');
+    expect(screen.getByText('连接正常')).toBeVisible();
+  });
+});
+
+it('binds a recovered task prompt to the reported round even without a prior UI row', () => {
+  const adapter = new TryloV1EventAdapter();
+  let messages: ChatMessage[] = [user];
+  for (const frame of [
+    { kind: 'spawn', status: 'running', agentType: '核对', prompt: '按记录继续', resumedFrom: 'older' },
+    { kind: 'update', status: 'waiting', result: '恢复完毕' },
+  ]) messages = applyEvents(messages, adapter.feed(JSON.stringify({
+    type: 'subagent', id: 'resumed', taskId: 'task', round: 4, ...frame,
+  })));
+  expect(messages[1]).toMatchObject({
+    round: 4, conversation: [{ round: 4, prompt: '按记录继续', result: '恢复完毕' }],
+  });
+});
+
+it('keeps a live waiting member distinct from a closed history with no activity detail', () => {
+  const agent = { ...child('a', '复核', 'waiting'), result: '第一轮核对结束' };
+  const drafts = new SubagentDrafts();
+  const view = render(<SubagentConversation agent={agent} drafts={drafts} onClose={() => {}} onSend={vi.fn()} />);
+  expect(screen.queryByText(/这份历史/)).toBeNull();
+  view.rerender(<SubagentConversation agent={{ ...agent, status: 'done' }} drafts={drafts} onClose={() => {}} />);
+  expect(screen.getByText(/这份历史/)).toBeVisible();
 });

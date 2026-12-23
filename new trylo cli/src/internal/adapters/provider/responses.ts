@@ -73,14 +73,16 @@ export function readResponsesCredential(config: ResponsesConfig): ResponsesCrede
 }
 
 type ResponsesAttemptPolicy = {
+  readonly body: string;
   readonly doFetch: typeof globalThis.fetch;
   readonly sleep: (ms: number) => Promise<void>;
   readonly maxAttempts: number;
   readonly baseDelay: number;
 };
 
-function attemptPolicyOf(config: ResponsesConfig): ResponsesAttemptPolicy {
+function attemptPolicyOf(config: ResponsesConfig, body: unknown): ResponsesAttemptPolicy {
   return {
+    body: JSON.stringify(body),
     doFetch: config.fetchImpl ?? globalThis.fetch,
     sleep: config.sleep ?? defaultSleep,
     maxAttempts: config.maxAttemptsBeforeHeaders ?? RESPONSES_DEFAULT_MAX_ATTEMPTS,
@@ -95,7 +97,6 @@ type FetchOutcome =
 /** One attempt's send: the response, or the single event the caller yields. */
 async function sendOnce(
   config: ResponsesConfig,
-  request: ProviderRequest,
   apiKey: string,
   policy: ResponsesAttemptPolicy,
   signal: AbortSignal,
@@ -104,7 +105,7 @@ async function sendOnce(
     const response = await policy.doFetch(config.endpoint, {
       method: "POST",
       headers: buildResponsesHeaders(config, apiKey),
-      body: JSON.stringify(buildResponsesBody(config, request)),
+      body: policy.body,
       signal,
     });
     return { kind: "response", response };
@@ -130,7 +131,6 @@ async function sendOnce(
  */
 async function acquireResponsesResponse(
   config: ResponsesConfig,
-  request: ProviderRequest,
   apiKey: string,
   policy: ResponsesAttemptPolicy,
   signal: AbortSignal,
@@ -138,7 +138,7 @@ async function acquireResponsesResponse(
   let lastClass: ProviderErrorClass = "network";
 
   for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
-    const outcome = await sendOnce(config, request, apiKey, policy, signal);
+    const outcome = await sendOnce(config, apiKey, policy, signal);
     if (outcome.kind === "failed") {
       const event = outcome.event;
       if (event.type === "error" && event.class === "cancelled") {
@@ -161,7 +161,7 @@ async function acquireResponsesResponse(
       await outcome.response.body?.cancel();
       const refreshed = await config.tokenManager.handleAuthError(401);
       if (refreshed.refreshed && refreshed.token) {
-        const retryOutcome = await sendOnce(config, request, refreshed.token, policy, signal);
+        const retryOutcome = await sendOnce(config, refreshed.token, policy, signal);
         if (retryOutcome.kind === "response" && retryOutcome.response.ok) {
           return retryOutcome;
         }
@@ -194,7 +194,9 @@ async function acquireResponsesResponse(
       };
     }
 
-    const failure = await classifyHttpFailure(outcome.response, signal);
+    const failure = await classifyHttpFailure(outcome.response, signal, {
+      requestBodyBytes: Buffer.byteLength(policy.body, "utf8"),
+    });
 
     lastClass = failure.class;
     const retryable = isRetryableClass(lastClass);
@@ -254,7 +256,7 @@ export function createResponsesProvider(config: ResponsesConfig): ProviderPort {
         return;
       }
 
-      const policy = attemptPolicyOf(config);
+      const policy = attemptPolicyOf(config, buildResponsesBody(config, request));
       let apiKey = credential.apiKey;
 
       if (config.tokenManager?.getValidAccessToken) {
@@ -265,7 +267,7 @@ export function createResponsesProvider(config: ResponsesConfig): ProviderPort {
         }
       }
 
-      const acquired = await acquireResponsesResponse(config, request, apiKey, policy, signal);
+      const acquired = await acquireResponsesResponse(config, apiKey, policy, signal);
       if (acquired.kind === "failed") {
         yield acquired.event;
         return;

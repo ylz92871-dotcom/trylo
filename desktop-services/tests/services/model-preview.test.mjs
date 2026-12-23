@@ -16,7 +16,7 @@ function nextCommand(fixture, operation, match = () => true) {
 
 async function fixture(t, seam = {}) {
   assert.equal(typeof module.createModelPreviewService, 'function', 'the built-in model preview service must exist');
-  const scratch = temporaryPath('model-preview-tests');
+  const scratch = (process.env.TRYLO_TEST_SCRATCH ? path.join(process.env.TRYLO_TEST_SCRATCH, 'model-preview-tests') : temporaryPath('model-preview-tests'));
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(path.join(scratch, 'model-preview-'));
   await writeFile(path.join(root, 'scene.stl'), 'solid scene\nendsolid scene');
@@ -263,7 +263,7 @@ test('the built-in MCP lists exact tools and returns image content without copyi
 });
 
 test('a filesystem watcher failure degrades automatic refresh rather than refusing the model view', { timeout: 5000 }, async t => {
-  const scratch = temporaryPath('model-preview-watch-degraded');
+  const scratch = (process.env.TRYLO_TEST_SCRATCH ? path.join(process.env.TRYLO_TEST_SCRATCH, 'model-preview-watch-degraded') : temporaryPath('model-preview-watch-degraded'));
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(path.join(scratch, 'scene-'));
   await writeFile(path.join(root, 'scene.stl'), 'solid scene\nendsolid scene');
@@ -383,4 +383,57 @@ test('explicit renderer byte signatures and changed notifications preserve the c
   assert.equal(f.service.commandResult({ id: ready.id, ...bridge, result: { path: ready.path, revision: ready.revision,
     fileSignature: '0'.repeat(64), version: 2 } }).ok, false);
   assert.match((await viewing).body.error, /stale_result/);
+});
+
+test('the next observation reopens a failed project watcher on the same bridge', { timeout: 5000 }, async t => {
+  let opened = 0, closed = 0, failWatcher;
+  const f = await fixture(t, { watch() {
+    opened++;
+    return { on(event, cb) { if (event === 'error') failWatcher = cb; }, close() { closed++; }, unref() {} };
+  } });
+  const bridge = f.service.attach();
+  const opening = f.post(f.config.gate, 'open', { path: 'scene.stl' });
+  const initial = await nextCommand(f, opening);
+  f.service.commandResult({ id: initial.id, ...bridge, result: { path: initial.path, revision: initial.revision, version: 1 } });
+  assert.equal((await opening).body.autoRefresh, true);
+  failWatcher(new Error('transient filesystem watcher failure'));
+  assert.equal((await f.when('modelPreviewChanged')).error, 'model_preview_watch_unavailable');
+  assert.equal(closed, 1);
+
+  const observing = f.post(f.config.gate, 'view', { preset: 'front' });
+  const ready = await nextCommand(f, observing, cmd => cmd.operation === 'open' && cmd.id !== initial.id);
+  f.service.commandResult({ id: ready.id, ...bridge, result: { path: ready.path, revision: ready.revision, version: 2 } });
+  const view = await nextCommand(f, observing, cmd => cmd.operation === 'view');
+  f.service.commandResult({ id: view.id, ...bridge, result: { path: view.path, revision: view.revision, version: 2 } });
+  assert.equal((await observing).status, 200);
+  assert.equal(ready.autoRefresh, true);
+  assert.equal(opened, 2);
+  f.service.close({ scope: f.config.scope });
+  assert.equal(closed, 2);
+});
+
+test('recovers auto refresh after the initial watcher cannot be opened', { timeout: 5000 }, async t => {
+  let attempts = 0, closed = 0;
+  const f = await fixture(t, { watch() {
+    if (++attempts === 1) throw new Error('watch descriptor unavailable');
+    return { on() {}, close() { closed++; }, unref() {} };
+  } });
+  const bridge = f.service.attach();
+  const opening = f.post(f.config.gate, 'open', { path: 'scene.stl' });
+  const first = await nextCommand(f, opening);
+  f.service.commandResult({ id: first.id, ...bridge, result: { path: first.path, revision: first.revision, version: 1 } });
+  assert.equal((await opening).body.autoRefresh, false);
+  assert.equal(attempts, 1);
+
+  const observing = f.post(f.config.gate, 'view', { preset: 'front' });
+  const ready = await nextCommand(f, observing, command => command.id !== first.id);
+  assert.equal(ready.operation, 'open');
+  assert.equal(ready.autoRefresh, true);
+  f.service.commandResult({ id: ready.id, ...bridge, result: { path: ready.path, revision: ready.revision, version: 2 } });
+  const view = await nextCommand(f, observing, command => command.operation === 'view');
+  f.service.commandResult({ id: view.id, ...bridge, result: { path: view.path, revision: view.revision, version: 2 } });
+  assert.equal((await observing).status, 200);
+  assert.equal(attempts, 2);
+  f.service.close({ scope: f.config.scope });
+  assert.equal(closed, 1);
 });

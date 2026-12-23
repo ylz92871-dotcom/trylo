@@ -379,18 +379,69 @@ it('rehydrates a pending request once and releases its member controls on observ
   expect(target.exited).toHaveBeenCalledWith(process.id)
 })
 
-it('does not expose actions or interpret a terminal result after retention loses a prefix', async () => {
+it('joins the retained tail when a long-running turn outgrows the recovery ring', async () => {
   const target = fixture([
-    page({ gap: true, records: [line(5, { type: 'message_end' })], nextSequence: 5 }),
+    page({
+      gap: true,
+      records: [
+        line(41, { type: 'message_start' }),
+        line(42, { type: 'message_delta', text: 'tail' }),
+        line(43, { type: 'message_end' }),
+      ],
+      nextSequence: 43,
+    }),
+    page({ nextSequence: 43 }),
   ])
-  await expect(target.recovery.read('workspace', 'chat', 'team')).rejects.toThrow('缺口')
-  expect(target.recovery.view('workspace', 'chat')).toMatchObject({
-    activeProcessId: null,
-    sendable: false,
-    error: true,
-  })
-  expect(target.control).not.toHaveBeenCalled()
-  expect(canSendSubagentInput(process.id)).toBe(false)
+  const replay = await target.recovery.read('workspace', 'chat', 'team')
+  expect(replay?.events).toContainEqual(
+    expect.objectContaining({ type: 'text', fullText: 'tail' }),
+  )
+  expect(replay?.live).toBe(true)
+  expect(target.recovery.view('workspace', 'chat')?.activeProcessId).toBe(process.id)
+  replay?.acknowledge()
+  await target.recovery.read('workspace', 'chat', 'team')
+  expect(target.readOutput).toHaveBeenLastCalledWith(process.id, 43)
+})
+
+it('resyncs a stale live cursor to the oldest retained record instead of failing the stream', async () => {
+  const target = fixture([
+    page({
+      records: [
+        line(1, { type: 'message_start' }),
+        line(2, { type: 'message_delta', text: 'early' }),
+      ],
+      nextSequence: 2,
+    }),
+    page({
+      gap: true,
+      records: [
+        line(9, { type: 'message_delta', text: 'later' }),
+        line(10, { type: 'message_end' }),
+      ],
+      nextSequence: 10,
+    }),
+  ])
+  const first = await target.recovery.read('workspace', 'chat', 'team')
+  first?.acknowledge()
+  const resumed = await target.recovery.read('workspace', 'chat', 'team')
+  expect(resumed?.events).toContainEqual(
+    expect.objectContaining({ type: 'text', fullText: 'earlylater' }),
+  )
+  expect(target.readOutput).toHaveBeenLastCalledWith(process.id, 2)
+})
+
+it('still rejects a retained page whose own sequence numbers are not contiguous', async () => {
+  const target = fixture([
+    page({
+      gap: true,
+      records: [
+        line(5, { type: 'message_delta', text: 'a' }),
+        line(7, { type: 'message_end' }),
+      ],
+      nextSequence: 7,
+    }),
+  ])
+  await expect(target.recovery.read('workspace', 'chat', 'team')).rejects.toThrow('输出序号或通道异常')
 })
 
 it('attributes a recovered Stop only after actual exit and keeps a failed stop retryable while live', async () => {

@@ -1,55 +1,37 @@
-import {
-  useContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactElement,
-} from 'react'
-import type { CodeMode, TopLevelMode } from '../../host-adapter/types'
-import type { ChatMessage } from './types'
-import type { Attachment, FailedAttachment } from '../../host-adapter/attachment-utils'
-import { ArrowUp, Plus, ChevronDown, Code2, PanelsTopLeft, MoreHorizontal } from 'lucide-react'
-import { ComposerLayoutContext } from './composer-layout'
-import { WorkspacePicker } from './WorkspacePicker'
-import { ModePopover } from './ModePopover'
-import { ModelSelector, type ModelChoice } from './ModelSelector'
-import { PermissionLevelPicker } from './PermissionLevelPicker'
-import { ToolProfileChip } from './ToolProfileChip'
-import { StopRunButton } from './StopRunButton'
-import {
-  LearningStatusChip,
-  type LearningStatusChipProps,
-} from '../user-learning/LearningStatusChip'
-import { LearningDirectiveMenu } from '../user-learning/LearningDirectiveMenu'
-import type { LearningDirective } from '../../user-learning/types'
-import { AttachmentList } from './AttachmentList'
-import { ContextRing } from '../app-shell/ContextRing'
-import { activeCompactionNotice } from './compaction-message-reducer'
-import type { ConversationRunViewState } from './view-state'
-import type { PermissionLevel } from '../../permission/permission-policy'
-import { GoalControl } from './GoalControl'
-import { ComposerActions } from './ComposerActions'
-import { isGoalSnapshot, type GoalControl as GoalAction } from '../../domain/goal'
-import { formatShortcut, isImeComposing, isMacPlatform } from '../../utils/platform'
-import {
-  detectTriggerAtCaret,
-  measureCaretCoords,
-  type CaretCoords,
-  type CaretTrigger,
-} from './caret-position'
-import { CaretSuggestions, type SlashSuggestion } from './CaretSuggestions'
+import { useContext, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type ReactElement } from 'react';
+import type { CodeMode, TopLevelMode } from '../../host-adapter/types';
+import type { ChatMessage } from './types';
+import type { Attachment, FailedAttachment } from '../../host-adapter/attachment-utils';
+import { ArrowUp, Plus, ChevronDown, Code2, Hammer, PanelsTopLeft, MoreHorizontal, X } from 'lucide-react';
+import { ComposerLayoutContext } from './composer-layout';
+import { WorkspacePicker } from './WorkspacePicker';
+import { ModePopover } from './ModePopover';
+import { ModelSelector, type ModelChoice } from './ModelSelector';
+import type { ComposerModelOptionsProps } from './ComposerModelOptions';
+import { PermissionLevelPicker } from './PermissionLevelPicker';
+import { ToolProfileChip } from './ToolProfileChip';
+import { StopRunButton } from './StopRunButton';
+import { QueuedMessageRail, type QueuedMessageView } from './QueuedMessageRail';
+import { LearningStatusChip, type LearningStatusChipProps } from '../user-learning/LearningStatusChip';
+import { LearningDirectiveMenu } from '../user-learning/LearningDirectiveMenu';
+import type { LearningDirective } from '../../user-learning/types';
+import { AttachmentList } from './AttachmentList';
+import { ContextRing } from '../app-shell/ContextRing';
+import { activeCompactionNotice } from './compaction-message-reducer';
+import type { ConversationRunViewState } from './view-state';
+import type { PermissionLevel } from '../../permission/permission-policy';
+import { GoalControl } from './GoalControl';
+import { ComposerActions } from './ComposerActions';
+import type { ToolDestination } from '../tool-library/ToolLibraryPanel';
+import type { ConversationSendIntent } from '../../domain/conversation-intent';
+import { isGoalSnapshot, type GoalControl as GoalAction } from '../../domain/goal';
+import { formatShortcut, isImeComposing, isMacPlatform } from '../../utils/platform';
+import { detectTriggerAtCaret, measureCaretCoords, type CaretCoords, type CaretTrigger } from './caret-position';
+import { CaretSuggestions } from './CaretSuggestions';
+import { buildComposerCommands, findComposerCommand, parseComposerCommand, CODE_MODE_LABELS, type ComposerCommand, type ComposerCommandReceipt } from './composer-commands';
+import { pushToast } from '../feedback/toast-store';
 
-const CODE_LABEL: Record<CodeMode, string> = {
-  agent: '执行',
-  chat: '对话',
-  plan: '计划',
-  cognition: '偏好',
-}
+const CODE_LABEL = CODE_MODE_LABELS;
 const CODE_PLACEHOLDER: Record<CodeMode, string> = {
   agent: '描述任务，或添加文件…',
   chat: '讨论代码，或描述你遇到的问题…',
@@ -58,17 +40,23 @@ const CODE_PLACEHOLDER: Record<CodeMode, string> = {
 }
 
 export interface InputBarProps {
-  readonly onGoalAction?: (action: GoalAction) => Promise<void>
+  readonly onGoalAction?: (action: GoalAction) => Promise<void>;
+  readonly onOpenTools?: (destination: ToolDestination) => void;
+  readonly onNewSession?: () => void;
+  readonly onOpenSettings?: () => void;
+  /** Appends a quiet command receipt to the active transcript. */
+  readonly onCommandReceipt?: (receipt: ComposerCommandReceipt) => void;
   /**
    * Code exposes the Chat / Plan / Agent selector. Work is a separate
    * conversation kind, so it gets a non-interactive marker instead of
    * inheriting Code-only controls.
    */
-  readonly conversationKind?: 'code' | 'work'
-  readonly onTopModeChange?: (mode: TopLevelMode) => void
-  readonly codeMode: CodeMode
-  readonly onCodeModeChange: (mode: CodeMode) => void
-  readonly onSend: (text: string) => void
+  readonly conversationKind?: 'code' | 'work';
+  readonly onTopModeChange?: (mode: TopLevelMode) => void;
+  readonly codeMode: CodeMode;
+  readonly onCodeModeChange: (mode: CodeMode) => void;
+  readonly onSend: (text: string, intent?: ConversationSendIntent) => void;
+  readonly toolCreation?: { readonly active: boolean; readonly onChange: (active: boolean) => void };
   /**
    * 2026-08-28 (Work chat-mode split): the explicit 任务
    * send. Rendered under the composer (Work only) as the
@@ -87,12 +75,15 @@ export interface InputBarProps {
   readonly canSend?: boolean
   /** M4-B: Work stop → `WorkRuntime.cancelTask`. Rendered
    *  by the ProcessHeader while a Work run is active. */
-  readonly onStop?: () => void
-  /** 2026-09-03 (run controls §UI-B): when a Code run is live and the user
-   *  queued messages behind it, show a compact pill with the count and an
-   *  explicit interrupt affordance (default is queue, interrupt is opt-in). */
-  readonly queuedCount?: number
-  readonly onInterruptQueued?: () => void
+  readonly onStop?: () => void;
+  /** Messages queued behind the live turn. Rendered as the Codex-style rail
+   *  attached above the composer, with per-message send-now/delete actions. */
+  readonly queuedMessages?: readonly QueuedMessageView[];
+  /** True when an interrupt paused the queue; shows the resume header. */
+  readonly queuePaused?: boolean;
+  readonly onSendQueuedNow?: (id: string) => void;
+  readonly onDeleteQueued?: (id: string) => void;
+  readonly onResumeQueue?: () => void;
   /** Messages rendered above — used to derive run stats for the status line. */
   readonly messages: readonly ChatMessage[]
   /** True when the agent is currently running. */
@@ -130,9 +121,10 @@ export interface InputBarProps {
   // derives `contextUsed` from the latest TurnMessage's
   // usage.input_tokens and `contextWindow` from the
   // active model (contextWindowFor).
-  readonly contextUsed: number
-  readonly contextWindow: number
-  readonly model: string
+  readonly contextUsed: number;
+  readonly contextWindow: number;
+  readonly model: string;
+  readonly modelOptions?: ComposerModelOptionsProps;
   /**
    * v-modelsel: model picker chip (Code + Work action rows).
    * `configuredModel` is the user's own model (settings.apiModel);
@@ -205,23 +197,52 @@ export interface InputBarProps {
 }
 
 export function InputBar(props: InputBarProps): ReactElement {
-  const layout = useContext(ComposerLayoutContext)
-  const isStart = layout === 'start'
-  const [popoverOpen, setPopoverOpen] = useState(false)
-  const [detailsOpen, setDetailsOpen] = useState(false)
-  const plusRef = useRef<HTMLButtonElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const caretKeyHandlerRef = useRef<
-    ((event: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
-  >(null)
-  const [caretTrigger, setCaretTrigger] = useState<CaretTrigger | null>(null)
-  const [caretCoords, setCaretCoords] = useState<CaretCoords | null>(null)
-  const isWork = props.conversationKind === 'work'
-  const isMac = isMacPlatform()
-  const enterShortcut = formatShortcut(['Enter'])
-  const canSend =
-    props.canSend !== false && props.text.trim().length > 0 && (props.attachmentLoading ?? 0) === 0
-  const showStop = props.running && props.onStop !== undefined && props.text.trim().length === 0
+  const layout = useContext(ComposerLayoutContext);
+  const isStart = layout === 'start';
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const plusRef = useRef<HTMLButtonElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const caretKeyHandlerRef = useRef<((event: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null>(null);
+  const openGoalRef = useRef<(() => void) | undefined>(undefined);
+  const [modelPickerRequest, setModelPickerRequest] = useState(0);
+  const [permissionPickerRequest, setPermissionPickerRequest] = useState(0);
+  const onCommandReceipt = props.onCommandReceipt;
+  const recordCommand = useCallback((receipt: ComposerCommandReceipt): void => {
+    if (onCommandReceipt) {
+      onCommandReceipt(receipt);
+      return;
+    }
+    const detail = receipt.hint
+      ?? (receipt.details?.length
+        ? receipt.details.map((item) => `${item.label} ${item.value}`).join(' · ')
+        : receipt.usage
+          ? receipt.summary
+          : undefined);
+    pushToast({
+      id: `composer-command-${receipt.command}`,
+      tone: receipt.status === 'error' ? 'error' : receipt.status === 'done' ? 'success' : 'info',
+      title: receipt.status === 'error'
+        ? `${receipt.command} ${receipt.summary}`
+        : (receipt.details?.length || receipt.usage ? receipt.label : (receipt.summary || receipt.label)),
+      ...(detail ? { detail } : {}),
+      durationMs: receipt.status === 'error' ? 6000 : 3600,
+    });
+  }, [onCommandReceipt]);
+  const [caretTrigger, setCaretTrigger] = useState<CaretTrigger | null>(null);
+  const [caretCoords, setCaretCoords] = useState<CaretCoords | null>(null);
+  const isWork = props.conversationKind === 'work';
+  const isMac = isMacPlatform();
+  const enterShortcut = formatShortcut(['Enter']);
+  const canSend = props.canSend !== false && props.text.trim().length > 0 && (props.attachmentLoading ?? 0) === 0;
+  const showStop = props.running && props.onStop !== undefined && props.text.trim().length === 0;
+  const queuedMessages = props.queuedMessages ?? [];
+  const hasQueuedRail = queuedMessages.length > 0;
+  const toolCreationActive = props.toolCreation?.active === true;
+  const changeToolCreation = (active: boolean): void => {
+    props.toolCreation?.onChange(active);
+    textareaRef.current?.focus();
+  };
   const resize = useCallback((el: HTMLTextAreaElement | null) => {
     if (!el) return
     el.style.height = 'auto'
@@ -253,141 +274,116 @@ export function InputBar(props: InputBarProps): ReactElement {
     if (field && document.activeElement === field) syncCaretSuggestion(field, props.text)
   }, [props.text, syncCaretSuggestion])
 
-  const insertFileMention = useCallback(
-    (relativePath: string, trigger: CaretTrigger): void => {
-      const formatted = `@${relativePath} `
-      const nextText = `${props.text.slice(0, trigger.start)}${formatted}${props.text.slice(trigger.end)}`
-      const nextCaret = trigger.start + formatted.length
-      props.onTextChange(nextText)
-      setCaretTrigger(null)
-      requestAnimationFrame(() => {
-        const input = textareaRef.current
-        if (!input) return
-        input.focus()
-        input.setSelectionRange(nextCaret, nextCaret)
-      })
-    },
-    [props],
-  )
+  const insertFileMention = useCallback((relativePath: string, trigger: CaretTrigger): void => {
+    const formatted = `@${relativePath} `;
+    const nextText = `${props.text.slice(0, trigger.start)}${formatted}${props.text.slice(trigger.end)}`;
+    const nextCaret = trigger.start + formatted.length;
+    props.onTextChange(nextText);
+    setCaretTrigger(null);
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(nextCaret, nextCaret);
+    });
+  }, [props]);
+  const showCommandHelp = useCallback((): void => {
+    props.onTextChange('/');
+    setCaretTrigger(null);
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(1, 1);
+      syncCaretSuggestion(input, '/');
+    });
+  }, [props, syncCaretSuggestion]);
 
-  const slashCommands = useMemo<readonly SlashSuggestion[]>(
-    () => [
-      {
-        id: 'goal',
-        command: '/goal',
-        label: '开启持久化目标',
-        description: '设定连续推进的长期目标 (/goal)',
-        enabled: Boolean(props.onGoalAction),
-        reason: '当前模式暂不支持目标',
-        insertText: '/goal ',
-      },
-      {
-        id: 'plan',
-        command: '/plan',
-        label: '切换到计划模式',
-        description: '先梳理方案，再执行修改',
-        enabled: true,
-        run: () => {
-          if (isWork) props.onTopModeChange?.('code')
-          props.onCodeModeChange('plan')
-        },
-      },
-      {
-        id: 'agent',
-        command: '/agent',
-        label: '切换到执行模式',
-        description: '自主读写文件并运行命令',
-        enabled: true,
-        run: () => {
-          if (isWork) props.onTopModeChange?.('code')
-          props.onCodeModeChange('agent')
-        },
-      },
-      {
-        id: 'chat',
-        command: '/chat',
-        label: '切换到对话模式',
-        description: '仅讨论思路，不修改文件',
-        enabled: true,
-        run: () => {
-          if (isWork) props.onTopModeChange?.('code')
-          props.onCodeModeChange('chat')
-        },
-      },
-      {
-        id: 'compact',
-        command: '/compact',
-        label: '压缩上下文',
-        description: '整理当前会话上下文窗口',
-        enabled: !props.running && props.compactAvailable !== false,
-        reason: props.running ? '任务运行中暂不可压缩' : '当前无活跃对话进程可压缩',
-        run: () => props.onCompact(),
-      },
-      {
-        id: 'work',
-        command: '/work',
-        label: '切换到 Work 模式',
-        description: '进入文档、表格与成果工作台',
-        enabled: Boolean(props.onTopModeChange),
-        reason: '当前未接入模式切换',
-        run: () => props.onTopModeChange?.('work'),
-      },
-      {
-        id: 'code',
-        command: '/code',
-        label: '切换到 Code 模式',
-        description: '进入代码编辑与终端工作台',
-        enabled: Boolean(props.onTopModeChange),
-        reason: '当前未接入模式切换',
-        run: () => props.onTopModeChange?.('code'),
-      },
-    ],
-    [isWork, props],
-  )
-
-  const selectSlash = useCallback(
-    (item: SlashSuggestion, trigger: CaretTrigger, openGoal?: () => void): void => {
-      setCaretTrigger(null)
-      if (item.id === 'goal' && openGoal) {
-        const cleaned =
-          `${props.text.slice(0, trigger.start)}${props.text.slice(trigger.end)}`.trim()
-        props.onTextChange(cleaned)
-        openGoal()
-        return
-      }
-      if (item.run) {
-        const cleaned = `${props.text.slice(0, trigger.start)}${props.text.slice(trigger.end)}`
-        props.onTextChange(cleaned)
-        item.run()
-        return
-      }
-      const replacement = item.insertText ?? `${item.command} `
-      const nextText = `${props.text.slice(0, trigger.start)}${replacement}${props.text.slice(trigger.end)}`
-      const nextCaret = trigger.start + replacement.length
-      props.onTextChange(nextText)
-      requestAnimationFrame(() => {
-        const input = textareaRef.current
-        if (!input) return
-        input.focus()
-        input.setSelectionRange(nextCaret, nextCaret)
-      })
+  const slashCommands = useMemo<readonly ComposerCommand[]>(() => buildComposerCommands(
+    {
+      isWork,
+      codeMode: props.codeMode,
+      running: props.running,
+      compactAvailable: props.compactAvailable !== false,
+      goalAllowed: Boolean(props.onGoalAction) && (isWork || props.codeMode === 'agent'),
+      model: props.model,
+      ...(props.poolModel !== undefined ? { poolModel: props.poolModel } : {}),
+      ...(props.workspace !== undefined ? { workspace: props.workspace } : {}),
+      contextUsed: props.contextUsed,
+      contextWindow: props.contextWindow,
+      permissionLevel: props.permissionLevel,
+      permissionSource: props.permissionSource,
+      ...(props.permissionPendingNextTurn !== undefined ? { permissionPendingNextTurn: props.permissionPendingNextTurn } : {}),
     },
-    [props],
-  )
+    {
+      openGoal: () => openGoalRef.current?.(),
+      ...(props.onNewSession ? { newSession: props.onNewSession } : {}),
+      ...(props.onSelectPool ? { openModelPicker: () => setModelPickerRequest((value) => value + 1) } : {}),
+      openPermissionPicker: () => setPermissionPickerRequest((value) => value + 1),
+      changePermission: props.onPermissionLevelChange,
+      compact: props.onCompact,
+      setCodeMode: props.onCodeModeChange,
+      ...(props.onTopModeChange ? { setTopMode: props.onTopModeChange } : {}),
+      ...(props.onOpenSettings ? { openSettings: props.onOpenSettings } : {}),
+      ...(props.onOpenTools ? { openTools: props.onOpenTools } : {}),
+      showHelp: showCommandHelp,
+      record: recordCommand,
+    },
+  ), [isWork, props, recordCommand, showCommandHelp]);
+
+  const selectSlash = useCallback((item: ComposerCommand, trigger: CaretTrigger, openGoal?: () => void): void => {
+    setCaretTrigger(null);
+    if (item.id === 'goal') {
+      if (openGoal) {
+        const cleaned = `${props.text.slice(0, trigger.start)}${props.text.slice(trigger.end)}`.trim();
+        props.onTextChange(cleaned);
+        openGoal();
+      }
+      return;
+    }
+    if (item.id === 'help') {
+      showCommandHelp();
+      return;
+    }
+    const cleaned = `${props.text.slice(0, trigger.start)}${props.text.slice(trigger.end)}`;
+    props.onTextChange(cleaned);
+    item.run('');
+  }, [props, showCommandHelp]);
 
   const send = (openGoal?: () => void): void => {
-    if (!canSend) return
-    setCaretTrigger(null)
-    if (openGoal && /^\/goal(?:\s|$)/.test(props.text.trim())) {
-      openGoal()
-      return
+    if (!canSend) return;
+    setCaretTrigger(null);
+    const parsed = parseComposerCommand(props.text);
+    const command = parsed ? findComposerCommand(slashCommands, parsed.token) : undefined;
+    if (command) {
+      if (!command.enabled) {
+        props.onTextChange('');
+        recordCommand({
+          command: command.command,
+          ...(parsed?.arg ? { argument: parsed.arg } : {}),
+          label: command.menuLabel ?? command.label,
+          summary: '当前不可用',
+          hint: command.reason ?? '请稍后再试',
+          status: 'error',
+        });
+        return;
+      }
+      if (command.id === 'goal') {
+        if (openGoal) { openGoal(); return; }
+        command.run('');
+        return;
+      }
+      props.onTextChange('');
+      command.run(parsed?.arg ?? '');
+      return;
     }
-    props.onSend(props.text.trim())
-  }
-  const submit = (event: FormEvent, openGoal?: () => void): void => {
-    event.preventDefault()
-    send(openGoal)
-  }
+    if (toolCreationActive && props.viewState !== 'awaiting_input') {
+      props.onSend(props.text.trim(), 'tool-creation');
+    } else {
+      props.onSend(props.text.trim());
+    }
+  };
+  const submit = (event: FormEvent, openGoal?: () => void): void => { event.preventDefault(); send(openGoal); };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>, openGoal?: () => void): void => {
     if (caretKeyHandlerRef.current?.(event)) return
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
@@ -447,48 +443,27 @@ export function InputBar(props: InputBarProps): ReactElement {
         />
       )}
     </div>
-  )
-  const modelControl = props.onSelectPool && (
-    <ModelSelector
-      configuredModel={props.configuredModel ?? ''}
-      poolModel={props.poolModel ?? ''}
-      savedProfiles={props.savedProfiles}
-      activeProfileId={props.activeProfileId ?? ''}
-      onSelectConfigured={props.onSelectConfigured ?? (() => undefined)}
-      onSelectPool={props.onSelectPool}
-      onSelectProfile={props.onSelectProfile}
+  );
+  const modelControl = props.onSelectPool && <ModelSelector configuredModel={props.configuredModel ?? ''} poolModel={props.poolModel ?? ''}
+    savedProfiles={props.savedProfiles} activeProfileId={props.activeProfileId ?? ''} onSelectConfigured={props.onSelectConfigured ?? (() => undefined)}
+    onSelectPool={props.onSelectPool} onSelectProfile={props.onSelectProfile} runOptions={props.modelOptions}
+    openRequest={modelPickerRequest} />;
+  const permissionControl = <PermissionLevelPicker level={props.permissionLevel} source={props.permissionSource} pendingNextTurn={props.permissionPendingNextTurn} onChange={props.onPermissionLevelChange} openRequest={permissionPickerRequest} />;
+  const workspaceLabel = <WorkspacePicker workspace={props.workspace} />;
+  const compacting = activeCompactionNotice(props.messages, props.running) !== undefined;
+  const showContext = props.contextUsed > 0 || props.contextUnknown || compacting;
+  const moreControl = (props.learning || props.onLearningDirectiveChange || (isWork && props.onOpenCognition)) && <button type="button" className="input-bar__more" title="学习与协作选项" aria-label="学习与协作选项" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}><MoreHorizontal size={16} /></button>;
+  const composer = (openGoal?: () => void): ReactElement => {
+    openGoalRef.current = openGoal;
+    return <>
+    <QueuedMessageRail
+      items={queuedMessages}
+      paused={props.queuePaused === true}
+      onSendNow={props.onSendQueuedNow}
+      onDelete={props.onDeleteQueued}
+      onResume={props.onResumeQueue}
     />
-  )
-  const permissionControl = (
-    <PermissionLevelPicker
-      level={props.permissionLevel}
-      source={props.permissionSource}
-      pendingNextTurn={props.permissionPendingNextTurn}
-      onChange={props.onPermissionLevelChange}
-    />
-  )
-  const workspaceLabel = <WorkspacePicker workspace={props.workspace} />
-  const compacting = activeCompactionNotice(props.messages, props.running) !== undefined
-  const showContext = props.contextUsed > 0 || props.contextUnknown || compacting
-  const moreControl = (props.learning ||
-    props.onLearningDirectiveChange ||
-    (isWork && props.onOpenCognition)) && (
-    <button
-      type="button"
-      className="input-bar__more"
-      title="学习与协作选项"
-      aria-label="学习与协作选项"
-      aria-expanded={detailsOpen}
-      onClick={() => setDetailsOpen((open) => !open)}
-    >
-      <MoreHorizontal size={16} />
-    </button>
-  )
-  const composer = (openGoal?: () => void): ReactElement => (
-    <form
-      className={`input-bar${isWork ? ' input-bar--work' : ''}${props.isDragging ? ' input-bar--dragging' : ''}`}
-      onSubmit={(event) => submit(event, openGoal)}
-    >
+    <form className={`input-bar${isWork ? ' input-bar--work' : ''}${props.isDragging ? ' input-bar--dragging' : ''}`} onSubmit={event => submit(event, openGoal)}>
       <CaretSuggestions
         trigger={caretTrigger}
         coords={caretCoords}
@@ -522,58 +497,26 @@ export function InputBar(props: InputBarProps): ReactElement {
             syncCaretSuggestion(event.currentTarget, event.currentTarget.value)
           }
         }}
-        onKeyDown={(event) => keyDown(event, openGoal)}
-        onPaste={paste}
-        placeholder={
-          props.viewState === 'awaiting_input'
-            ? '直接回复，任务会从这里继续…'
-            : props.running
-              ? isMac
-                ? `输入调整方向，${enterShortcut} 发送后续消息…`
-                : '输入调整方向，Enter 发送后续消息…'
-              : isWork
-                ? '描述你想完成的工作，或添加资料…'
-                : CODE_PLACEHOLDER[props.codeMode]
-        }
-        rows={1}
-        spellCheck={false}
-        autoComplete="off"
-        aria-label="Message"
-      />
-      <AttachmentList
-        attachments={props.attachments}
-        onRemove={props.onRemoveAttachment}
-        loading={props.attachmentLoading}
-        failed={props.failed}
-        onDismissFailed={props.onDismissFailed}
-        onRetryFailed={props.onRetryFailed}
-      />
+        onKeyDown={event => keyDown(event, openGoal)} onPaste={paste}
+        placeholder={props.viewState === 'awaiting_input' ? '直接回复，任务会从这里继续…'
+          : props.running ? (isMac ? `输入调整方向，${enterShortcut} 发送后续消息…` : '输入调整方向，Enter 发送后续消息…')
+          : toolCreationActive ? '说说你想让工具解决什么问题…'
+          : isWork ? '描述你想完成的工作，或添加资料…' : CODE_PLACEHOLDER[props.codeMode]}
+        rows={1} spellCheck={false} autoComplete="off" aria-label="Message" />
+      <AttachmentList attachments={props.attachments} onRemove={props.onRemoveAttachment}
+        loading={props.attachmentLoading} failed={props.failed} onDismissFailed={props.onDismissFailed} onRetryFailed={props.onRetryFailed} />
       <div className="input-bar__toolbar">
-        {openGoal ? (
-          <ComposerActions onAdd={props.onAddAttachment} onGoal={openGoal} />
-        ) : (
-          <button
-            type="button"
-            className="input-bar__attach"
-            onClick={props.onAddAttachment}
-            title="添加文件或图片"
-            aria-label="Attach files"
-          >
-            <Plus size={18} />
-          </button>
-        )}
+        {openGoal || props.onOpenTools || props.toolCreation
+          ? <ComposerActions onAdd={props.onAddAttachment} onGoal={openGoal}
+            commands={slashCommands}
+            onCreateTool={props.toolCreation && (() => changeToolCreation(true))} onOpenTools={props.onOpenTools} />
+          : <button type="button" className="input-bar__attach" onClick={props.onAddAttachment} title="添加文件或图片" aria-label="Attach files"><Plus size={18} /></button>}
+        {toolCreationActive && <button type="button" className="input-bar__tool-creation" aria-label="退出创建工具模式"
+          title="退出创建工具模式" onClick={() => changeToolCreation(false)}>
+          <Hammer size={13} aria-hidden="true" /><span>创建工具</span><X size={12} aria-hidden="true" />
+        </button>}
         {isStart ? permissionControl : modeControl}
         {isStart && moreControl}
-        {props.running && (props.queuedCount ?? 0) > 0 && (
-          <span className="input-bar__queued" role="status">
-            {props.queuedCount} 条已排队
-            {props.onInterruptQueued && (
-              <button type="button" onClick={props.onInterruptQueued}>
-                立即打断
-              </button>
-            )}
-          </span>
-        )}
         <div className="input-bar__trailing">
           {modelControl}
           {!showStop && (
@@ -592,95 +535,37 @@ export function InputBar(props: InputBarProps): ReactElement {
         </div>
       </div>
     </form>
-  )
-  return (
-    <div className="input-bar-wrapper" data-layout={layout}>
-      {isStart && (
-        <div className="input-bar__context">
-          {workspaceLabel}
-          {modeControl}
-        </div>
-      )}
-      {props.onGoalAction && (isWork || props.codeMode === 'agent') ? (
-        <GoalControl
-          key={props.messages.find((message) => message.kind === 'goal')?.id ?? 'new-goal'}
-          goal={
-            [...props.messages]
-              .reverse()
-              .find(
-                (message): message is import('./types').GoalMessage =>
-                  message.kind === 'goal' && isGoalSnapshot(message.goal),
-              )?.goal
-          }
-          draft={props.text}
-          running={props.running}
-          onAction={props.onGoalAction}
-        >
-          {(openGoal) => composer(openGoal)}
-        </GoalControl>
-      ) : (
-        composer()
-      )}
-      {(!isStart || (isWork && props.toolProfileId) || showContext) && (
-        <div className="input-bar__actions">
-          {!isStart && (
-            <>
-              {permissionControl}
-              {workspaceLabel}
-            </>
-          )}
-          {isWork && props.toolProfileId && (
-            <ToolProfileChip
-              profileId={props.toolProfileId}
-              onOpenSettings={props.onOpenToolSettings}
-            />
-          )}
-          {!isStart && moreControl}
-          <div className="input-bar__actions-spare" />
-          {!isStart && <span className="input-bar__hint">{`${enterShortcut} 发送`}</span>}
-          {showContext && (
-            <ContextRing
-              used={props.contextUsed}
-              total={props.contextWindow}
-              onCompact={props.onCompact}
-              busy={compacting}
-              unknown={props.contextUnknown}
-              disabled={props.running || props.compactAvailable === false}
-            />
-          )}
-        </div>
-      )}
-      {(props.learning || props.onLearningDirectiveChange || (isWork && props.onOpenCognition)) && (
-        <div
-          className={`disclosure${detailsOpen ? ' disclosure--open' : ''}`}
-          aria-hidden={!detailsOpen}
-          ref={(el) => {
-            if (el) el.inert = !detailsOpen
-          }}
-        >
-          <div className="disclosure__inner">
-            <div className="input-bar__details">
-              {props.learning && <LearningStatusChip {...props.learning} />}
-              {props.onLearningDirectiveChange && (
-                <LearningDirectiveMenu
-                  value={props.learningDirective}
-                  onChange={props.onLearningDirectiveChange}
-                />
-              )}
-              {isWork && props.onOpenCognition && (
-                <button
-                  type="button"
-                  className="input-bar__cognition-entry"
-                  disabled={props.cognitionEnabled === false}
-                  onClick={props.onOpenCognition}
-                >
-                  聊聊你怎么做报告
-                </button>
-              )}
-            </div>
+  </>;
+  };
+  return <div className="input-bar-wrapper" data-layout={layout} data-has-rail={hasQueuedRail ? 'true' : undefined}>
+    {isStart && <div className="input-bar__context">{workspaceLabel}{modeControl}</div>}
+    {props.onGoalAction && (isWork || props.codeMode === 'agent') ? <GoalControl
+      key={props.messages.find(message => message.kind === 'goal')?.id ?? 'new-goal'}
+      goal={[...props.messages].reverse().find((message): message is import('./types').GoalMessage => message.kind === 'goal' && isGoalSnapshot(message.goal))?.goal}
+      draft={props.text} running={props.running} onAction={props.onGoalAction}>{openGoal => composer(openGoal)}</GoalControl> : composer()}
+    {(!isStart || (isWork && props.toolProfileId) || showContext) && <div className="input-bar__actions">
+      {!isStart && <>{permissionControl}{workspaceLabel}</>}
+      {isWork && props.toolProfileId && <ToolProfileChip profileId={props.toolProfileId} onOpenSettings={props.onOpenToolSettings} />}
+      {!isStart && moreControl}
+      <div className="input-bar__actions-spare" />
+      {!isStart && <span className="input-bar__hint">{`${enterShortcut} 发送`}</span>}
+      {showContext && <ContextRing used={props.contextUsed} total={props.contextWindow} onCompact={props.onCompact}
+        busy={compacting} unknown={props.contextUnknown} disabled={props.running || props.compactAvailable === false} />}
+    </div>}
+    {(props.learning || props.onLearningDirectiveChange || (isWork && props.onOpenCognition)) && (
+      <div
+        className={`disclosure${detailsOpen ? ' disclosure--open' : ''}`}
+        aria-hidden={!detailsOpen}
+        ref={(el) => { if (el) el.inert = !detailsOpen; }}
+      >
+        <div className="disclosure__inner">
+          <div className="input-bar__details">
+            {props.learning && <LearningStatusChip {...props.learning} />}
+            {props.onLearningDirectiveChange && <LearningDirectiveMenu value={props.learningDirective} onChange={props.onLearningDirectiveChange} />}
+            {isWork && props.onOpenCognition && <button type="button" className="input-bar__cognition-entry" disabled={props.cognitionEnabled === false} onClick={props.onOpenCognition}>聊聊你怎么做报告</button>}
           </div>
         </div>
-      )}
-    </div>
-  )
+      </div>
+    )}
+  </div>
 }

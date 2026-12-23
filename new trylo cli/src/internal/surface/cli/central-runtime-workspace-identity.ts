@@ -29,21 +29,27 @@ type IdentityFailure = RuntimeFileFailure | "runtime_workspace_root_unavailable"
 export type CentralRuntimeWorkspaceIdentityResult = { readonly ok: true; readonly value: CentralRuntimeWorkspaceIdentity }
   | { readonly ok: false; readonly reason: IdentityFailure; readonly detail?: string };
 
+/** Read the existing policy before a dedicated action opens source data or a model. */
+export function readCentralRuntimeWorkspaceIntent(ctx: CliContext, requestedRoot: string) {
+  if (!absoluteRoot(requestedRoot)) return { ok: false as const, reason: "runtime_workspace_root_unavailable" as const };
+
+  const physicalRoot = physicalPath(ctx, requestedRoot);
+  if (physicalRoot === undefined) return { ok: false as const, reason: "runtime_workspace_root_unavailable" as const };
+
+  const intent = savedIntent(path.resolve(ctx.cwd, tryloHome(ctx.homeDir, ctx.env)), requestedRoot, physicalRoot);
+  return intent.ok ? { ok: true as const, physicalRoot, intent: intent.value } : intent;
+}
+
 /** Reuse witnessed native identities; physical aliases grant read compatibility, never another funding root. */
 export async function resolveCentralRuntimeWorkspaceIdentity(ctx: CliContext, requestedRoot: string,
   options: { readonly allowBudgetLookup: boolean; readonly resumeSessionId?: string }): Promise<CentralRuntimeWorkspaceIdentityResult> {
-  if (!absoluteRoot(requestedRoot)) return { ok: false, reason: "runtime_workspace_root_unavailable" };
+  const original = readCentralRuntimeWorkspaceIntent(ctx, requestedRoot);
+  if (!original.ok) return original;
 
-  const physicalRoot = physicalPath(ctx, requestedRoot);
-  if (physicalRoot === undefined) return { ok: false, reason: "runtime_workspace_root_unavailable" };
-
+  const { physicalRoot, intent: saved } = original;
   const samePhysical = (candidate: string) => absoluteRoot(candidate) && (candidate === requestedRoot
     || ctx.realPath !== undefined && physicalPath(ctx, candidate) === physicalRoot);
-  const homeRoot = path.resolve(ctx.cwd, tryloHome(ctx.homeDir, ctx.env));
-  const intent = savedIntent(homeRoot, requestedRoot, physicalRoot);
-  if (!intent.ok) return intent;
 
-  const saved = intent.value;
   if (saved !== undefined && !samePhysical(saved.workspaceRoot)) return { ok: false, reason: "runtime_workspace_root_mismatch" };
 
   const configuration = saved?.configuration;

@@ -127,7 +127,7 @@ export function semanticRecoveryBlock(operationId: string, error: unknown, budge
         ...(error.structureRejection === undefined ? {} : { structureRejection: error.structureRejection }),
         ...(error.citationRejection === undefined ? {} : { citationRejection: error.citationRejection }) } : {}),
     ...(error instanceof CentralDeliberationError && error.delivery === "returned"
-      && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics) && context?.generationRef !== undefined
+      && isCompleteCentralOutputCapacityRejection(error.outputDiagnostics, error.reason) && context?.generationRef !== undefined
       ? { generationRef: context.generationRef } : {}),
     ...(providerRecovery === undefined ? {} : { providerRecovery,
       ...(context?.providerConnectionRef === undefined ? {} : { providerConnectionRef: context.providerConnectionRef }) }) }), sourceRefs: [operationId] };
@@ -213,7 +213,7 @@ function localResourceCondition(record: CentralRuntimeMaterial, budget: CentralB
 
   if (legacyRemote) return { blocked: true, reason: "provider_connection_identity_unavailable" };
 
-  if ("outputDiagnostics" in value && isCompleteCentralOutputCapacityRejection(value.outputDiagnostics)) {
+  if ("outputDiagnostics" in value && "reason" in value && isCompleteCentralOutputCapacityRejection(value.outputDiagnostics, value.reason)) {
     return outputCapacityCondition(record, value, budget, configurationRef, outputCapacity, increasedOperation);
   }
 

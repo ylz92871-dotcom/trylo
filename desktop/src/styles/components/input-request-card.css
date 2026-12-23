@@ -1,119 +1,269 @@
-/* Questions sit above the composer without a card or decorated option rows. */
+/* Pending questions sit directly above the composer as one quiet surface.
+ * Weak-card treatment: near-canvas fill, hairline edge, faint shadow; option
+ * rows stay flat and use the mode accent wash for the chosen state. Code and
+ * Work share this component through ComposerInputRequests. */
 .composer-input-requests {
   flex: 0 0 auto;
   width: calc(100% - 48px);
-  max-width: var(--conversation-width);
-  max-height: min(44vh, 400px);
+  max-width: calc(var(--conversation-width) + 8px);
+  max-height: min(56vh, 620px);
   margin: 0 auto;
-  padding: 8px 16px 0;
+  padding: 2px 4px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.composer-input-requests > .input-request-card + .input-request-card {
+  margin-top: 12px;
+}
 .input-request-card {
+  --irc-surface: color-mix(in srgb, var(--composer-bg, var(--surface-card, var(--bg))) 60%, var(--bg));
+  --irc-edge: color-mix(in srgb, var(--fg) 9%, transparent);
+  --irc-hairline: color-mix(in srgb, var(--fg) 7%, transparent);
+  --irc-row: color-mix(in srgb, var(--fg) 2.5%, transparent);
+  --irc-row-hover: color-mix(in srgb, var(--fg) 5%, transparent);
+  --irc-accent: var(--mode-accent, var(--brand));
+  --irc-accent-wash: color-mix(in srgb, var(--irc-accent) 8%, transparent);
+  --irc-accent-wash-hover: color-mix(in srgb, var(--irc-accent) 11%, transparent);
+  --irc-accent-edge: color-mix(in srgb, var(--irc-accent) 32%, transparent);
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 0;
+  padding: 12px 14px 10px 16px;
+  border: 1px solid var(--irc-edge);
+  border-radius: 14px;
+  background: var(--irc-surface);
+  box-shadow:
+    0 1px 2px rgba(25, 25, 24, 0.025),
+    0 10px 28px -24px rgba(25, 25, 24, 0.3);
   color: var(--fg);
   font: var(--text-sm)/1.6 var(--font-body);
 }
-.composer-input-requests > .input-request-card + .input-request-card {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
+:root[data-theme='dark'] .input-request-card {
+  box-shadow: none;
 }
 .input-request-card__head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
   color: var(--fg-muted);
   font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.input-request-card__head > svg {
+  flex: 0 0 auto;
+}
+.input-request-card__title {
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.input-request-card--resolved .input-request-card__head > svg {
+  color: var(--fg-muted);
+}
+.input-request-card--resolved .input-request-card__title {
+  color: var(--fg-muted);
 }
 .input-request-card__state {
   margin-left: auto;
-  font-size: var(--text-xs);
+  color: var(--ink-mute);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.input-request-card__tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 50%;
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--irc-hairline);
+  border-radius: 5px;
+  background: var(--irc-row);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .input-request-card__questions {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 .input-request-card__question + .input-request-card__question {
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  border-top: 1px solid var(--irc-hairline);
+}
+.input-request-card__question-header {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--irc-hairline);
+  border-radius: 5px;
+  background: var(--irc-row);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
 }
 .input-request-card__question-text {
   margin: 0 0 8px;
   font-size: var(--text-base);
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.5;
+  letter-spacing: -0.1px;
   overflow-wrap: anywhere;
 }
 .input-request-card__options {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
 }
 .input-request-card__option {
+  position: relative;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
-  column-gap: 9px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 10px;
   align-items: start;
-  min-height: 30px;
-  padding: 4px 0;
+  padding: 7px 10px;
+  border: 1px solid var(--irc-hairline);
+  border-radius: 10px;
+  background: var(--irc-row);
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
 }
 .input-request-card__option input {
-  width: 14px;
-  height: 14px;
-  margin: 3px 0 0;
-  accent-color: var(--fg);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.input-request-card__indicator {
+  display: grid;
+  place-items: center;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1.5px solid color-mix(in srgb, var(--fg-muted) 50%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--mode-accent-ink, #fff);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+.input-request-card__option input[type='checkbox'] + .input-request-card__indicator {
+  border-radius: 5px;
+}
+.input-request-card__indicator > svg {
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+.input-request-card__option input[type='radio'] + .input-request-card__indicator::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--irc-accent);
+  transform: scale(0);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.input-request-card__option[data-selected='true'] {
+  border-color: var(--irc-accent-edge);
+  background: var(--irc-accent-wash);
+}
+.input-request-card__option[data-selected='true'] .input-request-card__indicator {
+  border-color: var(--irc-accent);
+}
+.input-request-card__option[data-selected='true'] input[type='radio'] + .input-request-card__indicator::after {
+  transform: scale(1);
+}
+.input-request-card__option[data-selected='true'] input[type='checkbox'] + .input-request-card__indicator {
+  background: var(--irc-accent);
+}
+.input-request-card__option[data-selected='true'] .input-request-card__indicator > svg {
+  opacity: 1;
+  transform: none;
+}
+.input-request-card__option:has(input:enabled):hover {
+  background: var(--irc-row-hover);
+}
+.input-request-card__option[data-selected='true']:has(input:enabled):hover {
+  background: var(--irc-accent-wash-hover);
+}
+.input-request-card__option:has(input:disabled) {
+  cursor: default;
 }
 .input-request-card__option-label {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .input-request-card__option[data-selected='true'] .input-request-card__option-label {
   font-weight: 500;
 }
-.input-request-card__option:has(input:enabled):hover .input-request-card__option-label {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.input-request-card__option:has(input:disabled) {
-  cursor: default;
-}
 .input-request-card__option-desc {
   grid-column: 2;
+  grid-row: 2;
+  margin-top: 1px;
+  color: var(--fg-muted);
   font-size: var(--text-xs);
   line-height: 1.5;
-  color: var(--fg-muted);
   overflow-wrap: anywhere;
 }
 .input-request-card__other {
   display: block;
   width: 100%;
-  min-height: 44px;
+  min-height: 58px;
   margin-top: 6px;
-  padding: 7px 0;
+  padding: 8px 10px;
   resize: vertical;
-  border: 0;
-  border-bottom: 1px solid var(--border-strong);
-  border-radius: 0;
-  background: transparent;
+  border: 1px solid var(--irc-edge);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface-card, var(--bg)));
   color: var(--fg);
-  font: inherit;
+  font: var(--text-sm)/1.6 var(--font-body);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 .input-request-card__other::placeholder {
-  color: var(--fg-muted);
+  color: var(--ink-mute);
+}
+.input-request-card__other:hover:enabled {
+  border-color: color-mix(in srgb, var(--fg) 16%, transparent);
+}
+.input-request-card__other:focus {
+  outline: none;
+  border-color: var(--irc-accent-edge);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--irc-accent) 12%, transparent);
 }
 .input-request-card__other:disabled {
-  opacity: 0.65;
+  opacity: 0.6;
 }
 .input-request-card__error {
   margin: 0;
@@ -123,36 +273,56 @@
 .input-request-card__actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 10px;
 }
 .input-request-card__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 30px;
-  padding: 4px 11px;
+  padding: 5px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   font: 500 var(--text-xs)/1.5 var(--font-body);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.input-request-card__btn--dismiss {
+  margin-left: -8px;
+  padding-inline: 8px;
+  color: var(--fg-muted);
+}
+.input-request-card__btn--dismiss:enabled:hover {
+  background: var(--irc-row-hover);
+  color: var(--fg);
 }
 .input-request-card__btn--submit {
+  padding-inline: 14px;
   background: var(--fg);
   color: var(--bg);
 }
 .input-request-card__btn--submit:enabled:hover {
   background: color-mix(in srgb, var(--fg) 86%, var(--bg));
 }
-.input-request-card__btn--dismiss {
-  color: var(--fg-muted);
-}
-.input-request-card__btn--dismiss:enabled:hover {
-  color: var(--fg);
-}
 .input-request-card__btn:disabled {
-  opacity: 0.4;
   cursor: default;
 }
-.input-request-card :is(button, input, textarea):focus-visible {
-  outline: 2px solid var(--fg-muted);
-  outline-offset: 3px;
+.input-request-card__btn--dismiss:disabled {
+  opacity: 0.45;
+}
+.input-request-card__btn--submit:disabled {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  color: var(--ink-mute);
+}
+.input-request-card button:focus-visible,
+.input-request-card__option:has(input:focus-visible) {
+  outline: 2px solid var(--irc-accent);
+  outline-offset: 2px;
+}
+.input-request-card__other:focus-visible {
+  outline: none;
 }
 .input-request-card__answers {
   display: flex;
@@ -178,9 +348,54 @@
   margin: 0;
   color: var(--fg-muted);
 }
+:root[data-platform='macos'] .input-request-card {
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 0.5px var(--macos-hairline),
+    0 2px 10px rgba(0, 0, 0, 0.04);
+}
+:root[data-platform='macos'][data-theme='dark'] .input-request-card {
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 0.5px var(--macos-hairline);
+}
+:root[data-platform='macos'] .input-request-card button:focus-visible,
+:root[data-platform='macos'] .input-request-card__option:has(input:focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--irc-accent) 30%, transparent);
+}
 @media (max-width: 900px) {
   .composer-input-requests {
-    width: calc(100% - 32px);
-    padding-inline: 10px;
+    width: calc(100% - 24px);
+  }
+}
+@media (forced-colors: active) {
+  .input-request-card,
+  .input-request-card__option,
+  .input-request-card__other {
+    border-color: CanvasText;
+  }
+  .input-request-card__indicator {
+    border-color: CanvasText;
+  }
+  .input-request-card__option[data-selected='true'] .input-request-card__indicator {
+    border-color: Highlight;
+  }
+  .input-request-card__option[data-selected='true'] input[type='checkbox'] + .input-request-card__indicator {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .input-request-card__option[data-selected='true'] input[type='radio'] + .input-request-card__indicator::after {
+    background: Highlight;
+  }
+  .input-request-card__btn--submit {
+    border: 1px solid Highlight;
+  }
+  .input-request-card button:focus-visible,
+  .input-request-card__option:has(input:focus-visible),
+  .input-request-card__other:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
   }
 }

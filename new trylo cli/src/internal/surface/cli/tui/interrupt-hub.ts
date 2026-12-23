@@ -45,6 +45,7 @@ export type InterruptHub = {
    * the caller can carry out the parts that belong to it (clearing the line).
    */
   readonly notify: () => InterruptAction;
+  readonly disarm?: () => void;
 };
 
 export function interruptHubOf(io: TuiIo, ctx: CliContext): InterruptHub {
@@ -74,6 +75,9 @@ export function interruptHubOf(io: TuiIo, ctx: CliContext): InterruptHub {
     exitRequested: false,
     cancelTurn: undefined,
     notify: handle,
+    disarm: () => {
+      hub.machine = reduceInterrupt(hub.machine, { type: "key" }).state;
+    },
   };
 
   if (io.onInterrupt !== undefined) {
@@ -93,6 +97,6 @@ export function interruptHubOf(io: TuiIo, ctx: CliContext): InterruptHub {
  */
 export function cancelNote(status: CliRunStatus): string {
   return status === "cancelled"
-    ? "turn cancelled"
-    : "cancel was requested during the turn; the turn finished before it could be stopped";
+    ? "本轮已取消"
+    : "已请求停止，但本轮已先结束";
 }

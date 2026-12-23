@@ -3,6 +3,9 @@
   z-index: 60;
   width: 232px;
   max-width: calc(100vw - 16px);
+  max-height: min(70vh, 620px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   padding: 5px;
   border-radius: 12px;
@@ -31,5 +34,9 @@
 .composer-actions button:hover, .composer-actions button:focus-visible { background: var(--bg-elevated); }
 .composer-actions button:focus-visible { outline: 2px solid var(--border-strong); outline-offset: -2px; }
 .composer-actions small { color: var(--fg-muted); font-size: 11px; }
+.composer-actions button[aria-checked="true"] { font-weight: 600; }
+.composer-actions button[aria-checked="true"] > svg:not(.composer-actions__check) { color: var(--fg); }
+.composer-actions__check { flex-shrink: 0; color: var(--link); }
+.composer-actions__separator { margin: 4px 5px; border-top: 1px solid var(--border); }
 .composer-actions__hint { margin: 4px 5px 0; padding: 9px 5px 5px; border-top: 1px solid var(--border); color: var(--fg-muted); font-size: 11px; }
 @media (pointer: coarse) { .composer-actions button { min-height: 44px; } }

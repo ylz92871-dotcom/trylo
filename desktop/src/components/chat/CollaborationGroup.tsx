@@ -1,6 +1,7 @@
 import { useId, useState, type ReactElement } from 'react';
 import { Check, ChevronDown, ChevronRight, CircleAlert, Clock3, Layers3, LoaderCircle, Square } from 'lucide-react';
 import type { SubagentMessage } from './types';
+import { currentMemberRound } from './member-transcript';
 import { AgentAvatar } from './AgentAvatar';
 import '../../styles/components/collaboration-group.css';
 
@@ -11,15 +12,19 @@ export function agentLabel(agent: SubagentMessage): string {
   return names[agent.agentType] ?? agent.agentType;
 }
 
+function hasAnswered(agent: SubagentMessage): boolean {
+  return agent.status === 'waiting' && currentMemberRound(agent)?.result !== undefined;
+}
+
 export function agentStatus(agent: SubagentMessage): string {
   if (agent.parked && agent.status === 'done') return '已答复 · 已释放名额';
-  if (agent.status === 'waiting' && agent.result !== undefined) return '已答复';
+  if (hasAnswered(agent)) return '已答复';
   return { running: '进行中', waiting: '等待中', done: '已完成', failed: '未完成', cancelled: '已停止' }[agent.status];
 }
 
 export function AgentStatusIcon({ agent }: { agent: SubagentMessage }): ReactElement {
   const Icon = agent.status === 'running' ? LoaderCircle : agent.status === 'done'
-    || (agent.status === 'waiting' && agent.result !== undefined) ? Check
+    || hasAnswered(agent) ? Check
     : agent.status === 'failed' ? CircleAlert : agent.status === 'cancelled' ? Square : Clock3;
   return <Icon size={15} aria-hidden="true" className={`collaboration__status-icon collaboration__status-icon--${agent.status}`} />;
 }

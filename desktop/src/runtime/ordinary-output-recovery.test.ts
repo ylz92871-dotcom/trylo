@@ -11,7 +11,9 @@ import { applyRecoveredChatEvents } from './recovered-chat-events'
 import {
   disposeRestoredConversationObservers,
   watchRestoredConversation,
+  type RestoredConversationRuntime,
 } from './watch-restored-conversation'
+import { IncompleteTeamOutputError } from './recovered-team-output'
 import {
   persistedConversationRecoveryRun,
   selectConversationOutput,
@@ -337,6 +339,30 @@ it('keeps an uncertain read recoverable and does not release the original live r
   expect(native.stop).not.toHaveBeenCalled()
 })
 
+it('reattaches to the retained tail of a long live turn after the renderer reloads', async () => {
+  native.readOutput.mockResolvedValue(
+    page({
+      gap: true,
+      records: [
+        line(9001, { type: 'message_start' }),
+        line(9002, { type: 'message_delta', text: 'tail output' }),
+        line(9003, { type: 'message_end' }),
+      ],
+      nextSequence: 9003,
+    }),
+  )
+  const fixture = observe()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fixture.errors).toEqual([])
+  expect(fixture.supervisor.getViewState('workspace', 'chat')).toMatchObject({
+    running: true,
+    activeProcessId: process.id,
+  })
+  expect(fixture.messages()).toContainEqual(
+    expect.objectContaining({ kind: 'text', role: 'assistant', text: 'tail output' }),
+  )
+})
+
 it('releases a live output-gap hold after a proven natural exit without inventing a completed result', async () => {
   native.readOutput.mockResolvedValue(page({ gap: true }))
   const fixture = observe()
@@ -573,4 +599,64 @@ it('a persisted result run id disambiguates completed compact and task roots sha
   ).toThrow('多个执行记录')
   expect(native.spawn).not.toHaveBeenCalled()
   expect(native.stop).not.toHaveBeenCalled()
+})
+
+it('defers a confirmed-exit gap notice so a finalizing settled result can clear it', async () => {
+  const recover = vi
+    .fn()
+    .mockRejectedValueOnce(new IncompleteTeamOutputError(true))
+    .mockResolvedValueOnce(null)
+  const runtime: RestoredConversationRuntime = {
+    subscribe: () => () => {},
+    hasLocalOwner: () => false,
+    hasRecoveredOwner: () => false,
+    hasRecoveredConversationOwner: () => false,
+    recoverConversationOutput: recover,
+    inspectRestoredOwner: vi.fn(async () => 'absent' as const),
+  }
+  const errors: unknown[] = []
+  const ready = vi.fn()
+  const stop = watchRestoredConversation({
+    projectKey: 'workspace',
+    conversationId: 'chat',
+    runtime,
+    turnIds: () => ['turn'],
+    onRecovered: () => undefined,
+    onError: (error) => errors.push(error),
+    onReady: ready,
+  })
+  detaches.push(stop)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(errors).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(errors).toHaveLength(0)
+  expect(ready).toHaveBeenCalledOnce()
+})
+
+it('reports a confirmed-exit gap once the next observation still fails', async () => {
+  const recover = vi.fn().mockRejectedValue(new IncompleteTeamOutputError(true))
+  const runtime: RestoredConversationRuntime = {
+    subscribe: () => () => {},
+    hasLocalOwner: () => false,
+    hasRecoveredOwner: () => false,
+    hasRecoveredConversationOwner: () => false,
+    recoverConversationOutput: recover,
+    inspectRestoredOwner: vi.fn(async () => 'absent' as const),
+  }
+  const errors: unknown[] = []
+  const stop = watchRestoredConversation({
+    projectKey: 'workspace',
+    conversationId: 'chat',
+    runtime,
+    turnIds: () => ['turn'],
+    onRecovered: () => undefined,
+    onError: (error) => errors.push(error),
+  })
+  detaches.push(stop)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(errors).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(errors).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(errors).toHaveLength(1)
 })

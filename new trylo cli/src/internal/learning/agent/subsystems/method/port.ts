@@ -41,6 +41,8 @@ export type MethodBeatReport = {
 /** 一次请求要注入什么，由执行侧提问。 */
 export type MethodRequest = {
   readonly availableChars?: number;
+  /** A reserved report asks only for feedback on already associated executions. */
+  readonly feedbackOnly?: true;
   readonly previousExecutionSpan?: import("./domain/execution-trace.js").MethodExecutionSpan;
   readonly requestBoundarySequence?: number;
   /** Bounded, ephemeral current-task text for ranking applicability cues. */
@@ -317,6 +319,7 @@ export type SlotMessageInput = {
   readonly fielded: ReadonlyArray<FieldedHint>;
   /** 本拍是否带学习意图。 */
   readonly intent: boolean;
+  readonly feedbackOnly?: true;
   readonly vocabulary: LabelVocabulary;
 };
 

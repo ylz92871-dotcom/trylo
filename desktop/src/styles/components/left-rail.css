@@ -1417,7 +1417,9 @@
   }
 }
 
-/* An open arc remains visibly asymmetric at this size; a near-uniform ring does not. */
+/* The ring geometry lives in spinner.css; the row only sizes it to sit
+   optically level with the 13.5px title. Its accent follows the active
+   mode, matching the selected-row indicator bar. */
 .session-row__running {
   display: inline-flex;
   align-items: center;
@@ -1426,12 +1428,8 @@
 }
 
 .session-row__running .spinner {
-  width: 13px;
-  height: 13px;
-  border-width: 1.75px;
-  border-color: transparent;
-  border-top-color: var(--brand);
-  border-right-color: var(--brand);
+  width: 14px;
+  height: 14px;
 }
 
 .session-row__running-label {

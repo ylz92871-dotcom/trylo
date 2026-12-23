@@ -12,11 +12,16 @@ function index(skills: string) {
     + `<available_skills>\n${skills}\n</available_skills>\nOnly proceed without loading a skill if none are relevant.`;
 }
 
-test("normal context retains upstream discovery instructions and metadata while addressing mounted tools", () => {
+test("normal discovery obeys explicit instructions and does not require weak matches", () => {
   const metadata = "  code:\n    - release: Use skill_view(name) to inspect release material.";
   const prompt = normalContextPrompt(index(metadata), profile);
 
-  assert.match(prompt, /MUST load relevant skills with mcp__test-hermes__skill_view\(name\)/);
+  assert.doesNotMatch(prompt, /MUST load|mandatory|Only proceed without loading/);
+  assert.match(prompt, /mcp__test-hermes__skill_view\(name\)/);
+  assert.match(prompt, /Current task instructions take precedence/);
+  assert.match(prompt, /user forbids/i);
+  assert.match(prompt, /current override/i);
+  assert.match(prompt, /past success/i);
   assert.ok(prompt.includes(metadata), "metadata belongs to Hermes and must not be rewritten");
   assert.doesNotMatch(prompt, /fix it with skill_manage/);
   assert.match(prompt, /skill learning subsystem can propose a revision/);

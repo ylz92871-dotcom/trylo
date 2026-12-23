@@ -7,3 +7,4 @@ export * from "./build.js";
 export * from "./instantiate.js";
 export * from "./dispatch.js";
 export * from "./authorization.js";
+export * from "./builtin.js";

@@ -120,6 +120,10 @@ export class AgentRoundObservation {
       && (this.terminal !== undefined || (this.channel.open && this.report !== undefined && this.report.rounds >= this.requestedRound));
   }
 
+  get phase(): "terminal" | "awaiting_input" | "working" {
+    return this.terminal !== undefined ? "terminal" : this.isReady() ? "awaiting_input" : "working";
+  }
+
   currentBudget(budget?: SubagentBudgetSnapshot): SubagentBudgetSnapshot | undefined {
     const current = budget ?? this.terminal?.budget;
     return current === undefined ? this.priorBudget : accumulatedBudget(current, this.priorBudget);
@@ -148,7 +152,7 @@ export class AgentRoundObservation {
       : this.terminal.output?.output ?? (currentCheckpoint ? extractLatestAssistantText(this.transcript) : "");
 
     return {
-      phase: this.terminal !== undefined ? "terminal" : this.isReady() ? "awaiting_input" : "working",
+      phase: this.phase,
       round: this.terminal === undefined ? report?.rounds ?? 0 : this.activeRound,
       status,
       output: this.answerCursor > cursor || after !== undefined && this.answerCursor <= after ? "" : output,

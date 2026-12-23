@@ -87,11 +87,87 @@ class NativeBudgetContract(unittest.TestCase):
             self.assertIn(f"procedure-{index:03d}", hidden["prompt"])
             self.assertIn(f"procedure-{index:03d}", compact["prompt"])
 
+    def test_reviewed_pause_and_exact_version_feedback_only_affect_recommendations(self) -> None:
+        directory = self.home / "skills" / "conditioned-method"
+        directory.mkdir()
+        path = directory / "SKILL.md"
+        text = "---\nname: conditioned-method\ndescription: Carry forward the unit.\n---\n\nUse declared units.\n"
+        path.write_text(text, encoding="utf-8")
+        digest = hashlib.sha256(json.dumps(text, ensure_ascii=False).encode("utf-8")).hexdigest()
+        feedback = [{"name": directory.name, "instructionHash": digest}]
+
+        def index(maximum=500_000):
+            return BRIDGE.dispatch({"op": "context", "withheld": feedback, "maxPromptChars": maximum}, self.upstream)["prompt"]
+
+        self.assertNotIn(directory.name, index())
+        self.assertNotIn(directory.name, index(7500))
+        self.assertIn("procedure-012", index())
+        self.assertIn(directory.name, BRIDGE.dispatch({"op": "context"}, self.upstream)["prompt"])
+        path.write_text(text + "Check the unit first.", encoding="utf-8")
+        self.assertIn(directory.name, index(), "the old hash must not block reviewed revisions")
+        path.write_text(text.replace("description:", "disable-model-invocation: true\ndescription:"), encoding="utf-8")
+        self.assertNotIn(directory.name, BRIDGE.dispatch({"op": "context"}, self.upstream)["prompt"])
+        self.assertNotIn(directory.name, index(7500))
+
     def test_budget_and_javascript_character_contracts_are_explicit(self) -> None:
         self.assertEqual(BRIDGE._prompt_chars("a😀中"), 4)
         for value in (True, 0, -1, 1.5, "4000"):
             result = BRIDGE.dispatch({"op": "context", "maxPromptChars": value}, self.upstream)
             self.assertFalse(result["success"])
+
+    def test_only_current_visible_versions_keep_their_evidence_and_compact_conditions(self) -> None:
+        directory = self.home / "skills" / "verified-branch"
+        directory.mkdir()
+        path = directory / "SKILL.md"
+        body = "---\nname: verified-branch\ndescription: Keep aliases for named exports only.\n---\n\nCheck exports.\n"
+        path.write_text(body, encoding="utf-8")
+        digest = hashlib.sha256(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()
+        version = {"name": directory.name, "instructionHash": digest}
+
+        def context(**flags):
+            return BRIDGE.dispatch({"op": "context", **flags}, self.upstream)["prompt"]
+
+        try:
+            self.assertNotIn("past check", context())
+            self.assertIn("past check", context(passed=[version]))
+            self.assertIn("past step failure", context(caution=[version]))
+            compact = context(passed=[version], maxPromptChars=7500)
+            self.assertIn("past check", compact)
+            self.assertIn("Keep aliases for named exports only.", compact)
+            self.assertIn("procedure-089", compact)
+            self.assertLessEqual(BRIDGE._prompt_chars(compact), 7500)
+            self.assertNotIn("verified-branch", context(passed=[version], withheld=[version]))
+            self.assertNotIn("past check", context())
+            path.write_text(body + "Revised.\n", encoding="utf-8")
+            self.assertNotIn("past check", context(passed=[version]))
+            self.assertIn("verified-branch", context(passed=[version]))
+        finally:
+            path.unlink()
+            directory.rmdir()
+
+    def test_one_remaining_hint_carries_the_failure_before_a_positive_tie_break(self) -> None:
+        prompt = "<available_skills>\n    - alpha: early\n    - omega: late\n</available_skills>"
+        passed = {"alpha": ("a", "early", "past check: pass or improvement")}
+        caution = {"omega": ("b", "late", "past step failure")}
+        both = {**passed, **caution}
+        single = BRIDGE._with_prior_results(prompt, prompt, passed, passed, None)
+        result = BRIDGE._with_prior_results(prompt, prompt, both, both, BRIDGE._prompt_chars(single))
+        self.assertIn("past step failure — omega", result)
+        self.assertNotIn("past check", result)
+        self.assertIn("    - alpha: early\n    - omega: late", result)
+        self.assertLessEqual(BRIDGE._prompt_chars(result), BRIDGE._prompt_chars(single))
+
+    def test_environment_rejection_never_leaks_evidence_or_conditions(self) -> None:
+        path = self.home / "skills" / "environment-gated" / "SKILL.md"
+        digest = hashlib.sha256(json.dumps(path.read_text(encoding="utf-8"), ensure_ascii=False).encode("utf-8")).hexdigest()
+        request = {"op": "context", "passed": [{"name": path.parent.name, "instructionHash": digest}], "maxPromptChars": 7500}
+        with patch("agent.skill_utils._detect_environment", return_value=True):
+            self.assertIn("past check", BRIDGE.dispatch(request, self.upstream)["prompt"])
+        with patch("agent.skill_utils._detect_environment", return_value=False):
+            hidden = BRIDGE.dispatch(request, self.upstream)["prompt"]
+            self.assertNotIn("past check", hidden)
+            self.assertNotIn("environment-gated", hidden)
+            self.assertNotIn("Docker environment", hidden)
 
 
 class NativeToolVisibilityContract(unittest.TestCase):
@@ -134,6 +210,47 @@ class NativeToolVisibilityContract(unittest.TestCase):
         result = BRIDGE.dispatch({"op": "context", "maxPromptChars": 500_000, **visibility}, self.upstream)
         self.assertTrue(result.get("success"), result)
         return result["prompt"]
+
+    def test_hidden_duplicate_never_lends_a_same_name_view_a_positive_result(self) -> None:
+        name = "visible-always"
+        path = self.home / "skills" / name / "SKILL.md"
+        copy = self.home / "skills" / "duplicate" / "SKILL.md"
+        copy.parent.mkdir()
+        original = path.read_text(encoding="utf-8")
+        other = original + "Only for a different environment.\n"
+        copy.write_text(other, encoding="utf-8")
+
+        def version(text):
+            return {"name": name, "instructionHash": hashlib.sha256(json.dumps(text, ensure_ascii=False).encode("utf-8")).hexdigest()}
+
+        try:
+            for passed, failed in [(original, other), (other, original)]:
+                prompt = self.context(passed=[version(passed)], withheld=[version(failed)])
+                self.assertIn("    - visible-always:", prompt)
+                self.assertNotIn("past check", prompt)
+        finally:
+            copy.unlink()
+            copy.parent.rmdir()
+
+    def test_second_scan_cannot_restore_a_now_hidden_skill_by_substring(self) -> None:
+        from agent import prompt_builder
+
+        path = self.home / "skills" / "visible-always" / "SKILL.md"
+        digest = hashlib.sha256(json.dumps(path.read_text(encoding="utf-8"), ensure_ascii=False).encode("utf-8")).hexdigest()
+        request = {"op": "context", "passed": [{"name": path.parent.name, "instructionHash": digest}], "maxPromptChars": 1500}
+        render = prompt_builder.build_skills_system_prompt
+
+        def changed_visibility(**options):
+            actual = render(**options)
+            if "compact_categories" not in options:
+                return actual + " " * 2000
+            return "<available_skills>\n  category [names only]: visible-always-other\n</available_skills>"
+
+        with patch.object(prompt_builder, "build_skills_system_prompt", side_effect=changed_visibility):
+            result = BRIDGE.dispatch(request, self.upstream)["prompt"]
+        self.assertIn("visible-always-other", result)
+        self.assertNotIn("past check", result)
+        self.assertNotIn("Inspect native visibility conditions", result)
 
     def test_none_is_unfiltered_but_explicit_empty_sets_apply_native_conditions(self) -> None:
         unfiltered = self.context()

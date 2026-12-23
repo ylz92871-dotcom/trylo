@@ -2,6 +2,7 @@ import type { WorkflowLearningRequest, WorkflowLearningResult, WorkflowTrace } f
 import { workflowConditionKey } from "./family.js";
 import { effectiveWorkflowTraces, traceHasFailure } from "./trace-statistics.js";
 import { isDeepStrictEqual } from "node:util";
+import { alternateOrderKey, applicableCorrection, corroboratingTrace, indexOrderFailures, supportsOrder } from "./trace-candidates.js";
 import { nodesFromTrace, workflowPathKey } from "./trace-paths.js";
 
 export function workflowBudgetUsage(request: WorkflowLearningRequest) {
@@ -12,6 +13,38 @@ export function workflowBudgetUsage(request: WorkflowLearningRequest) {
 export function workflowBudgetFits(request: WorkflowLearningRequest): boolean {
   const usage = workflowBudgetUsage(request);
   return usage.episodes <= request.budget.maxEpisodes && usage.steps <= request.budget.maxSteps && usage.estimatedTokens <= request.budget.maxTokens;
+}
+
+/** Prefer a direct witness of the parent's order. A different schedule
+ * may corroborate that witness but cannot stand in for it on its own. */
+function retainedSuccesses(latest: readonly WorkflowTrace[], supported: ReadonlySet<string>, request: WorkflowLearningRequest,
+  counterexamples: Map<string, string>) {
+  const correction = applicableCorrection(request, latest[0]?.conditions ?? {});
+  const failureFor = correction === undefined ? undefined : indexOrderFailures(latest);
+  const successes = latest.filter(trace => trace.outcome === "success").map(trace => {
+    const nodes = nodesFromTrace(trace);
+    const key = workflowPathKey(nodes);
+    const current = supportsOrder({ key, nodes, traces: [] }, correction);
+    const failure = current ? failureFor?.(nodes) : undefined;
+    if (failure !== undefined) counterexamples.set(trace.traceId, failure);
+    return { trace, nodes, key, admissible: current && failure === undefined };
+  });
+  if (successes.length === 0) return [];
+
+  const paths = new Set(successes.filter(item => supported.has(item.trace.traceId)).map(item => item.key));
+  const parent = successes.find(item => paths.has(item.key));
+  if (parent === undefined) return [successes[0]!.trace];
+
+  if (!parent.admissible) return [parent.trace];
+
+  const coverage = alternateOrderKey(parent.trace, parent.nodes);
+  const peers = successes.filter(item => item.key === parent.key
+    || coverage !== undefined && item.admissible && alternateOrderKey(item.trace, item.nodes) === coverage);
+  if (peers.length === successes.length) return [parent.trace];
+
+  // Only a competing topology makes one vs repeated support decisive.
+  const witness = corroboratingTrace(parent.trace, peers.map(item => item.trace));
+  return witness === undefined ? [parent.trace] : [parent.trace, witness];
 }
 
 /** Select this round's evidence, preserving new nominations and every known
@@ -39,8 +72,6 @@ export function windowWorkflowHistory(input: {
 
   const mandatory = new Set(request.traces.map(trace => trace.traceId));
   const supported = new Set(input.supportedTraceIds ?? []);
-  const supportedPaths = new Set(input.history.filter(trace => supported.has(trace.traceId))
-    .map(trace => workflowPathKey(nodesFromTrace(trace))));
   const groups = new Map<string, WorkflowTrace[]>();
 
   for (const trace of effectiveWorkflowTraces(source)) {
@@ -48,16 +79,21 @@ export function windowWorkflowHistory(input: {
     groups.set(key, [...(groups.get(key) ?? []), trace]);
   }
 
+  const counterexamples = new Map<string, string>();
   for (const traces of groups.values()) {
     const latest = [...traces].reverse();
-    const success = latest.find(trace => trace.outcome === "success" && supportedPaths.has(workflowPathKey(nodesFromTrace(trace))))
-      ?? latest.find(trace => trace.outcome === "success");
-    const failure = [...traces].reverse().find(traceHasFailure);
-    if (success !== undefined) mandatory.add(success.traceId);
+    for (const success of retainedSuccesses(latest, supported, request, counterexamples)) mandatory.add(success.traceId);
+    const failure = latest.find(traceHasFailure);
     if (failure !== undefined) mandatory.add(failure.traceId);
   }
 
+  // Keep corrected successes and the failure that defeats their support
+  // together, even when a newer unrelated failure occupies the usual slot.
   const selected = new Set(mandatory);
+  for (const id of mandatory) {
+    const failure = counterexamples.get(id);
+    if (failure !== undefined) selected.add(failure);
+  }
 
   function build(): WorkflowLearningRequest {
     const retained = source.filter(trace => selected.has(trace.traceId));
@@ -78,8 +114,11 @@ export function windowWorkflowHistory(input: {
     if (selected.has(trace.traceId)) continue;
     if (selected.size >= request.budget.maxEpisodes || optionalAttempts >= request.budget.maxEpisodes) break;
     optionalAttempts += 1;
+    const failure = counterexamples.get(trace.traceId);
+    if (failure !== undefined) selected.add(failure);
     selected.add(trace.traceId);
     if (!workflowBudgetFits(build())) selected.delete(trace.traceId);
+    if (failure !== undefined && !workflowBudgetFits(build())) selected.delete(failure);
   }
 
   return { ok: true, value: build() };

@@ -18,9 +18,10 @@ function fixture(frozen = artifact) {
   const records: SessionRecord[] = [];
   const input = { artifact: frozen, versionId: "wfl_frozen", traceId: "feedback", sessionId: "s" };
   const run = createWorkflowExecution(input), committed = createWorkflowExecution(input);
-  let sequence = 0, call = 0;
+  let sequence = 0, call = 0, currentTurn = "t";
 
-  function emit(kind: string, payload: JsonObject, acknowledge = true, turnId = "t") {
+  function emit(kind: string, payload: JsonObject, acknowledge = true, turnId = currentTurn) {
+    if (kind === "turn_start") currentTurn = turnId;
     sequence += 1;
     const envelope: Envelope = { protocolVersion: "0.0", eventId: `e-${sequence}`, sequence, producerSequence: sequence,
       producerId: "loop", sessionId: "s", turnId, timestamp: "2026-11-03T00:00:00.000Z", kind, payload };
@@ -252,4 +253,262 @@ test("omitting a frozen failed checkpoint cannot bypass its recovery edge or inv
   fx.emit("terminal", { reason: "completed" });
   assert.equal(fx.run.trace().outcome, "success");
   assert.equal(fx.run.trace().otherFailures?.length, 1);
+});
+
+const probe = { id: "probe", input: "metadata.csv", output: "metadata.json", dependsOn: [], check: "node check-metadata.mjs" };
+const publish = { nodeId: "publish", input: "actual-clean.csv", output: "actual-report.json" };
+
+for (const nextTarget of [undefined, "probe"]) {
+  test(`another failure (${nextTarget ?? "no edge"}) cannot replace a pending recovery, including on replay`, async () => {
+    const recovery = nextTarget === undefined ? artifact.recovery : [...artifact.recovery,
+      { afterNode: probe.id, goto: nextTarget, lesson: "Check metadata again", evidenceRefs: ["metadata-failure"] }];
+    const fx = fixture({ ...artifact, nodes: [...artifact.nodes, probe], recovery });
+    fx.check("prepare", artifact.nodes[0]!.check);
+    assert.equal((await fx.tool("workflow_record_step", prepare)).result.outcome, "result");
+
+    fx.check("failed-publish", artifact.nodes[1]!.check, false);
+    assert.equal((await fx.tool("workflow_record_step", { ...publish, recoveryTo: "prepare" })).result.outcome, "result");
+    fx.check("failed-probe", probe.check, false);
+    fx.check("unbound-prepare", artifact.nodes[0]!.check);
+    fx.emit("tool_use", { name: "run_shell", toolCallId: "unknown-prepare", arguments: { command: artifact.nodes[0]!.check } });
+    fx.emit("tool_result", { toolCallId: "unknown-prepare", status: "unknown" });
+    fx.emit("terminal", { reason: "cancelled" });
+
+    const restored = createWorkflowExecution({ ...fx.input, resumeRecords: fx.records });
+    for (const run of [fx.run, fx.committed, restored]) {
+      assert.equal(run.progress().recoveryTo, "prepare");
+      assert.deepEqual(run.progress().ready, [{ ...artifact.nodes[0], inputBindings: {} }]);
+      assert.equal(run.trace().runState, "cancelled");
+      assert.equal(run.trace().otherFailures?.[0]?.toolCallId, "failed-probe");
+    }
+
+    fx.emit("turn_start", {}, true, "resumed");
+    fx.check("premature", artifact.nodes[1]!.check);
+    const refused = await fx.tool("workflow_record_step", publish);
+    assert.equal(refused.result.outcome, "error");
+    if (refused.result.outcome === "error") assert.equal(refused.result.code, "workflow_recovery_required");
+
+    fx.check("fresh-prepare", artifact.nodes[0]!.check);
+    assert.equal((await fx.tool("workflow_record_step", prepare)).result.outcome, "result");
+    assert.equal(fx.run.progress().recoveryTo, nextTarget ?? null);
+    fx.check("fresh-probe", probe.check);
+    assert.equal((await fx.tool("workflow_record_step", { nodeId: probe.id, input: probe.input, output: probe.output })).result.outcome, "result");
+    fx.check("fresh-publish", artifact.nodes[1]!.check);
+    assert.equal((await fx.tool("workflow_record_step", publish)).result.outcome, "result");
+    fx.emit("terminal", { reason: "completed" });
+    assert.equal(fx.run.trace().outcome, "success");
+    assert.ok(parseWorkflowTrace(fx.run.trace()).ok);
+    assert.deepEqual(createWorkflowExecution({ ...fx.input, resumeRecords: fx.records }).trace(), fx.run.trace());
+  });
+}
+
+for (const committedFailure of [false, true]) {
+  test(`a recovery prerequisite fails after a ${committedFailure ? "recorded" : "receipt-only"} failure`, async () => {
+    const producer = { ...artifact.nodes[0]!, dependsOn: [probe.id], input: probe.output };
+    const fx = fixture({ ...artifact, nodes: [probe, producer, artifact.nodes[1]!] });
+    const metadata = { nodeId: probe.id, input: probe.input, output: probe.output };
+    const clean = { ...prepare, input: probe.output };
+
+    fx.check("first-probe", probe.check);
+    assert.equal((await fx.tool("workflow_record_step", metadata)).result.outcome, "result");
+    fx.check("first-prepare", producer.check);
+    assert.equal((await fx.tool("workflow_record_step", clean)).result.outcome, "result");
+    fx.check("failed-publish", artifact.nodes[1]!.check, false);
+    if (committedFailure) assert.equal((await fx.tool("workflow_record_step", { ...publish, recoveryTo: "prepare" })).result.outcome, "result");
+    fx.check("invalid-probe", probe.check, false);
+
+    const restored = createWorkflowExecution({ ...fx.input, resumeRecords: fx.records });
+    for (const run of [fx.run, fx.committed, restored]) {
+      assert.equal(run.progress().recoveryTo, probe.id);
+      assert.deepEqual(run.progress().ready, [{ ...probe, inputBindings: {} }]);
+      assert.equal(run.progress().recoveryUnresolved, false);
+      assert.equal(run.trace().outcome, "failure");
+    }
+
+    if (committedFailure) {
+      const trace = fx.run.trace();
+      assert.ok(parseWorkflowTrace(trace).ok);
+      for (const invalidStep of [trace.steps[0], { ...trace.steps[0], nodeId: "unrelated", evidenceRefs: ["fresh"] }]) {
+        const invalid = parseWorkflowTrace({ ...trace, steps: [...trace.steps, invalidStep] });
+        assert.ok(!invalid.ok);
+        assert.equal(invalid.code, "invalid_recovery");
+      }
+    }
+
+    fx.check("new-probe", probe.check);
+    const repair = await fx.tool("workflow_record_step", metadata);
+    assert.equal(repair.result.outcome, "result");
+    assert.equal(fx.run.progress().recoveryTo, "prepare");
+    assert.deepEqual(fx.run.progress().ready, [{ ...producer, inputBindings: { [probe.id]: probe.output } }]);
+    assert.notEqual(fx.run.trace().outcome, "success");
+    assert.equal(createWorkflowExecution({ ...fx.input, resumeRecords: fx.records }).progress().recoveryTo, "prepare");
+    fx.check("new-prepare", producer.check);
+    assert.equal((await fx.tool("workflow_record_step", clean)).result.outcome, "result");
+    fx.check("new-publish", artifact.nodes[1]!.check);
+    assert.equal((await fx.tool("workflow_record_step", publish)).result.outcome, "result");
+    fx.emit("terminal", { reason: "completed" });
+    assert.equal(fx.run.trace().outcome, "success");
+    assert.deepEqual(createWorkflowExecution({ ...fx.input, resumeRecords: fx.records }).trace(), fx.run.trace());
+    assert.ok(parseWorkflowTrace(fx.run.trace()).ok);
+  });
+}
+
+const producer = { ...artifact.nodes[0]!, dependsOn: [probe.id], input: probe.output };
+const reporter = artifact.nodes[1]!;
+
+async function checkpoint(fx: ReturnType<typeof fixture>, node: WorkflowLearningArtifact["nodes"][number],
+  callId: string, recoveryTo?: string) {
+  fx.check(callId, node.check, recoveryTo === undefined);
+  const { result } = await fx.tool("workflow_record_step", { nodeId: node.id, input: node.input, output: node.output,
+    ...(recoveryTo === undefined ? {} : { recoveryTo }) });
+  assert.equal(result.outcome, "result", callId);
+}
+
+function projections(fx: ReturnType<typeof fixture>) {
+  return [fx.run, fx.committed, createWorkflowExecution({ ...fx.input, resumeRecords: fx.records })];
+}
+
+test("a recovery target can establish its prerequisite contract on its first visit without admitting unrelated steps", async () => {
+  const report = { ...reporter, dependsOn: [], input: "source.csv" };
+  const fx = fixture({ ...artifact, nodes: [probe, producer, report] });
+  await checkpoint(fx, report, "failed-report", producer.id);
+  await checkpoint(fx, probe, "required-probe");
+  await checkpoint(fx, producer, "first-prepare");
+  await checkpoint(fx, report, "fresh-report");
+  fx.emit("terminal", { reason: "completed" });
+
+  for (const run of projections(fx)) {
+    const trace = run.trace();
+    assert.equal(trace.outcome, "success");
+    assert.ok(parseWorkflowTrace(trace).ok);
+    assert.deepEqual(trace.steps.map(step => step.nodeId), ["publish", "probe", "prepare", "publish"]);
+    const unrelated = { ...trace.steps[1]!, nodeId: "other", evidenceRefs: ["other-receipt"] };
+    const invalid = parseWorkflowTrace({ ...trace, steps: [trace.steps[0], unrelated, ...trace.steps.slice(1)] });
+    assert.ok(!invalid.ok);
+    assert.equal(invalid.code, "invalid_recovery");
+    assert.equal(parseWorkflowTrace({ ...trace, source: "imported" }).ok, false);
+  }
+});
+
+test("a partial first visit discloses failures without claiming success or losing prerequisite receipts on resume", async () => {
+  const report = { ...reporter, dependsOn: [], input: "source.csv" };
+  const fx = fixture({ ...artifact, nodes: [probe, producer, report] });
+  await checkpoint(fx, report, "failed-report", producer.id);
+  fx.check("failed-probe", probe.check, false);
+  const failed = await fx.tool("workflow_record_step", { nodeId: probe.id, input: probe.input, output: probe.output });
+  assert.equal(failed.result.outcome, "result");
+  await checkpoint(fx, probe, "fresh-probe");
+  fx.emit("terminal", { reason: "completed" });
+
+  for (const run of projections(fx)) {
+    const partial = run.trace();
+    assert.notEqual(partial.outcome, "success");
+    assert.ok(parseWorkflowTrace(partial).ok);
+    assert.equal(partial.steps[0]?.recoveryTo, producer.id);
+    assert.equal(partial.otherFailures?.[0]?.toolCallId, "failed-probe");
+    assert.equal(run.progress().recoveryTo, producer.id);
+  }
+
+  fx.emit("turn_start", {}, true, "resumed");
+  await checkpoint(fx, producer, "first-prepare");
+  await checkpoint(fx, report, "fresh-report");
+  fx.emit("terminal", { reason: "completed" });
+  for (const run of projections(fx)) {
+    const trace = run.trace();
+    assert.equal(trace.outcome, "success");
+    assert.ok(parseWorkflowTrace(trace).ok);
+    assert.deepEqual(trace.steps[1]?.evidenceRefs, ["session:s/turn:t/tool:failed-probe"]);
+    assert.deepEqual(trace.steps[2]?.evidenceRefs, ["session:s/turn:t/tool:fresh-probe"]);
+    assert.equal(trace.otherFailures, undefined);
+  }
+});
+
+test("a nested recovery finishes its own target after a prerequisite recheck before returning to the outer target", async () => {
+  const schema = { id: "schema", input: "raw.json", output: "schema.json", dependsOn: [], check: "node check-schema.mjs" };
+  const index = { id: "index", input: schema.output, output: "index.json", dependsOn: [schema.id], check: "node check-index.mjs" };
+  const fx = fixture({ ...artifact, nodes: [schema, probe, producer, reporter, index], recovery: [...artifact.recovery,
+    { afterNode: probe.id, goto: index.id, lesson: "Rebuild metadata index", evidenceRefs: ["index-failure"] }] });
+  for (const node of [schema, probe, producer, index]) await checkpoint(fx, node, node.id);
+  await checkpoint(fx, reporter, "failed-report", producer.id);
+  await checkpoint(fx, probe, "failed-probe", index.id);
+  fx.check("failed-schema", schema.check, false);
+  await checkpoint(fx, schema, "fresh-schema");
+
+  for (const run of projections(fx)) assert.equal(run.progress().recoveryTo, index.id);
+  await checkpoint(fx, index, "fresh-index");
+  for (const run of projections(fx)) assert.equal(run.progress().recoveryTo, probe.id);
+  await checkpoint(fx, probe, "fresh-probe");
+  await checkpoint(fx, producer, "fresh-prepare");
+  await checkpoint(fx, reporter, "fresh-report");
+  fx.emit("terminal", { reason: "completed" });
+  for (const run of projections(fx)) {
+    assert.equal(run.trace().outcome, "success");
+    assert.ok(parseWorkflowTrace(run.trace()).ok);
+  }
+});
+
+async function refreshedPrerequisite() {
+  const fx = fixture({ ...artifact, nodes: [probe, producer, reporter] });
+  await checkpoint(fx, probe, "first-probe");
+  await checkpoint(fx, producer, "same-id");
+  await checkpoint(fx, reporter, "failed-report", producer.id);
+  fx.check("failed-probe", probe.check, false);
+  await checkpoint(fx, probe, "fresh-probe");
+
+  return fx;
+}
+
+test("a recovery trace cannot reuse an old target receipt after refreshing a prerequisite", async () => {
+  const fx = await refreshedPrerequisite();
+  const before = fx.run.trace();
+  const stale = parseWorkflowTrace({ ...before, steps: [...before.steps, before.steps[1]!] });
+  assert.ok(!stale.ok);
+  assert.equal(stale.code, "invalid_recovery");
+});
+
+test("a receipt-only failure cannot also attest a successful recovery prerequisite", async () => {
+  const fx = fixture({ ...artifact, nodes: [probe, producer, reporter] });
+  await checkpoint(fx, probe, "first-probe");
+  await checkpoint(fx, producer, "first-prepare");
+  await checkpoint(fx, reporter, "failed-report", producer.id);
+  fx.check("failed-probe", probe.check, false);
+  fx.check("failed-probe", probe.check);
+  const { result } = await fx.tool("workflow_record_step", { nodeId: probe.id, input: probe.input, output: probe.output });
+  assert.equal(result.outcome, "error");
+  assert.equal(fx.run.progress().recoveryTo, probe.id);
+
+  await checkpoint(fx, probe, "fresh-probe");
+  await checkpoint(fx, producer, "fresh-prepare");
+  await checkpoint(fx, reporter, "fresh-report");
+  fx.emit("terminal", { reason: "completed" });
+  for (const run of projections(fx)) {
+    const trace = run.trace();
+    assert.equal(trace.outcome, "success");
+    assert.ok(parseWorkflowTrace(trace).ok);
+    const failed = trace.otherFailures![0]!.evidenceRef;
+    const steps = trace.steps.map((step, i) => i === 3 ? { ...step, evidenceRefs: [failed] } : step);
+    const invalid = parseWorkflowTrace({ ...trace, steps });
+    assert.ok(!invalid.ok);
+    assert.equal(invalid.code, "invalid_recovery");
+  }
+});
+
+test("a recovered target needs a fresh receipt even after its prerequisite was refreshed", async () => {
+  const fx = await refreshedPrerequisite();
+  fx.check("same-id", producer.check);
+  const { result } = await fx.tool("workflow_record_step", { nodeId: producer.id, input: producer.input, output: producer.output });
+  assert.equal(result.outcome, "error");
+  if (result.outcome === "error") assert.equal(result.code, "workflow_check_unverified");
+  assert.deepEqual(fx.run.progress().availableChecks, []);
+  for (const run of projections(fx)) assert.equal(run.progress().recoveryTo, producer.id);
+
+  fx.emit("turn_start", {}, true, "resumed");
+  await checkpoint(fx, producer, "same-id");
+  await checkpoint(fx, reporter, "fresh-report");
+  fx.emit("terminal", { reason: "completed" });
+  for (const run of projections(fx)) {
+    assert.equal(run.trace().outcome, "success");
+    assert.ok(parseWorkflowTrace(run.trace()).ok);
+    assert.deepEqual(run.trace().steps[4]?.evidenceRefs, ["session:s/turn:resumed/tool:same-id"]);
+  }
 });

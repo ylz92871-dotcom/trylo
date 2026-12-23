@@ -38,6 +38,7 @@ export async function handleSessionInfo(ctx: CliContext, options: SessionTargetO
   const view = {
     id: options.session,
     displayName: meta.meta.displayName ?? null,
+    title: meta.meta.title ?? null,
     archived: meta.meta.archived === true,
     provider: session.fingerprint.providerId,
     model: session.fingerprint.model,
@@ -62,7 +63,8 @@ export async function handleSessionInfo(ctx: CliContext, options: SessionTargetO
     : session.repairedTornTail ? "torn tail repaired" : "clean";
 
   ctx.stdout(`session   ${view.id}\n`);
-  ctx.stdout(`name      ${view.displayName ?? "—"}\n`);
+  ctx.stdout(`name      ${view.displayName ?? view.title ?? "—"}\n`);
+  ctx.stdout(`title     ${view.title ?? "—"}\n`);
   ctx.stdout(`archived  ${view.archived ? "yes" : "no"}\n`);
   ctx.stdout(`provider  ${view.provider}\n`);
   ctx.stdout(`model     ${view.model}\n`);

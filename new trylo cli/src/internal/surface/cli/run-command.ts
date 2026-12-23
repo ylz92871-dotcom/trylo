@@ -46,7 +46,8 @@ import type { StdioSession } from "./stdio-session.js";
 import { prepareGoalRun } from "./goal-run.js";
 import { openWorkflowRun } from "./workflow-run-wiring.js";
 import { composeAdditionalTools } from "./additional-tools.js";
-import { emitWorkflowSnapshot } from "./workflow-stream.js";
+import { workflowSnapshotEmitter } from "./workflow-stream.js";
+import { terminalTextSink, terminalNotice } from "./terminal-events.js";
 import { createContentIssueContextReader } from "../../integration/learning-content/index.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { projectCentralDomainFeedback } from "./central-learning-sources.js";
@@ -254,12 +255,13 @@ export async function prepareRun(
     ...(input.options.compactSummary === undefined
       ? {}
       : { compactSummary: input.options.compactSummary }),
+    ...(input.options.sessionTitle === true && opened.kind === "new" ? { sessionTitle: true as const } : {}),
     warnings: opened.kind === "resume" && opened.transcript.length === 0 ? ["resumed_empty_session"] : [],
     close: closeRunResources(execution, permissions, opened.kind === "none" ? undefined : opened.session, questions.close),
   };
 }
 
-export async function handleRun(ctx: CliContext, options: RunCommandOptions, sink: CliSink, control?: StdioSession,
+export async function handleRun(ctx: CliContext, options: RunCommandOptions & { readonly workflowName?: string }, sink: CliSink, control?: StdioSession,
   extension?: { open(scaffold: RunScaffold): Promise<ToolPort>; close(): Promise<void> }): Promise<ExitCode> {
   if ((options.workflowVersion !== undefined || options.workflowLearning === true) && options.session === undefined && options.resume === undefined) {
     options = { ...options, session: ctx.newId("workflow-run") };
@@ -272,6 +274,9 @@ export async function handleRun(ctx: CliContext, options: RunCommandOptions, sin
   }
 
   const interrupts = observeRunCancellation(ctx);
+  const terminalText = control === undefined && scaffold.format === "text"
+    && ctx.stderrIsTty === true && options.permissionPromptTool !== "stdio";
+  const warn = (message: string) => ctx.stderr(terminalText ? terminalNotice(ctx, message) : `warning: ${message}\n`);
   let workflow: Exclude<Awaited<ReturnType<typeof openWorkflowRun>>, RunFailure> = undefined;
   let automatic: import("./workflow-auto-wiring.js").AutomaticWorkflow | undefined;
   let improvement: ReturnType<typeof import("./workflow-improvement-wiring.js").openWorkflowImprovement> = undefined;
@@ -295,7 +300,7 @@ export async function handleRun(ctx: CliContext, options: RunCommandOptions, sin
     }
 
     const workflowResult = await openWorkflowRun(ctx, options, goalRun.scaffold, automatic?.nomination,
-      trace => emitWorkflowSnapshot(ctx, { ...options, format: scaffold.format }, trace));
+      workflowSnapshotEmitter(ctx, { ...options, format: scaffold.format }));
     if (workflowResult !== undefined && "message" in workflowResult) return reportFailure(ctx, workflowResult);
 
     workflow = workflowResult;
@@ -303,7 +308,7 @@ export async function handleRun(ctx: CliContext, options: RunCommandOptions, sin
     const extensionBase = extensionTools ?? effective.additionalTools;
     const legacyTools = extensionBase === undefined ? workflow?.tools : workflow === undefined ? extensionBase : composeAdditionalTools(extensionBase, workflow.tools);
     const mediaSetup = mediaToolsFor(ctx.env, effective.execution?.workspaceRoot ?? effective.workspaceRoot);
-    if (mediaSetup.warning !== undefined) ctx.stderr(`warning: ${mediaSetup.warning}\n`);
+    if (mediaSetup.warning !== undefined) warn(mediaSetup.warning);
     const media = mediaSetup.tools;
     const additional = media === undefined ? legacyTools : legacyTools === undefined ? media : composeAdditionalTools(legacyTools, media);
     const preparedBase = { ...effective, ...(additional === undefined ? {} : { additionalTools: additional }),
@@ -316,12 +321,15 @@ export async function handleRun(ctx: CliContext, options: RunCommandOptions, sin
     } };
     const promptText = prompt.text.trim() === "/compact" ? "/compact" : control === undefined ? await answerQuestionInput(scaffold.questions, prompt.text, ctx.readLine)
       : await answerStdioInput(scaffold.questions, control, prompt.text, cancel);
+    const turnSink = terminalText
+      ? terminalTextSink(ctx, goalRun.sink, workflow !== undefined ? { learned: true } : { name: options.workflowName })
+      : goalRun.sink;
     const outcome = await runOneTurn(
       observed,
       control === undefined ? prepared : { ...prepared, bindAgentTools: control.bindAgentTools,
         ...(scaffold.questions === undefined ? {} : { questions: stdioQuestions(scaffold.questions, control) }) },
       promptText,
-      goalRun.sink,
+      turnSink,
       permissionMode,
       permissionChoice(options),
       cancel,
@@ -335,11 +343,11 @@ export async function handleRun(ctx: CliContext, options: RunCommandOptions, sin
     }
 
     for (const warning of [...scaffold.warnings, ...outcome.warnings]) {
-      ctx.stderr(`warning: ${warning}\n`);
+      warn(warning);
     }
 
     for (const warning of writeLastMessage(ctx, options.outputLastMessage, outcome)) {
-      ctx.stderr(`warning: ${warning}\n`);
+      warn(warning);
     }
 
     return workflow?.codeFor(outcome.exitCode) ?? outcome.exitCode;

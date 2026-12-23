@@ -1,7 +1,9 @@
 import { decideCentralLearning } from "../../learning/control/decision/index.js";
 import type { CentralDecisionInput, CentralDecisionResult } from "../../learning/control/decision/index.js";
-import { buildCentralResponseHistoryFromBoard } from "./response-source.js";
-import { centralResponseWindowsOf } from "./response-registration.js";
+import { canonicalJson } from "../../learning/control/hash.js";
+import { isCentralResponseTarget } from "../../learning/control/decision/prediction-validation.js";
+import { buildCentralResponseHistoryFromBoard, sameCentralResponseSelector } from "./response-source.js";
+import { centralResponseRegistrationsOf } from "./response-registration.js";
 
 export { createCentralResponseWindowDraft, centralResponseWindowsOf } from "./response-registration.js";
 export type { CentralResponseWindowRegistration } from "./response-registration.js";
@@ -44,16 +46,21 @@ export function decideRegisteredCentralLearning(input: RegisteredCentralDecision
     return { status: "rejected", reason: "central_decision_measurement_policies" };
   }
 
-  const windows = centralResponseWindowsOf(input.board, input.prediction.target, input.prediction.basis.scope);
-  if (windows.status !== "ready") return { status: "rejected", reason: windows.reason };
+  if (!isCentralResponseTarget(input.prediction.target)) return { status: "rejected", reason: "response_registration_target" };
+  const registrations = centralResponseRegistrationsOf(input.board, input.prediction.basis.scope);
+  if (registrations.status !== "ready") return { status: "rejected", reason: registrations.reason };
 
+  const target = canonicalJson(input.prediction.target);
+  const records = registrations.value.filter(record => canonicalJson(record.target) === target);
   const keys = input.measurementPolicies.map(policy => `${policy.scope}:${policy.conditionHash}`);
-  if (new Set(keys).size !== keys.length || input.measurementPolicies.some(policy => policy.scope !== input.prediction.basis.scope)) {
+  if (new Set(keys).size !== keys.length || input.measurementPolicies.some(policy => policy.scope !== input.prediction.basis.scope
+    || records.some(row => row.protocol !== null && row.protocol.conditionHash === policy.conditionHash
+      && !sameCentralResponseSelector(row.protocol, policy)))) {
     return { status: "rejected", reason: "central_decision_measurement_policy_binding" };
   }
 
   return decideCentralLearningFromBoard({ schemaVersion: input.schemaVersion, board: input.board,
     prediction: input.prediction, candidates: input.candidates,
     historySources: input.measurementPolicies.map(measurementPolicy => ({ measurementPolicy,
-      windows: windows.value.filter(window => window.opportunity.conditionRef === measurementPolicy.conditionHash) })) });
+      windows: records.filter(row => row.window.opportunity.conditionRef === measurementPolicy.conditionHash).map(row => row.window) })) });
 }

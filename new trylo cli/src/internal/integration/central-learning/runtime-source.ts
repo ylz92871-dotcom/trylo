@@ -2,6 +2,7 @@ import { createBoardReader } from "../../adapters/learning-store/file-event-stor
 import type { CentralSingleActionVersion } from "./change-single-action-version.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
 import { learningIssueOwner } from "../../learning/control/learning-issue-owner.js";
+import { readToolModelOpportunity } from "../../learning/agent/subsystems/tool/runtime/index.js";
 import type { LearningIssue } from "../../learning/control/coordination-contract.js";
 import type { BoardStore } from "../../learning/control/store-port.js";
 import type { BoardState } from "../../learning/control/state.js";
@@ -25,17 +26,22 @@ import { readOrganizationNativeFeedbackUnit } from "./organization-feedback-sour
 import { createRuntimeSourceFrames, PUBLIC_SOURCE_BODY_PREFIX } from "./runtime-source-frames.js";
 import { createNativeExposureAttention, isNativeExposureAttentionRef } from "./runtime-source-attention.js";
 import { centralIssueSourceRefs, isConsideredCentralIssueNotice } from "./runtime-source-issue-refs.js";
+import { CENTRAL_TOOL_OPPORTUNITY_PREVIEW_CHARS, centralToolOpportunityNoticeRef, type CentralToolOpportunityPreview } from "./deliberation-source-notices.js";
 import { createActivePurposeSourceReader } from "./active-purpose-source.js";
 import { centralAgentResearchCapabilities } from "./runtime-agent-capabilities.js";
 import { centralRuntimeEnvironmentCondition } from "./runtime-environment-condition.js";
 import { isCentralUnreadNavigationMaterial } from "../../learning/central/runtime/material-role.js";
 import { centralBusinessSourceBodyNotice } from "./deliberation-business-sources.js";
 import { readCentralAdvisoryFeedback } from "./runtime-central-advisory-feedback.js";
+import { deliveryMaterials } from "./runtime-delivery-advice.js";
+import { compareRuntimeOpportunities, type OpportunityNomination } from "./runtime-opportunity-comparison.js";
 import { latestCentralBudgetChangeSource } from "./runtime-budget-source.js";
 
 export interface CentralRuntimeSourceOptions {
   readonly boardRoot: string;
   readonly scope: string;
+  /** Exact primary native Tool workspace identity verified by the host. */
+  readonly toolWorkspaceId?: string;
   /** Host-proven read aliases only. Nomination and opportunities stay primary. */
   readonly compatibleScopes?: readonly string[];
   readonly readCompatibleScopes?: () => readonly string[];
@@ -54,6 +60,7 @@ export interface CentralRuntimeSourceOptions {
   })[];
   /** Read contracts from the peers actually mounted by this host. */
   readonly peerReadContracts?: readonly string[];
+  readonly onSourceUnavailable?: (source: string) => void;
   readonly maximumSnapshotChars?: number;
   readonly secrets?: readonly string[];
 }
@@ -151,13 +158,21 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
       check(scope, signal);
       const readScopes = scopeSnapshot(), compatibleScopes = [...readScopes].filter(value => value !== scope);
 
+      const nominations = new Map<CentralLearningExecutionPort["domain"], OpportunityNomination>();
       for (const port of options.ports) {
-        await port.nominate?.(signal);
+        try { nominations.set(port.domain, await port.nominate?.(signal)); }
+        catch {
+          nominations.set(port.domain, "unavailable");
+          check(scope, signal);
+          options.onSourceUnavailable?.(`nomination:${port.domain}`);
+        }
         check(scope, signal);
       }
 
       // Read the Board after nominations so the snapshot includes their committed facts.
       const state = await load(scope, signal), issues = localIssues(state, readScopes);
+      const toolPreviews = toolOpportunityPreviews(state, issues, options);
+      const noticeFor = (issue: LearningIssue) => issueNoticeRef(issue, toolPreviews.get(issue.issueId));
       const known = new Set(query?.sourceRefs ?? []);
       const considered = new Set(query?.consideredSourceRefs ?? []);
       const originalChanges = options.nativeFeedbackChanges === undefined ? undefined : sourceNativeFeedbackChanges(state, scope, options.nativeFeedbackChanges, compatibleScopes);
@@ -177,14 +192,14 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
       // Discover a bounded original report catalog. No content products/assets are
       // decoded and no unrelated issue's feedback reader is called here.
       const fresh = issues.filter(issue => !native.handoffs.has(issue.issueId) && !related.includes(issue)
-        && !known.has(issueNoticeRef(issue)) && !isConsideredCentralIssueNotice(issueNoticeRef(issue), considered)).slice(0, 32);
+        && !known.has(noticeFor(issue)) && !isConsideredCentralIssueNotice(noticeFor(issue), considered)).slice(0, 32);
       // PA may focus a report the central model previously considered without
       // opening a purpose. Its unchanged report digest is still old evidence;
       // the new governance decision must nevertheless reach that model.
       const focusedChanges = issues.filter(issue => issue.scope === scope && issue.decision.kind === "focused_learning"
         && !known.has(issueConstraint(issue).ref));
       const shown = [...new Set([...related.slice(0, 32), ...focusedChanges.slice(0, 32), ...fresh])];
-      const catalog = issueCatalog(issues, shown, Math.max(0, ...fresh.map(issue => issues.indexOf(issue) + 1)), native.handoffs);
+      const catalog = issueCatalog(issues, shown, Math.max(0, ...fresh.map(issue => issues.indexOf(issue) + 1)), native.handoffs, toolPreviews);
 
       safe(catalog, options);
       const environment = centralRuntimeEnvironmentCondition(options.ports, options.peerReadContracts ?? []);
@@ -208,7 +223,7 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
       const actualRefs = [environment.ref, ...(connectionMaterial === undefined ? [] : [connectionMaterial.ref]),
         ...(budgetChange === undefined ? [] : [budgetChange.sourceRef]),
         ...focusedChanges.map(issue => issueConstraint(issue).ref),
-        ...shown.filter(issue => !native.handoffs.has(issue.issueId)).map(issueNoticeRef), ...changed.map(change => change.revisionRef)];
+        ...shown.filter(issue => !native.handoffs.has(issue.issueId)).map(noticeFor), ...changed.map(change => change.revisionRef)];
 
       for (const issue of focusedChanges) {
         const ref = issueConstraint(issue).ref;
@@ -241,8 +256,8 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
           if (!known.has(ref)) reconsider.push(...subjects.map(subject => ({ subject, sourceRefs: [ref], reason: "PA_current_ordinary_or_resolved_constraint_requires_review" })));
         }
 
-        if (!native.handoffs.has(issue.issueId) && !known.has(issueNoticeRef(issue))) {
-          reconsider.push(...subjects.map(subject => ({ subject, sourceRefs: [issueNoticeRef(issue)], reason: "original_report_catalog_changed" })));
+        if (!native.handoffs.has(issue.issueId) && !known.has(noticeFor(issue))) {
+          reconsider.push(...subjects.map(subject => ({ subject, sourceRefs: [noticeFor(issue)], reason: "original_report_catalog_changed" })));
         }
 
         if (changes !== undefined && !changedIds.has(issue.issueId)) continue;
@@ -281,13 +296,31 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
         }
       }
 
-      const peerSnapshots = await Promise.all((options.peerSources ?? []).map(peer => peer.snapshot(scope, signal, query)));
+      const deliveryIssues = new Set(changed.filter(row => row.domain === "tool"
+        && (row.unitRef.startsWith("tool-assessment:") || row.kind === "correction")).map(row => row.issueId));
+      materials.push(...deliveryMaterials(state, options, deliveryIssues));
+
+      const peers = options.peerSources ?? [];
+      const peerResults = await Promise.allSettled(peers.map(async peer => peer.snapshot(scope, signal, query)));
 
       check(scope, signal);
-      const opportunities = shown.filter(issue => issue.scope === scope && !native.handoffs.has(issue.issueId)).flatMap(issue => opportunity(issue));
+      const local = shown.filter(issue => issue.scope === scope && !native.handoffs.has(issue.issueId));
+      const opportunities = compareRuntimeOpportunities({ board: state, scope, nominations,
+        ...(options.toolWorkspaceId === undefined ? {} : { toolWorkspaceId: options.toolWorkspaceId }),
+        ...(options.secrets === undefined ? {} : { secrets: options.secrets }) },
+        local.flatMap(issue => opportunity(issue, toolPreviews.get(issue.issueId))));
+      const peerSnapshots: CentralRuntimeSnapshot[] = [];
 
-      for (let index = 0; index < peerSnapshots.length; index += 1) {
-        const peer = peerSnapshots[index]!, owner = options.peerSources![index]!;
+      for (const [index, result] of peerResults.entries()) {
+        const owner = peers[index]!;
+        if (result.status === "rejected") {
+          peerReferences.delete(owner);
+          options.onSourceUnavailable?.(`peer:${index}`);
+          continue;
+        }
+
+        const peer = result.value;
+        peerSnapshots.push(peer);
         peerReferences.set(owner, new Set([...peer.sourceRefs, ...peer.materials.flatMap(item => [item.ref, ...item.sourceRefs]),
           ...peer.opportunities.flatMap(item => [item.sourceRef, ...(item.subject.plane === "user"
             ? [item.subject.ledgerRef, item.subject.questionRef] : item.subject.plane === "agent" ? [item.subject.issueId] : [item.subject.questionRef])])]));
@@ -344,8 +377,8 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
       const consumedHere = [...new Set([...actualRefs.filter(ref => visible.has(ref)),
         ...peerSnapshots.flatMap(peer => peer.sourceRefs).filter(ref => visible.has(ref) || peerOpportunityRefs.has(ref))])];
       const hasMore = advisoryFeedback.hasMore || peerSnapshots.some(peer => peer.hasMore === true)
-        || issues.some(issue => !native.handoffs.has(issue.issueId) && !known.has(issueNoticeRef(issue))
-          && !isConsideredCentralIssueNotice(issueNoticeRef(issue), considered) && !consumedHere.includes(issueNoticeRef(issue)))
+        || issues.some(issue => !native.handoffs.has(issue.issueId) && !known.has(noticeFor(issue))
+          && !isConsideredCentralIssueNotice(noticeFor(issue), considered) && !consumedHere.includes(noticeFor(issue)))
         || [...actualRefs, ...peerSnapshots.flatMap(peer => peer.sourceRefs)].some(ref => !known.has(ref)
           && !isConsideredCentralIssueNotice(ref, considered) && !consumedHere.includes(ref));
       const providerPositiveNotes = [...new Map(peerSnapshots.flatMap(peer => peer.providerPositiveNotes ?? []).map(note => [note.ref, note])).values()]
@@ -607,12 +640,12 @@ export function createCentralRuntimeSource(options: CentralRuntimeSourceOptions)
   };
 }
 
-function opportunity(issue: LearningIssue): CentralLearningOpportunity[] {
+function opportunity(issue: LearningIssue, preview?: CentralToolOpportunityPreview): CentralLearningOpportunity[] {
   if (issue.decision.kind !== "unreviewed" && issue.decision.kind !== "focused_learning") return [];
   const subject = issueSubject(issue);
   if (subject === undefined) return [];
   return [{ subject,
-    sourceRef: issueRef(issue), description: issue.problemKey,
+    sourceRef: issueRef(issue), description: preview === undefined ? issue.problemKey : `工具机会（模型自报）：${preview.need}`,
     constraints: [canonicalJson(issue.decision), "Original reports are source claims, not verified outcomes or permissions."] }];
 }
 
@@ -632,7 +665,8 @@ function issueConstraint(issue: LearningIssue): CentralRuntimeMaterial {
 
 // PA focus/funding are governance, never fresh business evidence.
 const issueRef = (issue: LearningIssue) => centralIssueSourceRefs(contentHashOf(issueView(issue))).body;
-const issueNoticeRef = (issue: LearningIssue) => centralIssueSourceRefs(contentHashOf(issueView(issue))).notice;
+const issueNoticeRef = (issue: LearningIssue, preview?: CentralToolOpportunityPreview) => preview === undefined
+  ? centralIssueSourceRefs(contentHashOf(issueView(issue))).notice : centralToolOpportunityNoticeRef(issueRef(issue), preview);
 const localIssues = (board: BoardState, scopes: ReadonlySet<string>) => (board.learningIssues ?? []).filter(issue => scopes.has(issue.scope));
 const feedbackRef = (issueId: string, hash: string) => `central-runtime-domain:${encodeURIComponent(issueId)}:${hash}`;
 const feedbackBodyRef = (issueId: string, hash: string) => `central-runtime-domain-body:${encodeURIComponent(issueId)}:${hash}`;
@@ -641,14 +675,38 @@ function safe(value: unknown, options: CentralRuntimeSourceOptions): void {
   if (!isContentDataSafe(value, { scope: options.scope }, options.secrets ?? [])) fail("central_runtime_source_sensitive");
 }
 
-function issueCatalog(all: readonly LearningIssue[], selected: readonly LearningIssue[], next = selected.length,
-  handoffs: ReadonlySet<string> = new Set()): CentralRuntimeMaterial {
+function toolOpportunityPreviews(board: BoardState, issues: readonly LearningIssue[], options: CentralRuntimeSourceOptions) {
+  const previews = new Map<string, CentralToolOpportunityPreview>();
+  const workspaceId = options.toolWorkspaceId;
+  if (workspaceId === undefined) return previews;
+
+  const trusted = { scope: options.scope }, secrets = options.secrets ?? [];
+  const bounded = (text: string) => text.slice(0, CENTRAL_TOOL_OPPORTUNITY_PREVIEW_CHARS).replace(/[\uD800-\uDBFF]$/u, "").trim();
+
+  for (const issue of issues) {
+    if (issue.scope !== options.scope || learningIssueOwner(issue) !== "tool") continue;
+    const value = readToolModelOpportunity(board, issue, workspaceId, options.scope);
+    if (value === undefined || !isContentDataSafe(value, trusted, secrets)) continue;
+
+    const preview = { source: value.source, need: bounded(value.need), reason: bounded(value.reason) };
+    if (preview.need.length > 0 && preview.reason.length > 0 && isContentDataSafe(preview, trusted, secrets)) previews.set(issue.issueId, preview);
+  }
+
+  return previews;
+}
+
+function issueCatalog(all: readonly LearningIssue[], selected: readonly LearningIssue[], next: number,
+  handoffs: ReadonlySet<string>, previews: ReadonlyMap<string, CentralToolOpportunityPreview>): CentralRuntimeMaterial {
+  const entries = selected.map(issue => {
+    const handoff = handoffs.has(issue.issueId), preview = handoff ? undefined : previews.get(issue.issueId);
+    return { issueId: issue.issueId, owner: learningIssueOwner(issue), problem: issue.problemKey,
+      reportCount: issue.reports.length, role: handoff ? "known_learning_handoff_not_new_business" : "original_report",
+      noticeRef: handoff ? null : issueNoticeRef(issue, preview), readRef: issueRef(issue),
+      ...(preview === undefined ? {} : { toolOpportunity: preview }) };
+  });
   const text = canonicalJson({ role: "original_report_catalog_not_read_body", availableIssues: all.length,
-    shownIssues: selected.length, nextReadRef: next < all.length ? `central-runtime-issue-catalog:${next}` : null,
-    entries: selected.map(issue => ({ issueId: issue.issueId, owner: learningIssueOwner(issue), problem: issue.problemKey,
-      reportCount: issue.reports.length, role: handoffs.has(issue.issueId) ? "known_learning_handoff_not_new_business" : "original_report",
-      noticeRef: handoffs.has(issue.issueId) ? null : issueNoticeRef(issue), readRef: issueRef(issue) })) });
-  return { ref: `central-runtime-catalog:${contentHashOf(text)}`, kind: "source", text, sourceRefs: selected.filter(issue => !handoffs.has(issue.issueId)).map(issueNoticeRef) };
+    shownIssues: selected.length, nextReadRef: next < all.length ? `central-runtime-issue-catalog:${next}` : null, entries });
+  return { ref: `central-runtime-catalog:${contentHashOf(text)}`, kind: "source", text, sourceRefs: entries.flatMap(entry => entry.noticeRef ?? []) };
 }
 
 function exactBoardMaterial(board: BoardState, issues: readonly LearningIssue[], ref: string,
@@ -656,7 +714,8 @@ function exactBoardMaterial(board: BoardState, issues: readonly LearningIssue[],
   const catalog = /^central-runtime-issue-catalog:(\d+)$/.exec(ref);
   if (catalog !== null) {
     const start = Number(catalog[1]), native = centralNativeSourceRelations(board, options.scope, issues, undefined, options.compatibleScopes, options.secrets);
-    return issueCatalog(issues, issues.slice(start, start + 32), start + 32, native.handoffs);
+    const selected = issues.slice(start, start + 32);
+    return issueCatalog(issues, selected, start + 32, native.handoffs, toolOpportunityPreviews(board, selected, options));
   }
 
   const issue = issues.find(item => issueRef(item) === ref || item.issueId === ref || item.reports.some(report => report.reportId === ref));

@@ -61,6 +61,8 @@ export type MethodBeatObservation = {
 /** 一次请求要注入什么，由执行侧提问。 */
 export type MethodSlotRequest = {
   readonly availableChars?: number;
+  /** A reserved report may reference existing method use without advertising a new method. */
+  readonly feedbackOnly?: true;
   readonly previousExecutionSpan?: MethodExecutionSpan;
   readonly requestBoundarySequence?: number;
   readonly retrievalCue?: string;

@@ -6,7 +6,7 @@ import { temporaryPath } from '../../../scripts/workspace-paths.mjs';
 import { createToolProfileService } from '../../src/tooling/tool-profile-service.mjs';
 
 test('Code and Work inject the built-in preview server without package install or computer control', async t => {
-  const scratch = temporaryPath('model-preview-profile');
+  const scratch = (process.env.TRYLO_TEST_SCRATCH ? path.join(process.env.TRYLO_TEST_SCRATCH, 'model-preview-profile') : temporaryPath('model-preview-profile'));
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(path.join(scratch, 'profile-'));
   t.after(() => rm(root, { recursive: true, force: true }));

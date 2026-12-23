@@ -8,9 +8,10 @@ import { readCentralPursuitObservations } from "./pursuit-observations.js";
 import { lookupCentralResponseEvidence } from "./response-discovery.js";
 import type { CentralResponseDiscoveryBinding, CentralResponseDiscoveryResult } from "./response-discovery.js";
 import { resolveCentralResponseContexts } from "./response-context.js";
-import { assessCentralEconomicEvidence } from "./economic-evidence.js";
+import { responseEvidenceFor } from "./response-evidence.js";
+import { assessCentralEconomicEvidence, type CentralEconomicEvidenceResult } from "./economic-evidence.js";
 import type { CentralEconomicNegativeEvidence, CentralEconomicEvidenceAssessment, CentralConditionalResponseDiagnostic } from "./economic-evidence.js";
-import type { CentralEconomicStageBinding, CentralLearningEvidenceInput, CentralLearningEvidenceResult } from "./evidence-decision-contract.js";
+import type { CentralLearningSelection, CentralEconomicStageBinding, CentralLearningEvidenceInput, CentralLearningEvidenceResult } from "./evidence-decision-contract.js";
 
 export type { CentralLearningEvidenceInput, CentralLearningEvidenceResult, CentralLearningDispatchDecision,
   CentralLearningDispatchStep, CentralEconomicStageBinding } from "./evidence-decision-contract.js";
@@ -24,7 +25,7 @@ function sourceBinding(binding: CentralEconomicStageBinding): CentralResponseDis
 
 function pursuit(input: CentralPursuitInput, discovery: Extract<CentralResponseDiscoveryResult, { status: "ready" }>,
   sourceRefs: readonly string[], reasons: readonly string[], economicConstraints: readonly CentralEconomicNegativeEvidence[] = [],
-  conditionalResponses: readonly CentralConditionalResponseDiagnostic[] = []): CentralLearningEvidenceResult {
+  conditionalResponses: readonly CentralConditionalResponseDiagnostic[] = []): CentralLearningSelection {
   const valuation = decideCentralLearningPursuit(input);
   return valuation.status === "rejected" ? valuation : { status: "decided", mode: "stage_objective_pursuit",
     decisionRef: `central-evidence-decision:${contentHashOf({ valuationRef: valuation.decisionRef, discovery,
@@ -33,7 +34,7 @@ function pursuit(input: CentralPursuitInput, discovery: Extract<CentralResponseD
 }
 
 function economic(assessment: CentralEconomicEvidenceAssessment,
-  discovery: Extract<CentralResponseDiscoveryResult, { status: "ready" }>, conditionalResponses: readonly CentralConditionalResponseDiagnostic[]): CentralLearningEvidenceResult {
+  discovery: Extract<CentralResponseDiscoveryResult, { status: "ready" }>, conditionalResponses: readonly CentralConditionalResponseDiagnostic[]): CentralLearningSelection {
   return { status: "decided", mode: "economic_response", decisionRef: assessment.decision.decisionRef,
     basis: assessment.input.prediction.basis, nextStep: assessment.actions.nextStep,
     valuation: assessment.decision, discovery, sourceRefs: assessment.source.sourceRefs, conditionalResponses };
@@ -76,14 +77,33 @@ export function decideCentralLearningWithEvidence(input: CentralLearningEvidence
     if (previous === undefined) bindings.push(automatic);
   }
 
-  const discovery = lookupCentralResponseEvidence({ board: input.board, scope: input.basis.scope,
-    candidates: input.candidates, bindings });
-  if (discovery.status !== "ready") return { status: "rejected", reason: discovery.reason };
+  // A declared but unmatched current context supersedes exact historical
+  // matching. A replacement may still seek its own first observation.
+  const unavailable = new Set(contexts.unmatched.map(row => row.opportunityId));
+  if (bindings.some(row => unavailable.has(row.opportunityId))) {
+    return { status: "rejected", reason: "central_economic_binding_conflict" };
+  }
 
-  const reasons = [...contexts.unmatched.map(row => row.reason), ...discovery.unmatched.map(row => row.reason)];
+  const found = lookupCentralResponseEvidence({ board: input.board, scope: input.basis.scope,
+    candidates: input.candidates.filter(row => !unavailable.has(row.opportunity.opportunityId)), bindings });
+  if (found.status !== "ready") return { status: "rejected", reason: found.reason };
+
+  const discovery = { ...found, unmatched: [...found.unmatched, ...contexts.unmatched.map(row => ({
+    ...row, sourceRefs: [input.responseContexts!.find(item => item.opportunityId === row.opportunityId)!.context.sourceRef],
+  }))] };
+
   const assessed = assessCentralEconomicEvidence(input, discovery);
   if (assessed.status !== "ready") return assessed;
 
+  const selection = selectStep(pursuitInput, discovery, assessed, observed.sourceRef);
+  return selection.status === "rejected" ? selection
+    : { ...selection, responseEvidence: responseEvidenceFor(input.candidates, assessed) };
+}
+
+function selectStep(pursuitInput: CentralPursuitInput, discovery: Extract<CentralResponseDiscoveryResult, { status: "ready" }>,
+  assessed: Extract<CentralEconomicEvidenceResult, { status: "ready" }>, observationRef: string): CentralLearningSelection {
+  const { candidates } = pursuitInput;
+  const reasons = discovery.unmatched.map(row => row.reason);
   const negative = new Set(assessed.negative.map(row => row.opportunityId));
   // Do not switch an identified negative economic investment into a positive
   // proposal-count score merely because another source lacks effect history.
@@ -91,8 +111,8 @@ export function decideCentralLearningWithEvidence(input: CentralLearningEvidence
     && negative.has(item.actions.nextStep.evaluation.candidate.opportunity.opportunityId));
   if (cleanup !== undefined) return economic(cleanup, discovery, assessed.conditionalResponses);
 
-  const full = assessed.assessments.filter(item => input.candidates.length > 0
-    && item.input.prediction.opportunities.length === input.candidates.length && item.source.identifiedOpportunityIds.length > 0);
+  const full = assessed.assessments.filter(item => candidates.length > 0
+    && item.input.prediction.opportunities.length === candidates.length && item.source.identifiedOpportunityIds.length > 0);
   if (full.length > 1) return { status: "rejected", reason: "economic_target_ambiguous" };
 
   if (full.length === 1) {
@@ -111,11 +131,11 @@ export function decideCentralLearningWithEvidence(input: CentralLearningEvidence
 
     const allowed = new Set(unresolvedLearning);
 
-    return pursuit({ ...pursuitInput, candidates: input.candidates.filter(row => allowed.has(row.opportunity.opportunityId)) },
-      discovery, [observed.sourceRef, ...assessed.sourceRefs], [...reasons, "bounded_learning_with_unresolved_economic_response"], assessed.negative, assessed.conditionalResponses);
+    return pursuit({ ...pursuitInput, candidates: candidates.filter(row => allowed.has(row.opportunity.opportunityId)) },
+      discovery, [observationRef, ...assessed.sourceRefs], [...reasons, "bounded_learning_with_unresolved_economic_response"], assessed.negative, assessed.conditionalResponses);
   }
 
-  return pursuit({ ...pursuitInput, candidates: input.candidates.filter(row => !negative.has(row.opportunity.opportunityId)) },
-    discovery, [observed.sourceRef, ...assessed.sourceRefs], [...reasons, ...assessed.unusable.map(row => row.reason),
+  return pursuit({ ...pursuitInput, candidates: candidates.filter(row => !negative.has(row.opportunity.opportunityId)) },
+    discovery, [observationRef, ...assessed.sourceRefs], [...reasons, ...assessed.unusable.map(row => row.reason),
       "economic_common_target_not_identified", ...assessed.negative.map(row => `identified_negative_economic_stage:${row.opportunityId}`)], assessed.negative, assessed.conditionalResponses);
 }

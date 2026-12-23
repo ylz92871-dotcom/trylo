@@ -105,6 +105,7 @@ export function partitionSideModeTurn(
     if (
       message.kind === 'error' ||
       message.kind === 'notice' ||
+      message.kind === 'command' ||
       message.kind === 'deliverable' ||
       message.kind === 'artifact' ||
       message.kind === 'approval'

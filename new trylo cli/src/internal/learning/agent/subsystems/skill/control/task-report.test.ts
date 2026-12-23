@@ -34,3 +34,17 @@ test("unverified human attribution qualifies transport facts without blocking pr
     assert.doesNotMatch(JSON.stringify(report), /PRIVATE_MIXED_TRANSPORT_TEXT/);
   }
 });
+
+test("explicitly chosen text-only sources nominate the same issue without copying their content", () => {
+  const input = { sessionId: "session", turnId: "text", transcript: [
+    { kind: "user" as const, sequence: 1, text: "private reusable procedure" },
+  ], selection: "explicit" as const };
+  const report = skillTaskReport(input);
+
+  assert.ok(report);
+  assert.equal(report.versionId, "session");
+  assert.equal(report.taskId, "text");
+  assert.equal(skillTaskReport({ ...input, selection: "passive", historyLoadedSkills: ["table-export"] })?.sourceRef, report.sourceRef);
+  assert.equal(skillTaskReport({ ...input, transcript: [] }), undefined);
+  assert.doesNotMatch(JSON.stringify(report), /private reusable procedure/);
+});

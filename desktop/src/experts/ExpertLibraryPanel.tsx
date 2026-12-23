@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, BookOpen, Pencil, Plus } from 'lucide-react'
+import { ArrowLeft, BookOpen, Pencil, Sparkles } from 'lucide-react'
 import type {
   ExpertRequest,
   ExpertVersion,
 } from '../../../new trylo cli/src/internal/subagent/experts/contracts'
 import type { ExpertLibraryClient } from './client'
+import { isExpertLibrarySnapshotFresh, readExpertLibrarySnapshot } from './client'
 import { ExpertConfigurationEditor } from './ExpertConfigurationEditor'
 import { ExpertCatalog } from './ExpertCatalog'
-import { EXPERT_REQUEST_LABELS as STATE_LABELS } from './presentation'
+import {
+  EXPERT_REQUEST_LABELS as STATE_LABELS,
+  EXPERT_ROLE_LABELS,
+  expertTone,
+} from './presentation'
 import { ExpertConfigurationSummary } from './ExpertConfigurationSummary'
 import './experts.css'
 import { LibraryDocumentReader } from '../components/tool-library/LibraryDocumentReader'
@@ -20,46 +25,41 @@ type Selection =
   | { readonly kind: 'expert'; readonly expert: ExpertVersion }
   | { readonly kind: 'request'; readonly request: ExpertRequest }
 
+const CREATE_SUGGESTIONS = [
+  '前端无障碍专家，依据 WAI 文档检查键盘导航与焦点恢复，与验收成员交接问题',
+  '周报汇总专家，按项目维度整理进展、风险和下周计划',
+  '合同条款审查专家，标注风险条款、依据和修改建议',
+]
+
 /** Independent settings content. The caller supplies the real protocol client and surrounding shell. */
 export function ExpertLibraryPanel({
   client,
   initialRequestId,
+  onUseExpert,
 }: {
   readonly client: ExpertLibraryClient
   readonly initialRequestId?: string
+  /** Hands a built-in or saved expert to the caller's composer as an expert-backed request. */
+  readonly onUseExpert?: (expert: ExpertVersion) => void
 }) {
-  const [experts, setExperts] = useState<readonly ExpertVersion[]>([])
-  const [requests, setRequests] = useState<readonly ExpertRequest[]>([])
+  const cached = readExpertLibrarySnapshot(client)
+  const [experts, setExperts] = useState<readonly ExpertVersion[]>(() => cached?.experts ?? [])
+  const [requests, setRequests] = useState<readonly ExpertRequest[]>(() => cached?.requests ?? [])
   const [selection, setSelection] = useState<Selection>({ kind: 'browse' })
   const [documentOpen, setDocumentOpen] = useState(false)
-  const [mobileDetail, setMobileDetail] = useState(false)
   const catalogEntry = useRef<HTMLButtonElement | null>(null)
   const catalogBack = useRef<HTMLButtonElement | null>(null)
   const panel = useRef<HTMLElement | null>(null)
   const enterDetail = () => {
     catalogEntry.current =
       document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
-    setMobileDetail(true)
-    requestAnimationFrame(() => {
-      if (window.matchMedia?.('(max-width: 760px)').matches) catalogBack.current?.focus()
-    })
   }
   const returnToCatalog = () => {
-    setMobileDetail(false)
+    setSelection({ kind: 'browse' })
     requestAnimationFrame(() => {
       const entry = catalogEntry.current?.isConnected
         ? catalogEntry.current
-        : (Array.from(
-            panel.current?.querySelectorAll<HTMLButtonElement>('[data-expert-id]') ?? [],
-          ).find(
-            (button) =>
-              button.dataset.expertId ===
-              (selection.kind === 'expert'
-                ? selection.expert.expertId
-                : selection.kind === 'request'
-                  ? selection.request.expertId
-                  : undefined),
-          ) ?? panel.current?.querySelector<HTMLButtonElement>('.expert-library__list button'))
+        : panel.current?.querySelector<HTMLButtonElement>('[data-expert-id]')
       entry?.focus()
     })
   }
@@ -67,7 +67,9 @@ export function ExpertLibraryPanel({
   const [queriedText, setQueriedText] = useState('')
   const [instruction, setInstruction] = useState('')
   const [feedback, setFeedback] = useState('')
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(() =>
+    cached?.experts !== undefined ? 'ready' : 'loading',
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pendingEdits, setPendingEdits] = useState(false)
@@ -86,26 +88,16 @@ export function ExpertLibraryPanel({
       setRequests(nextRequests)
       if (
         initialRequestId &&
-        nextRequests.some((request) => request.requestId === initialRequestId)
-      )
-        setMobileDetail(true)
-      if (
-        initialRequestId &&
         !nextRequests.some((request) => request.requestId === initialRequestId)
       ) {
         setError('没有在当前工作区读到指定的专家申请，请刷新或检查来源。')
       }
       setSelection((previous) => {
+        if (previous.kind !== 'browse') return previous
         const requested = initialRequestId
           ? nextRequests.find((request) => request.requestId === initialRequestId)
           : undefined
-        if (previous.kind === 'browse')
-          return requested
-            ? { kind: 'request', request: requested }
-            : nextExperts[0]
-              ? { kind: 'expert', expert: nextExperts[0] }
-              : { kind: 'new' }
-        return previous
+        return requested ? { kind: 'request', request: requested } : previous
       })
       setPhase('ready')
     },
@@ -114,22 +106,34 @@ export function ExpertLibraryPanel({
   useEffect(() => {
     const controller = new AbortController()
     lifecycle.current = controller
-    setPhase('loading')
+    const snapshot = readExpertLibrarySnapshot(client)
+    const hasData = snapshot?.experts !== undefined
+    const fresh = initialRequestId === undefined && isExpertLibrarySnapshotFresh(snapshot)
+    if (hasData) {
+      setExperts(snapshot?.experts ?? [])
+      setRequests(snapshot?.requests ?? [])
+    }
+    setPhase(hasData ? 'ready' : 'loading')
     setSelection({ kind: 'browse' })
-    setMobileDetail(false)
     setError(null)
     setBusy(false)
     operationPending.current = false
+    if (fresh) {
+      return () => {
+        controller.abort()
+        lifecycle.current = null
+      }
+    }
     void reload('', controller.signal).catch((cause) => {
       if (controller.signal.aborted) return
       setError(messageOf(cause))
-      setPhase('error')
+      if (!hasData) setPhase('error')
     })
     return () => {
       controller.abort()
       lifecycle.current = null
     }
-  }, [reload])
+  }, [client, initialRequestId, reload])
 
   const perform = async (action: (signal: AbortSignal) => Promise<void>) => {
     const signal = lifecycle.current?.signal
@@ -150,8 +154,13 @@ export function ExpertLibraryPanel({
   }
   const showRequest = (request: ExpertRequest) => {
     setSelection({ kind: 'request', request })
-    setMobileDetail(true)
     setPendingEdits(false)
+  }
+  const openCreate = (initialInstruction = '') => {
+    enterDetail()
+    setSelection({ kind: 'new' })
+    setInstruction(initialInstruction)
+    setFeedback('')
   }
   const currentRequest = selection.kind === 'request' ? selection.request : undefined
   const configuration =
@@ -194,32 +203,11 @@ export function ExpertLibraryPanel({
     <section
       ref={panel}
       className="expert-library library-reader-boundary learning-center"
-      data-mobile-detail={mobileDetail}
+      data-mobile-detail={selection.kind === 'browse' ? 'false' : 'true'}
       aria-label="Trylo 专家库"
       aria-busy={busy || phase === 'loading'}
       data-ui
     >
-      <header className="expert-library__header">
-        <div>
-          <h2>专家库</h2>
-          <p>查找适合任务的专家，阅读具体方法与依据。</p>
-        </div>
-        <button
-          type="button"
-          className="expert-button"
-          disabled={busy}
-          onClick={(event) => {
-            event.currentTarget.focus()
-            enterDetail()
-            setSelection({ kind: 'new' })
-            setInstruction('')
-            setFeedback('')
-          }}
-        >
-          <Plus size={16} aria-hidden="true" />
-          新建专家
-        </button>
-      </header>
       {error !== null && (
         <div className="expert-library__error" role="alert">
           <span>{error}</span>
@@ -243,8 +231,6 @@ export function ExpertLibraryPanel({
           phase={phase}
           text={search}
           queriedText={queriedText}
-          selectedExpertId={selection.kind === 'expert' ? selection.expert.expertId : undefined}
-          selectedRequestId={currentRequest?.requestId}
           onText={setSearch}
           onQuery={() => {
             void perform((signal) => reload(search, signal))
@@ -260,91 +246,178 @@ export function ExpertLibraryPanel({
             showRequest(request)
             setFeedback(request.feedback ?? '')
           }}
+          onCreate={() => openCreate()}
         />
         <div className="expert-library__detail">
           <button
             type="button"
             ref={catalogBack}
-            className="expert-button expert-library__mobile-back"
+            className="expert-button expert-library__back"
             onClick={returnToCatalog}
           >
             <ArrowLeft size={16} aria-hidden="true" />
-            返回专家列表
+            返回专家库
           </button>
           {selection.kind === 'expert' && (
-            <header className="expert-library__profile-header">
-              <div>
-                <div className="expert-library__profile-identity">
-                  <ExpertObjectIcon configuration={selection.expert.configuration} detail />
-                  <h3>{selection.expert.configuration.displayName}</h3>
-                </div>
-                <p>{selection.expert.configuration.specialty}</p>
-                <p className="expert-library__hint">
-                  已保存 · v{selection.expert.version} ·{' '}
-                  {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(
-                    selection.expert.createdAt,
-                  )}
-                </p>
-              </div>
-              <button type="button" className="expert-button" onClick={() => setDocumentOpen(true)}>
-                <BookOpen size={16} aria-hidden="true" />
-                阅读完整专家说明
-              </button>
-            </header>
-          )}
-          {selection.kind === 'expert' && (
-            <div className="expert-library__manual-edit">
-              <button
-                type="button"
-                className="expert-button"
-                disabled={busy}
-                onClick={() => {
-                  void perform(async (signal) => {
-                    const request = await client.draftRevision(
-                      selection.expert.expertId,
-                      signal,
-                      selection.expert,
-                    )
-                    if (signal.aborted) return
-                    showRequest(request)
-                    await reload(search, signal)
-                  })
-                }}
+            <>
+              <header
+                className="expert-profile"
+                data-tone={expertTone(selection.expert.builtin?.category)}
               >
-                <Pencil size={16} aria-hidden="true" />
-                编辑配置
-              </button>
-              <p className="expert-library__hint">
-                直接调整职责、工具、技能或方法，无需重新构建。完成后重新审核长期保存。
-              </p>
-              <details className="expert-library__natural-revision">
-                <summary>用要求生成修订</summary>
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    void create()
-                  }}
-                >
-                  <label>
-                    <span>修改要求</span>
-                    <textarea
-                      rows={3}
-                      value={instruction}
-                      disabled={busy}
-                      onChange={(event) => setInstruction(event.target.value)}
-                      placeholder="说明需要调整的能力、方法或交接方式"
-                    />
-                  </label>
+                <div className="expert-profile__top">
+                  <ExpertObjectIcon
+                    configuration={selection.expert.configuration}
+                    builtin={selection.expert.builtin}
+                    detail
+                  />
+                  <div className="expert-profile__identity">
+                    <p className="expert-profile__eyebrow">
+                      {selection.expert.builtin
+                        ? `内置专家 · ${selection.expert.builtin.category}`
+                        : '我的专家 · 已保存版本'}
+                    </p>
+                    <div className="expert-profile__name-row">
+                      <h3>{selection.expert.configuration.displayName}</h3>
+                      {selection.expert.builtin?.featured && (
+                        <span className="expert-mark expert-mark--featured">编辑精选</span>
+                      )}
+                    </div>
+                    <p className="expert-profile__meta">
+                      {EXPERT_ROLE_LABELS[selection.expert.configuration.baseRole]}席位 · v
+                      {selection.expert.version} ·{' '}
+                      {selection.expert.builtin
+                        ? '随应用提供，只读保存'
+                        : `保存于 ${new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(selection.expert.createdAt)}`}
+                    </p>
+                    <p className="expert-profile__specialty">
+                      {selection.expert.configuration.specialty}
+                    </p>
+                  </div>
+                </div>
+                {selection.expert.builtin && selection.expert.builtin.tags.length > 0 && (
+                  <p className="expert-profile__tags" aria-label="擅长领域">
+                    {selection.expert.builtin.tags.join(' / ')}
+                  </p>
+                )}
+                {selection.expert.builtin && selection.expert.builtin.examples.length > 0 && (
+                  <div className="expert-examples">
+                    <h4>可以这样用它</h4>
+                    <ul>
+                      {selection.expert.builtin.examples.map((example, index) => (
+                        <li key={example}>
+                          <span className="expert-examples__index" aria-hidden="true">
+                            {String(index + 1).padStart(2, '0')}
+                          </span>
+                          <span>{example}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="expert-profile__actions">
+                  {selection.expert.builtin ? (
+                    <>
+                      {onUseExpert && (
+                        <button
+                          type="button"
+                          className="expert-button expert-button--primary"
+                          disabled={busy}
+                          onClick={() => onUseExpert(selection.expert)}
+                        >
+                          <Sparkles size={16} aria-hidden="true" />让 Personal Agent 使用
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="expert-button"
+                        disabled={busy}
+                        onClick={() => openCreate(prefillFrom(selection.expert))}
+                      >
+                        <Pencil size={16} aria-hidden="true" />
+                        基于此专家新建
+                      </button>
+                      <button
+                        type="button"
+                        className="expert-button"
+                        onClick={() => setDocumentOpen(true)}
+                      >
+                        <BookOpen size={16} aria-hidden="true" />
+                        阅读完整专家说明
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="expert-button expert-button--primary"
+                      onClick={() => setDocumentOpen(true)}
+                    >
+                      <BookOpen size={16} aria-hidden="true" />
+                      阅读完整专家说明
+                    </button>
+                  )}
+                </div>
+                {selection.expert.builtin && (
+                  <p className="expert-profile__usage">
+                    内置专家随应用提供、只读保存。可以在团队编写器中为成员「选用已有专家」，也可以让
+                    Personal Agent 读取它的方法与约束来推进当前任务。
+                  </p>
+                )}
+              </header>
+              {!selection.expert.builtin && (
+                <div className="expert-library__manual-edit">
                   <button
-                    type="submit"
+                    type="button"
                     className="expert-button"
-                    disabled={busy || !instruction.trim()}
+                    disabled={busy}
+                    onClick={() => {
+                      void perform(async (signal) => {
+                        const request = await client.draftRevision(
+                          selection.expert.expertId,
+                          signal,
+                          selection.expert,
+                        )
+                        if (signal.aborted) return
+                        showRequest(request)
+                        await reload(search, signal)
+                      })
+                    }}
                   >
-                    同意生成修订
+                    <Pencil size={16} aria-hidden="true" />
+                    编辑配置
                   </button>
-                </form>
-              </details>
-            </div>
+                  <p className="expert-library__hint">
+                    直接调整职责、工具、技能或方法，无需重新构建。完成后重新审核长期保存。
+                  </p>
+                  <details className="expert-library__natural-revision">
+                    <summary>用要求生成修订</summary>
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        void create()
+                      }}
+                    >
+                      <label>
+                        <span>修改要求</span>
+                        <textarea
+                          rows={3}
+                          value={instruction}
+                          disabled={busy}
+                          onChange={(event) => setInstruction(event.target.value)}
+                          placeholder="说明需要调整的能力、方法或交接方式"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        className="expert-button"
+                        disabled={busy || !instruction.trim()}
+                      >
+                        同意生成修订
+                      </button>
+                    </form>
+                  </details>
+                </div>
+              )}
+            </>
           )}
           {selection.kind === 'new' && (
             <form
@@ -355,11 +428,14 @@ export function ExpertLibraryPanel({
               }}
             >
               <h3>创建专项专家</h3>
+              <p className="expert-library__hint">
+                先查询已有专家，合适时直接复用。 创建获授权后会检索专项资源并构建配置。
+              </p>
               <label>
                 <span>用自然语言描述专家</span>
                 <textarea
                   required
-                  rows={4}
+                  rows={5}
                   maxLength={8000}
                   disabled={busy}
                   value={instruction}
@@ -367,9 +443,22 @@ export function ExpertLibraryPanel({
                   placeholder="例如：创建前端无障碍专家，依据 WAI 文档检查键盘导航，与验收成员交接问题"
                 />
               </label>
-              <p className="expert-library__hint">
-                先查询已有专家，合适时直接复用。 创建获授权后会检索专项资源并构建配置。
-              </p>
+              <div className="expert-library__suggestions">
+                <span>试试这些方向</span>
+                <div>
+                  {CREATE_SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      className="expert-suggestion"
+                      disabled={busy}
+                      onClick={() => setInstruction(suggestion)}
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button
                 type="submit"
                 className="expert-button expert-button--primary"
@@ -384,7 +473,7 @@ export function ExpertLibraryPanel({
               <div className="expert-library__section-title">
                 <h3 className="expert-library__request-identity">
                   {currentRequest.configuration && (
-                    <ExpertObjectIcon configuration={currentRequest.configuration} detail />
+                    <ExpertObjectIcon configuration={currentRequest.configuration} />
                   )}
                   {currentRequest.configuration?.displayName ?? '专家创建请求'}
                 </h3>
@@ -552,6 +641,11 @@ export function ExpertLibraryPanel({
       )}
     </section>
   )
+}
+
+function prefillFrom(expert: ExpertVersion): string {
+  const configuration = expert.configuration
+  return `基于内置专家「${configuration.displayName}」创建一位适合我当前场景的专项专家：${configuration.specialty} 沿用其${configuration.methods.map((method) => `“${method.title}”`).join('、')}等方法，按我的实际任务范围、约束和依据重新整理配置。`
 }
 
 function messageOf(cause: unknown): string {

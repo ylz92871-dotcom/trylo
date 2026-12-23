@@ -24,6 +24,7 @@ import { pairCancelledToolCalls } from "./transcript-append.js";
 import { parentUsageFields, createAuxiliaryUsageLedger, type AuxiliaryUsageLedger } from "./auxiliary-usage.js";
 import type { PromptInputCheckpoint } from "../ports/prompt-input.js";
 import { recoverPromptInputCheckpoint, type PromptInputCheckpointRecovery } from "./prompt-input-records.js";
+import { waitForProviderWindow } from "./rate-limit-recovery.js";
 
 /**
  * Where a turn's runtime host is built, and where it is read back.
@@ -92,6 +93,8 @@ export type Engine = {
   progressEnvelopeCount: number;
   /** An immutable transcript view is reusable only after its write was acknowledged. */
   progressTranscript?: Transcript;
+  /** Last durability degradation announced to the user; repeating it adds noise, not facts. */
+  durabilityWarning?: string;
   compaction: CompactionLedger;
   seedMessages: ReadonlyArray<ProviderMessage>;
   grants: PermissionGrantCache;
@@ -107,6 +110,14 @@ export type Engine = {
   setAsideInput: ReadonlyArray<AddressedUserInput>;
   /** Observed gap compactions; telemetry, never an implicit task ceiling. */
   gapCompactions: number;
+  /**
+   * Premature-stop guard circuit-breaker state: counts zero-tool `stop`
+   * continuations since the last tool call and tracks the normalized text fingerprint to stop
+   * identical empty replies from looping.
+   */
+  prematureStopRecoveries: number;
+  lastPrematureStopFingerprint?: string;
+  readonly maxPrematureStopContinuations?: number;
   /**
    * Reactive recoveries this turn (WP09.3/L06): a provider rejection that a
    * compaction can answer may be retried when the projected request shrank.
@@ -135,6 +146,8 @@ export type Engine = {
   onEnvelope?: EnvelopeSink;
   /** Lent by the host (`RunTurnRequest.now`); the loop never reads a clock itself. */
   now: () => number;
+  /** Abortable wait before retrying a request after a provider recovery hint. */
+  providerWait: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 
 /**
@@ -191,10 +204,13 @@ export async function assembleEngine(
     queue: [],
     setAsideInput: [],
     gapCompactions: 0,
+    prematureStopRecoveries: 0,
+    ...(request.maxPrematureStopContinuations === undefined ? {} : { maxPrematureStopContinuations: request.maxPrematureStopContinuations }),
     reactiveCompactions: 0,
     checkpoint: checkpointState(),
     turnDiff: createTurnDiffTracker(),
     now: request.now ?? (() => 0),
+    providerWait: request.providerWait ?? waitForProviderWindow,
     ...(assembled.degradedReason !== undefined
       ? { contextDegradedReason: assembled.degradedReason }
       : {}),

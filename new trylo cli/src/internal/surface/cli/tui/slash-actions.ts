@@ -8,7 +8,8 @@ import { switchRunConnection } from "../connection-switch.js";
 import { isRunFailure, prepareRun, reportFailure, type RunFailure } from "../run-command.js";
 import { sessionLearningOptions, type SessionLearningOptions } from "../session-learning-options.js";
 import type { RunScaffold } from "../run-command.js";
-import { slashHelpText, type SlashInvocation } from "../slash.js";
+import type { SlashInvocation } from "../slash.js";
+import { commandHelp } from "./composer-commands.js";
 import { slashDiffText, slashReviewText, slashRollbackText } from "../review-slash.js";
 import { emptyTuiState, type TuiState } from "./state.js";
 import type { TuiIo } from "./io.js";
@@ -19,7 +20,7 @@ import { selectSession, restoredConversation } from "./session-menu.js";
 import { choose } from "./choose.js";
 import { listConnections } from "../connection-status.js";
 import { runPermissionAllow, runPermissionDeny, runPermissionGrants, runPermissionMode, runPermissionRevoke } from "./permission-ui.js";
-import { findToolResult, formatToolResultDetails } from "./tool-result-details.js";
+import { showToolResult } from "./tool-result-details.js";
 
 /**
  * What a slash command does to the TUI: the session-opening half and the
@@ -91,7 +92,7 @@ export async function tuiSlash(
   const { command, arg } = invocation;
   switch (command.kind) {
     case "help":
-      io.write(`${slashHelpText()}\n`);
+      io.write(`${commandHelp(io.size().columns, io.paint)}\n`);
       return { kind: "continue", scaffold, state };
     case "settings": {
       io.write(settingsText(ctx, scaffold));
@@ -100,8 +101,13 @@ export async function tuiSlash(
 
       const action = await choose(io, { title: "设置", items: [
         { id: "model", label: "更换模型" }, { id: "connect", label: "添加或编辑连接" }, { id: "mode", label: "操作权限" },
+        ...(io.theme ? [{ id: "theme", label: "终端配色", detail: io.theme.label() + "  ·  /theme" }] : []),
       ] });
       if (action === undefined) return { kind: "continue", scaffold, state };
+      if (action === "theme") {
+        await io.theme?.open(io, "");
+        return { kind: "continue", scaffold, state };
+      }
 
       const kind = action === "model" ? "model" : action === "connect" ? "connect" : "mode";
 
@@ -152,7 +158,7 @@ export async function tuiSlash(
           return { kind: "retry", scaffold, state, failure: next };
         }
 
-        io.write(`model ${next.model} (new session ${next.sessionId}; previous session ${scaffold.sessionId} stays resumable)\n`);
+        io.write(modelChanged(next, scaffold));
 
         return {
           kind: "continue",
@@ -166,7 +172,7 @@ export async function tuiSlash(
         return { kind: "retry", scaffold, state, failure: next };
       }
 
-      io.write(`model ${arg} (new session ${next.sessionId}; previous session ${scaffold.sessionId} stays resumable)\n`);
+      io.write(modelChanged(next, scaffold));
 
       return {
         kind: "continue",
@@ -278,13 +284,7 @@ export async function tuiSlash(
       runPermissionGrants(io, scaffold.permissions, arg);
       return { kind: "continue", scaffold, state };
     case "details": {
-      const entry = findToolResult(state.toolResults, arg);
-      if (entry === undefined) {
-        io.write("no matching tool result; /details last shows the newest\n");
-        return { kind: "continue", scaffold, state };
-      }
-
-      io.write(formatToolResultDetails(entry));
+      await showToolResult(io, state.toolResults, arg);
 
       return { kind: "continue", scaffold, state };
     }
@@ -315,7 +315,7 @@ export async function tuiSlash(
         return { kind: "stop", exitCode: reportFailure(ctx, next.failure) };
       }
 
-      io.write(`new session ${next.scaffold.sessionId}\n`);
+      io.write(`  已开启新会话  ${next.scaffold.sessionId}\n`);
 
       return {
         kind: "continue",
@@ -334,7 +334,7 @@ export async function tuiSlash(
       }
 
       await scaffold.close();
-      io.write(`resumed session ${sessionId}\n${restoredConversation(next.scaffold, io.size().columns)}`);
+      io.write(`  已恢复会话  ${sessionId}\n${restoredConversation(next.scaffold, io.size().columns)}`);
 
       return {
         kind: "continue",
@@ -348,4 +348,9 @@ export async function tuiSlash(
       return { kind: "continue", scaffold, state };
     }
   }
+}
+
+function modelChanged(next: RunScaffold, previous: RunScaffold): string {
+  return `  已切换至 ${next.providerId}/${next.model}  ·  新会话 ${next.sessionId}\n`
+    + `  使用 /resume ${previous.sessionId} 返回原会话\n`;
 }

@@ -5,10 +5,15 @@ const exited = child => child.exitCode !== null || (child.signalCode ?? null) !=
 
 function taskkill(pid) {
   return new Promise((resolve, reject) => {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, error => {
-      if (error) reject(error);
-      else resolve();
-    });
+    execFile(
+      'taskkill',
+      ['/PID', String(pid), '/T', '/F'],
+      { windowsHide: true, timeout: 10_000, killSignal: 'SIGKILL' },
+      error => {
+        if (error) reject(error);
+        else resolve();
+      },
+    );
   });
 }
 

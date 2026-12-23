@@ -21,6 +21,7 @@ import { KICAD_MCP_MANIFEST } from './manifests/kicad-mcp.mjs';
 import { JLCEDA_MCP_MANIFEST } from './manifests/jlceda-mcp.mjs';
 import { FREECAD_MCP_MANIFEST } from './manifests/freecad-mcp.mjs';
 import { BLENDER_MCP_MANIFEST } from './manifests/blender-mcp.mjs';
+import { EMBODIMENT } from './embodiment/contract.mjs';
 
 export const CATALOG_SCHEMA_VERSION = 1;
 export const CORE_TOOL_RUNTIME_REVISION = 9;
@@ -38,6 +39,16 @@ const MANIFESTS = Object.freeze([
   FREECAD_MCP_MANIFEST,
   BLENDER_MCP_MANIFEST,
 ]);
+
+/**
+ * Host-owned servers that never install and never download: the Service Host
+ * mounts them itself and the Profile only decides whether they are available.
+ *
+ * They share the MCP server namespace with packages, so the catalog keeps both
+ * in one place — a package manifest that claims one of these names is a load
+ * defect, not a runtime surprise.
+ */
+const BUILTIN_SERVERS = Object.freeze([EMBODIMENT]);
 
 /** Windows-MCP's tool allowlist is argv-enforced; export it for reuse. */
 export { WINDOWS_MCP_ALLOWED_TOOLS };
@@ -112,6 +123,9 @@ export function validateManifest(manifest) {
     problems.push(`activation must be one of ${ACTIVATIONS.join('|')}`);
   }
   if (!isNonEmptyString(manifest.classifierId)) problems.push('classifierId is required');
+  const serverName = manifest.mcp?.serverName;
+  const builtin = BUILTIN_SERVERS.find(server => server.serverName === serverName);
+  if (builtin) problems.push(`mcp.serverName '${serverName}' belongs to the host-owned server '${builtin.id}'`);
 
   const source = manifest.source;
   if (!source || !isNonEmptyString(source.repository) || !isNonEmptyString(source.license)) {
@@ -416,6 +430,16 @@ export function createToolCatalog({ manifests = MANIFESTS, target = `${process.p
     mcpPrefix(id) {
       const manifest = byId.get(id);
       return manifest ? `mcp__${manifest.mcp.serverName}` : null;
+    },
+
+    /** Host-owned servers (they never install; the Profile mounts them). */
+    builtins() {
+      return [...BUILTIN_SERVERS];
+    },
+
+    /** One namespace for every MCP server name the catalog knows. */
+    serverNames() {
+      return [...byId.values()].map(manifest => manifest.mcp.serverName).concat(BUILTIN_SERVERS.map(server => server.serverName));
     },
 
     /** Manifests rejected at load time. Empty in a healthy build. */

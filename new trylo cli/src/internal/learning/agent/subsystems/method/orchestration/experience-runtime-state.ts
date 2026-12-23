@@ -1,10 +1,9 @@
 import { shortId } from "../../../../domains/shared/hash.js";
 import { canonicalCardJson, type VariantRecord } from "../domain/contracts.js";
 import { bounded, isContext, isDecision, MAX_METHOD_EXPERIENCE_FACTS } from "../domain/experience-facts.js";
-import { archived, effectivePredicate, hasScopeHistory, projectMaturity, scopeEnabled, scopesOf } from "../domain/experience-state.js";
-import { matchesScope } from "../domain/scope-learning.js";
+import { archived, hasScopeHistory, projectMaturity } from "../domain/experience-state.js";
 import { METHOD_CONTEXT_TOOL, type ExperienceContext, type ExperienceDecision, type ExperienceRuntimePort, type ExperienceSelection, type ExperienceConditionRequest, type ExperienceSourceTrial } from "../experience-port.js";
-import type { MethodBeatReport, MethodFeedbackNotice, MethodSlotDelivery } from "../port.js";
+import type { MethodBeatReport, MethodFeedbackNotice, MethodRequest, MethodSlotDelivery } from "../port.js";
 import { reviewExperiences } from "./experience-review.js";
 import { canonicalObservations } from "../domain/inference-observations.js";
 import { recordExecutionTrace } from "./experience-trace.js";
@@ -14,9 +13,10 @@ import { isMethodExecutionSpan, type MethodExecutionSpan } from "../domain/execu
 import { expandExperience } from "./experience-expand.js";
 import { sourceNeedsDeliberateTrial } from "../domain/source-trial-policy.js";
 import { isMethodApplicationReport, sameNormalizedApplicationReport } from "../domain/application-report.js";
-import { contextCatalog, contextConditions, hookInstructions, selectedDelivery, selectExperiences, usableScopes } from "./experience-selection.js";
+import { allowsProactiveReadTrial, contextCatalog, contextConditions, feedbackOnlyDelivery, hookInstructions,
+  legacySuppressedVersions, legacyUseFeature, matchingScopes, planExperiences, selectedDelivery } from "./experience-selection.js";
 import { isCentralResearchMethodOrigin, methodOriginTaskId } from "../domain/research-origin.js";
-import { type ExperienceView, type ExperienceRuntimeOptions } from "./experience-runtime-contract.js";
+import { StaleMethodDecision, type ExperienceView, type ExperienceRuntimeOptions } from "./experience-runtime-contract.js";
 
 /** Task bindings are local; persistent facts and feedback remain owned by the injected Board store. */
 export class ExperienceRuntimeState {
@@ -31,7 +31,7 @@ export class ExperienceRuntimeState {
   private planningTaskId: string | undefined;
   private available = true;
   private latestVariants: readonly VariantRecord[] = [];
-  private readonly legacySuppressed = new Set<string>();
+  private legacySuppressed: ReadonlySet<string> = new Set();
   private toolNames: readonly string[] | undefined;
   private pendingConditions: readonly ExperienceConditionRequest[] = [];
   private retrievalCue = "";
@@ -82,7 +82,7 @@ export class ExperienceRuntimeState {
         ({ kind: "scope", factId: shortId("method-base", [variant.versionId]),
         versionId: variant.versionId, sequence: state.sequence + 1, description: variant.card.hint,
         hypothesis: { id: shortId("method-scope", [variant.versionId]), versionId: variant.versionId, scopeId: "base",
-          predicate: { all: [{ feature: `use_${shortId("s", [variant.versionId])}`, value: "yes" }], exclude: [] },
+          predicate: { all: [{ feature: legacyUseFeature(variant.versionId), value: "yes" }], exclude: [] },
           proposedSequence: state.sequence } }));
     }
 
@@ -112,19 +112,24 @@ export class ExperienceRuntimeState {
       if (fact.kind === "decision" && fact.context.taskId === input.taskId && fact.decision.action === "block") this.disabled.add(fact.versionId);
     }
 
-    const key = canonicalCardJson([input, trial, this.toolNames, current.variants.map(item => [item.versionId, item.retention, item.ledger.state]),
-      current.facts.filter(item => item.kind !== "decision"), [...this.disabled].sort()]);
+    const cue = this.inputBoundary?.taskId === input.taskId ? this.retrievalCue : "";
+    const key = canonicalCardJson([input, trial, cue, this.toolNames, current.variants.map(({ versionId, retention, ledger }) =>
+      [versionId, retention, ledger.state, ledger.accountRun, ledger.lastAccountSeq, ledger.supports, ledger.counterexamples, ledger.helpedCount, ledger.uses]),
+      current.facts.filter(item => item.kind !== "decision"), current.observations.map(item => [item.observationId, item.revision]),
+      [...this.disabled].sort()]);
     if (key === this.cachedKey) return this.selected;
 
     this.contextState = { kind: "bound", context: copyContext(input), ...(trial === undefined ? {} : { trial: { ...trial } }) };
     this.knownVersions.clear();
     for (const variant of current.variants) this.knownVersions.add(variant.versionId);
 
-    this.selected = this.withClosedWindows(current, input.taskId, selectExperiences(current, input, this.disabled, this.toolNames, trial));
+    const plan = planExperiences(current, input, this.disabled, this.toolNames, trial, cue);
+    this.selected = this.withClosedWindows(current, input.taskId, plan.selected);
     this.pendingConditions = this.selected.length === 0 ? contextConditions(current, input, this.disabled, this.toolNames, trial) : [];
     this.cachedKey = key;
     this.options.emit("observation", { component: "method_context", taskId: input.taskId,
-      opportunityId: input.opportunityId, selected: this.selected.length });
+      opportunityId: input.opportunityId, selected: this.selected.length, matchedScopes: plan.matchedScopes,
+      omittedByBudget: plan.omittedByBudget, pendingConditions: this.pendingConditions.length });
 
     return this.selected;
   }
@@ -156,7 +161,10 @@ export class ExperienceRuntimeState {
     await this.options.store.append(state => {
       // Storage may have awaited a lock/read while a settled batch closed the
       // unit. Recheck at the synchronous construction boundary as well.
-      if (input.action === "adopt") this.assertOpenAdoptionWindow(unit);
+      if (input.action === "adopt") {
+        this.assertOpenAdoptionWindow(unit);
+        if (!this.eligibleFor(state, bound)(selected)) throw new StaleMethodDecision();
+      }
       return { kind: "decision", factId: shortId("method-decision", [bound.taskId,
         bound.opportunityId, input.versionId, input.scopeId, canonicalCardJson([bound.features, decision])]), versionId: input.versionId,
         sequence: state.sequence + 1, context: bound, decision };
@@ -202,7 +210,7 @@ export class ExperienceRuntimeState {
   }
 
   async slot(turnId: string, toolNames?: readonly string[], retrievalCue?: string, retrievalSequence?: number,
-    requestBoundarySequence?: number, previousExecutionSpan?: MethodExecutionSpan): Promise<MethodSlotDelivery | undefined> {
+    requestBoundarySequence?: number, previousExecutionSpan?: MethodExecutionSpan, availableChars?: number): Promise<MethodSlotDelivery | undefined> {
     try {
       if (this.planningTaskId !== turnId) {
         this.planningTaskId = turnId;
@@ -214,14 +222,13 @@ export class ExperienceRuntimeState {
       this.disabledTaskId ??= turnId;
       this.toolNames = toolNames;
       this.retrievalCue = (retrievalCue ?? "").slice(0, 1000);
-      const current = await this.ensureScopes();
+      if (availableChars !== undefined && availableChars <= 0) return undefined;
 
+      const current = await this.ensureScopes();
       this.latestVariants = current.variants;
-      this.refreshLegacyEligibility(current);
+      this.legacySuppressed = legacySuppressedVersions(current);
 
       if (current.facts.length >= MAX_METHOD_EXPERIENCE_FACTS) throw new Error("method_experience_capacity");
-
-      const maturity = projectMaturity(current);
 
       this.available = true;
 
@@ -232,30 +239,19 @@ export class ExperienceRuntimeState {
         this.requireContext(turnId, "new_task_method");
       }
 
-      if (this.context?.taskId !== turnId) {
-        const catalog = contextCatalog(current, this.toolNames, this.retrievalCue, turnId);
-        return catalog.length === 0 ? undefined : { message: { role: "system", content: hookInstructions(catalog) }, receipts: [] };
-      }
-
-      const previousCount = this.selected.length;
-      const eligibleScopes = usableScopes(current, toolNames);
-
-      this.selected = this.selected.filter(item => !this.disabled.has(item.versionId) &&
-        eligibleScopes.some(scope => scope.versionId === item.versionId && scope.hypothesis.scopeId === item.scopeId &&
-          matchesScope(effectivePredicate(current, scope.hypothesis), this.context!.features) &&
-          (item.stable || !sourceNeedsDeliberateTrial(current, scope.hypothesis) || this.explicitTrialFor(item))) &&
-        (!item.stable || scopesOf(current, item.versionId).some(scope => scope.hypothesis.scopeId === item.scopeId &&
-          maturity(scope.hypothesis)?.factId === item.compilationId)));
-
-      if (this.selected.length < previousCount) {
+      const context = this.context;
+      if (context?.taskId === turnId) {
+        const eligible = this.selected.filter(this.eligibleFor(current, context));
+        if (eligible.length === this.selected.length) {
+          this.selected = this.withClosedWindows(current, turnId, eligible);
+          return selectedDelivery(current, this.selected, context, this.planningBoundary, availableChars);
+        }
         this.requireContext(turnId, "learning_asset_changed");
-        const catalog = contextCatalog(current, this.toolNames, this.retrievalCue, turnId);
-        return { message: { role: "system", content: hookInstructions(catalog) }, receipts: [] };
       }
 
-      this.selected = this.withClosedWindows(current, turnId, this.selected);
-
-      return selectedDelivery(current, this.selected, this.context!, this.planningBoundary);
+      const catalog = contextCatalog(current, this.toolNames, this.retrievalCue, turnId, availableChars);
+      if (catalog.length === 0 && context?.taskId !== turnId) return undefined;
+      return { message: { role: "system", content: hookInstructions(catalog) }, receipts: [] };
     } catch (error) {
       // No stale binding may survive a failed read, scope registration or slot compilation.
       this.available = false;
@@ -273,6 +269,19 @@ export class ExperienceRuntimeState {
     // Exposure binding is immutable. Current planning context may already refer
     // to another opportunity when a prior request's feedback arrives.
     return notice;
+  }
+
+  async feedbackSlot(request: MethodRequest): Promise<MethodSlotDelivery | undefined> {
+    const context = this.context;
+    if (context?.taskId !== request.turnId || this.unsafeAdoptionTasks.has(request.turnId)
+      || request.retrievalSequence !== this.inputBoundary?.sequence) return undefined;
+
+    try {
+      return feedbackOnlyDelivery(await this.options.store.load(), this.selected, context, request.requestBoundarySequence);
+    } catch (error) {
+      this.degraded("method_feedback_slot", error);
+      return undefined;
+    }
   }
 
   async observeBeat(report: MethodBeatReport): Promise<void> {
@@ -346,24 +355,6 @@ export class ExperienceRuntimeState {
     });
   }
 
-  private refreshLegacyEligibility(view: ExperienceView): void {
-    this.legacySuppressed.clear();
-    for (const variant of view.variants) {
-      const scopes = scopesOf(view, variant.versionId);
-      // Without semantic context, another valid range cannot establish that a
-      // restricted/withdrawn range is safe for this task. Keep such versions in
-      // the context path, where an unaffected range can still match normally.
-      const rangeRestricted = view.facts.some(fact => fact.versionId === variant.versionId &&
-        (fact.kind === "restriction" || fact.kind === "scope_retired" || fact.kind === "exit" && fact.mode === "scope"));
-      if (archived(view, variant.versionId) || rangeRestricted ||
-        isCentralResearchMethodOrigin(variant.card.lineage.createdFrom) && scopes.length === 0 ||
-        scopes.some(scope => sourceNeedsDeliberateTrial(view, scope.hypothesis)) ||
-        hasScopeHistory(view, variant.versionId) && !scopes.some(scope => scopeEnabled(view, scope.hypothesis))) {
-        this.legacySuppressed.add(variant.versionId);
-      }
-    }
-  }
-
   private refreshInputBoundary(turnId: string, sequence: number | undefined): void {
     if (sequence === undefined) return;
     if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error("invalid_method_cue_sequence");
@@ -373,9 +364,19 @@ export class ExperienceRuntimeState {
     this.inputBoundary = { taskId: turnId, sequence };
   }
 
-  private explicitTrialFor(selection: ExperienceSelection): boolean {
+  /** Delivery and adoption consult the same policy, each on its own Board generation. */
+  private eligibleFor(current: ExperienceView, context: ExperienceContext) {
+    const maturity = projectMaturity(current);
     const trial = this.contextState.kind === "bound" ? this.contextState.trial : undefined;
-    return trial?.versionId === selection.versionId && trial.scopeId === selection.scopeId;
+    const cue = this.inputBoundary?.taskId === context.taskId ? this.retrievalCue : "";
+    const matches = matchingScopes(current, context, maturity, { trial, disabled: this.disabled, toolNames: this.toolNames, cue });
+    return (item: ExperienceSelection) => matches.some(({ scope }) => {
+      if (scope.versionId !== item.versionId || scope.hypothesis.scopeId !== item.scopeId) return false;
+      return item.stable ? maturity(scope.hypothesis)?.factId === item.compilationId :
+        !sourceNeedsDeliberateTrial(current, scope.hypothesis) ||
+        trial?.versionId === item.versionId && trial.scopeId === item.scopeId ||
+        item.proactiveReadTrial === true && allowsProactiveReadTrial(current, scope, this.toolNames);
+    });
   }
 
   private requireContext(taskId: string, reason: string): void {

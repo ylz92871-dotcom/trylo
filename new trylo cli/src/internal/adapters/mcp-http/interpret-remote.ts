@@ -214,5 +214,5 @@ const WIRE_TO_RESOURCE: Readonly<Record<RemoteTransportFailure["code"], McpResou
 
 /** The remote version of "the child crashed": no stderr to measure. */
 export function remoteCrashedOutcome(detail: string): McpToolOutcome {
-  return { outcome: "unknown", code: "mcp_child_crashed", message: detail };
+  return { outcome: "unknown", code: "mcp_child_crashed", message: `MCP connection interrupted. Tool result is unknown. ${detail}` };
 }

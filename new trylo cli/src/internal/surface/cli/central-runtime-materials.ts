@@ -13,11 +13,13 @@ import { centralRuntimeSources } from "./central-runtime-sources.js";
 import { readSessionPublicTurnAddress } from "../../integration/learning-content/sources/session-public-turn.js";
 import { createRuntimeSessionMaterials, type RuntimeBusinessTurn, type RuntimeSessionMaterialsOptions } from "./central-runtime-materials-session.js";
 import { readCentralRuntimeRecords, type CentralRuntimeHistory } from "../../learning/central/runtime/records.js";
-import { readConsideredCentralBusinessSourceRefs } from "../../integration/central-learning/runtime-business-source-frontier.js";
+import { unresolvedQuestions } from "./central-runtime-materials-purpose.js";
+import { type BusinessPageSpan, readConsideredCentralBusinessSourceRefs } from "../../integration/central-learning/runtime-business-source-frontier.js";
 
 export type CentralRuntimeMaterialsOptions = RuntimeSessionMaterialsOptions & { readonly onlyIssueId?: string };
 
 type SnapshotQuery = Parameters<CentralRuntimeSourcePort["snapshot"]>[2];
+type Preparation = { readonly kind: "snapshot"; readonly query: SnapshotQuery } | { readonly kind: "read"; readonly refs: readonly string[] };
 
 export type CentralRuntimeBusinessSnapshot = { readonly materials: readonly CentralRuntimeMaterial[];
   readonly sourceRefs: readonly string[]; readonly hasMore: boolean };
@@ -124,12 +126,16 @@ async function initialHandoffPages(items: readonly RuntimeBusinessTurn[], read: 
 /** Original source owners supply text, relevance and private-asset visibility. This host owns no learning facts or journal writes. */
 export function createCentralRuntimeMaterials(options: CentralRuntimeMaterialsOptions): CentralRuntimeMaterials {
   const advertised = new Set<string>();
-  let frontier: { readonly considerations: NonNullable<CentralRuntimeHistory["consideredDeliveries"]>; readonly refs: readonly string[] } | undefined;
+  let frontier: {
+    readonly considerations: NonNullable<CentralRuntimeHistory["consideredDeliveries"]>;
+    readonly refs: readonly string[];
+    readonly spans: readonly BusinessPageSpan[];
+  } | undefined;
   const assertActive = (scope: string, signal: AbortSignal) => {
     if (scope !== options.ctx.cwd) throw new CentralDeliberationError("content_material_scope");
     if (!options.enabled() || signal.aborted) throw new CentralDeliberationError("central_material_cancelled");
   };
-  const prepare = async (scope: string, signal: AbortSignal, query?: SnapshotQuery, use: "snapshot" | "read" = "read") => {
+  const prepare = async (scope: string, signal: AbortSignal, use: Preparation) => {
     assertActive(scope, signal);
     const identity = options.ctx.workspaceIdentity;
     const ctx = identity === undefined ? options.ctx : { ...options.ctx, workspaceIdentity: { ...identity,
@@ -144,30 +150,37 @@ export function createCentralRuntimeMaterials(options: CentralRuntimeMaterialsOp
     const inspectionIssueIds = (loaded.state.learningIssues ?? []).filter(issue => issue.scope === scope
       && (options.onlyIssueId === undefined || issue.issueId === options.onlyIssueId)).map(issue => issue.issueId);
     const sessions = createRuntimeSessionMaterials({ ...options, ctx });
-    let considered: readonly string[] = [];
+    let considered: readonly string[] = [], spans: readonly BusinessPageSpan[] = [];
+    let questions: ReturnType<typeof unresolvedQuestions> = [];
 
-    if (use === "snapshot") {
-      const considerations = readCentralRuntimeRecords(loaded.state.rewardV2Facts ?? [], scope, loaded.state.sequence).history.consideredDeliveries ?? [];
+    if (use.kind === "snapshot") {
+      const runtime = readCentralRuntimeRecords(loaded.state.rewardV2Facts ?? [], scope, loaded.state.sequence);
+      questions = unresolvedQuestions(use.query?.purposes ?? [], runtime.state.intents);
+      const considerations = runtime.history.consideredDeliveries ?? [];
       // Compare the actual ordered proof prefix, not a count or file timestamp.
       // A verified record hash binds the operation, receipt, result and chain;
       // sequence also preserves the original receipt-before-agenda ordering.
       const extendsPrefix = frontier !== undefined && frontier.considerations.length <= considerations.length
         && frontier.considerations.every((proof, index) => proof.factRef === considerations[index]!.factRef
           && proof.sequence === considerations[index]!.sequence);
-      const previous = extendsPrefix ? frontier! : { considerations: [], refs: [] };
+      const previous = extendsPrefix ? frontier! : { considerations: [], refs: [], spans: [] };
       if (!extendsPrefix || previous.considerations.length !== considerations.length) {
+        const pages: BusinessPageSpan[] = [];
         const added = readConsideredCentralBusinessSourceRefs({ facts: loaded.state.rewardV2Facts ?? [], boardSequence: loaded.state.sequence,
-          scope, considerations: considerations.slice(previous.considerations.length),
+          scope, observe: span => pages.push(span), considerations: considerations.slice(previous.considerations.length),
           ...(options.secrets === undefined ? {} : { secrets: options.secrets }) });
-        frontier = { considerations, refs: [...new Set([...previous.refs, ...added])] };
+        const unique = new Map([...previous.spans, ...pages].map(span => [span.materialRef, span]));
+        frontier = { considerations, spans: [...unique.values()], refs: [...new Set([...previous.refs, ...added])] };
       }
 
       // Each newly returned agenda decodes only its new original receipts.
       // A reset/divergent prefix rebuilds from evidence instead of retaining a stale frontier.
       considered = frontier!.refs;
+      spans = frontier!.spans;
     }
 
-    const discovered = await sessions.catalogs(signal, query?.sourceRefs, 8, considered);
+    const discovered = use.kind === "read" ? await sessions.catalogsForRead(use.refs, signal)
+      : await sessions.catalogs(signal, use.query?.sourceRefs, 8, considered, use.query?.wakeSourceRefs);
     const boardOptions = { board: { load: async () => loaded }, scope, domain: "prompt" as const, enabled: options.enabled,
       maximumChars: 12000, maximumCandidates: 24, maximumSelected: 4,
       nativeAccess: { inspectionIssueIds } };
@@ -197,26 +210,34 @@ export function createCentralRuntimeMaterials(options: CentralRuntimeMaterialsOp
       resolvePage: (input, cancellation) => pages.read(input.ref, cancellation, input.start, input.maximumChars), recall,
       ...(options.secrets === undefined ? {} : { secrets: options.secrets }) });
 
-    return { loaded, discovered, directoryItems, catalogs, aliases, capabilities, pages, sessions };
+    return { loaded, discovered, directoryItems, catalogs, aliases, capabilities, pages, sessions, spans, questions };
   };
   const snapshot = async (scope: string, signal: AbortSignal, query?: SnapshotQuery): Promise<CentralRuntimeSnapshot & { readonly hasMore: boolean }> => {
-      const source = await prepare(scope, signal, query, "snapshot");
+      const source = await prepare(scope, signal, { kind: "snapshot", query });
       const handoff = await initialHandoffPages(source.discovered.items, source.capabilities.read, signal);
       const materials = [...handoff.materials, ...await initialSourcePages(source.discovered.items, source.capabilities.read, signal)];
 
       materials.push(...source.catalogs);
       assertActive(scope, signal);
-      const reconsider = await source.sessions.reconsider(query, signal);
+      const focus = await source.sessions.reconsider(query, signal, {
+        questions: source.questions, spans: source.spans,
+        read: (ref, maximum) => initialPage(source.capabilities.read, ref, maximum, signal),
+        pageChars: HANDOFF_PAGE_CHARS, totalChars: HANDOFF_TOTAL_CHARS,
+      });
       assertActive(scope, signal);
+      const focused = new Set(focus.materials.map(row => row.ref));
+      materials.unshift(...focus.materials.filter(page => !materials.some(row => row.ref === page.ref)));
       materials.push(...source.sessions.sourceFailures(query?.sourceRefs));
       // A directory consumes its source-owned notice, never every body address it advertises.
       const catalogPositions = new Map(source.catalogs.map((catalog, index) => [catalog.ref, source.directoryItems[index]!.catalog.noticeRef]));
       const automatic = new Set(source.discovered.items.map(item => item.catalog.noticeRef));
-      const observed = { boardSequence: source.loaded.state.sequence, opportunities: [], materials, hasMore: source.discovered.hasMore, reconsider,
+      const observed = { boardSequence: source.loaded.state.sequence, opportunities: [], materials, hasMore: source.discovered.hasMore,
+        reconsider: focus.changes,
         providerPositiveNotes: source.sessions.providerPositiveNotes(),
         sourceRefs: [...new Set(materials.flatMap(item => {
           const handoffNotice = handoff.notices.get(item.ref);
           if (handoffNotice !== undefined) return [handoffNotice];
+          if (focused.has(item.ref)) return [item.ref];
           const position = catalogPositions.get(item.ref);
           return position === undefined ? [item.ref, ...item.sourceRefs] : automatic.has(position) ? [position] : [];
         }))] };
@@ -231,7 +252,8 @@ export function createCentralRuntimeMaterials(options: CentralRuntimeMaterialsOp
   };
   const pageReader: TaskSourcePageReader = { async read(ref, signal, start, maximumChars) {
     try {
-      const source = await prepare(options.ctx.cwd, signal), page = await source.pages.read(ref, signal, start, maximumChars);
+      const source = await prepare(options.ctx.cwd, signal, { kind: "read", refs: [ref] });
+      const page = await source.pages.read(ref, signal, start, maximumChars);
       assertActive(options.ctx.cwd, signal);
       return page.ok && !isContentValueCredentialSafe(page.value, options.secrets ?? [])
         ? { ok: false, reason: "central_material_sensitive" } : page;
@@ -261,7 +283,7 @@ export function createCentralRuntimeMaterials(options: CentralRuntimeMaterialsOp
     },
 
     async read(scope, refs, maximumChars, signal) {
-      const source = await prepare(scope, signal);
+      const source = await prepare(scope, signal, { kind: "read", refs });
       const result = await source.capabilities.read(refs, maximumChars, signal);
 
       assertActive(scope, signal);

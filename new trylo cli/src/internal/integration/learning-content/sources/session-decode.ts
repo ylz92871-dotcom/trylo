@@ -1,6 +1,6 @@
 import { SESSION_FORMAT_VERSION, SESSION_RECORD_TYPES, isRuntimeFingerprint, type SessionRecord, type SessionRecordView } from "../../../ports/session.js";
 import { isTranscriptItem } from "../../../protocol/transcript.js";
-import { parseEnvelope } from "../../../protocol/validate.js";
+import { parseJournalEnvelope } from "../../../protocol/validate.js";
 import { canonicalJson, contentHashOf } from "../../../learning/control/hash.js";
 import type { ContentEvidenceRecord, ContentMaterial, ContentMaterialBatch, ContentRequirement } from "../../../learning/central/content/material-contract.js";
 import type { SessionContentCoverage, SessionContentInput } from "./session-contract.js";
@@ -159,7 +159,7 @@ export function sessionRecordPublicText(record: SessionRecord, excluded: readonl
   if (record.type === "transcript_item" && !isTranscriptItem(record.payload)) return undefined;
 
   if (record.type === "envelope") {
-    const parsed = parseEnvelope(record.payload.envelope);
+    const parsed = parseJournalEnvelope(record.payload.envelope);
     return !parsed.ok || isPublicToolResultManifest(parsed.envelope) ? undefined : canonicalJson(record.payload.envelope);
   }
 
@@ -192,7 +192,7 @@ export function sessionRecordOrigin(record: SessionRecord): TopicEvidenceOrigin 
 
   if (record.type !== "envelope") return undefined;
 
-  const parsed = parseEnvelope(record.payload.envelope);
+  const parsed = parseJournalEnvelope(record.payload.envelope);
   if (!parsed.ok) return undefined;
 
   const event = parsed.envelope;

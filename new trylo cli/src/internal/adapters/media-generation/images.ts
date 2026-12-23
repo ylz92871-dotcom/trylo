@@ -5,7 +5,7 @@ export async function generateImages(http: MediaHttp, connection: MediaConnectio
   signal: AbortSignal): Promise<readonly ImageSource[]> {
   const size = input.size ? { size: input.size } : {};
   let result: readonly (ImageSource | undefined)[];
-  if (connection.protocol === "openai-images") {
+  if (connection.protocol === "openai-images" || connection.protocol === "ark-agent-plan") {
     const data = await mediaJson(http, mediaApiUrl(connection, "images/generations"), connection, signal,
       { model: connection.model, prompt: input.prompt, ...size });
     result = list(data.data).map(value => {

@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "tauri": "node scripts/run-tauri.mjs",
     "tauri:dev": "node scripts/start-desktop-dev.mjs",
+    "tauri:dev:simulation": "node scripts/start-desktop-dev.mjs --simulation",
     "tauri:build": "node scripts/run-tauri.mjs build",
     "build:portable-launcher": "node scripts/build/windows/build-portable-launcher.mjs",
     "lint": "node ../scripts/check-workspace-layout.mjs && eslint src --ext ts,tsx --max-warnings 0",

@@ -1,8 +1,7 @@
 // Pure composer draft functions (Foundation spec §10.4).
 //
-// No React, no fs. The draft's module-singleton home is
-// `composer-draft.ts` so a CollaborationSwitch flip mid-edit keeps the
-// work (Pitfall 18). `App.tsx` never holds composer state.
+// No React, no fs. The per-conversation session in `composer-draft.ts`
+// keeps unsaved edits while switching between Person and Team.
 //
 // surfaces must not import user-learning (spec §7.6.2): types come from
 // the locked mirror `../team-profile-types`, and the structural checks
@@ -26,6 +25,7 @@ import {
   type TeamProfileSurface,
   type TeamRoleId,
 } from '../team-profile-types';
+import { TEAM_COORDINATOR_NAME, teamMemberDisplayName } from '../../../domain/team-role-names';
 
 /**
  * The inspector's attenuation PREVIEW. Mirrors the CLI merge order
@@ -36,6 +36,7 @@ import {
 export interface MemberOverlayPreview {
   readonly resolvedModel: string;
   readonly toolsApplied: readonly string[];
+  readonly selectableTools: ReadonlySet<string>;
   readonly skillsDropped: readonly string[];
   readonly writes: boolean;
   readonly independence: 'none' | 'review' | 'verify';
@@ -45,23 +46,18 @@ export interface MemberOverlayPreview {
 export function previewMemberOverlay(member: TeamMemberSpec): MemberOverlayPreview {
   const floorTools = TEAM_ROLE_FLOOR_TOOLS[member.baseRole];
   const writes = roleWrites(member.baseRole);
-  const allowedUniverse = new Set<string>([...floorTools, ...ALLOWLIST_EXTRAS[member.baseRole]]);
-  let tools = (member.overlay.tools ?? floorTools).filter((t) => allowedUniverse.has(t));
-  const denied = new Set<string>([
-    ...TEAM_SPAWN_TOOLS,
-    ...(writes ? [] : TEAM_WRITE_TOOLS),
-    ...(member.overlay.disallowedTools ?? []),
-  ]);
-  tools = tools.filter((t) => !denied.has(t));
-  let skillsDropped: string[] = [];
-  if (!writes) skillsDropped = [...member.overlay.skills];
-  if (member.overlay.skills.length === 0 || !writes) {
-    tools = tools.filter((t) => t !== SKILL_TOOL_NAME);
+  const selectableTools = new Set<string>([...floorTools, ...ALLOWLIST_EXTRAS[member.baseRole]]);
+  for (const tool of TEAM_SPAWN_TOOLS) selectableTools.delete(tool);
+  if (!writes) {
+    for (const tool of TEAM_WRITE_TOOLS) selectableTools.delete(tool);
   }
+  for (const tool of member.overlay.disallowedTools ?? []) selectableTools.delete(tool);
+  if (member.overlay.skills.length === 0 || !writes) selectableTools.delete(SKILL_TOOL_NAME);
   return {
     resolvedModel: member.overlay.model || 'inherit',
-    toolsApplied: [...tools],
-    skillsDropped,
+    selectableTools,
+    toolsApplied: (member.overlay.tools ?? floorTools).filter((tool) => selectableTools.has(tool)),
+    skillsDropped: writes ? [] : [...member.overlay.skills],
     writes,
     independence: member.baseRole === 'reviewer' ? 'review' : member.baseRole === 'verifier' ? 'verify' : 'none',
     canSpawn: false,
@@ -105,7 +101,11 @@ export function draftFromProfile(
     surface: profile.surface,
     title: profile.title,
     goal: '',
-    members: profile.members.map((m) => ({ ...m, overlay: { ...m.overlay } })),
+    members: attenuateExtraWriters(profile.members).map(member => ({
+      ...member,
+      displayName: teamMemberDisplayName(member.baseRole, member.displayName),
+      overlay: { ...member.overlay },
+    })),
     selectedMemberId: null,
     ...overrides,
   };
@@ -261,7 +261,7 @@ export function draftStructuralError(
   options: { readonly allowNoWorker: boolean },
 ): string {
   const members = draft.members;
-  if (members.length === 0) return '至少需要 Person 成员';
+  if (members.length === 0) return `至少需要一位${TEAM_ROLE_DISPLAY_NAME.person}`;
   if (members.length > MAX_MEMBERS_PER_PROFILE) return `成员最多 ${MAX_MEMBERS_PER_PROFILE} 个`;
   if (draft.title.trim().length === 0) return '团队名称不能为空';
   if (draft.title.length > 24) return '团队名称最多 24 个字符';
@@ -270,14 +270,14 @@ export function draftStructuralError(
     if (seen.has(m.memberId)) return '成员 id 重复';
     seen.add(m.memberId);
   }
-  if (members.filter((m) => m.baseRole === 'person').length !== 1) return '组队必须恰好有一个 Person';
-  if (members[0]?.baseRole !== 'person') return 'Person 必须排在第一位';
+  if (members.filter((m) => m.baseRole === 'person').length !== 1) return `组队需要一位${TEAM_ROLE_DISPLAY_NAME.person}`;
+  if (members[0]?.baseRole !== 'person') return `${TEAM_ROLE_DISPLAY_NAME.person}必须排在第一位`;
   for (const role of ['architect', 'reviewer', 'verifier'] as const) {
-    if (members.filter((m) => m.baseRole === role).length > 1) return `${role} 最多 1 个`;
+    if (members.filter((m) => m.baseRole === role).length > 1) return `${TEAM_ROLE_DISPLAY_NAME[role]}最多 1 位`;
   }
   const workers = members.filter((m) => m.baseRole === 'worker').length;
-  if (workers > MAX_WORKERS_PER_PROFILE) return `Worker 最多 ${MAX_WORKERS_PER_PROFILE} 个`;
-  if (workers === 0 && !options.allowNoWorker) return '需要一个 Worker，或改用只审模板';
+  if (workers > MAX_WORKERS_PER_PROFILE) return `${TEAM_ROLE_DISPLAY_NAME.worker}最多 ${MAX_WORKERS_PER_PROFILE} 位`;
+  if (workers === 0 && !options.allowNoWorker) return `需要一位${TEAM_ROLE_DISPLAY_NAME.worker}，或改用只审模板`;
   for (const m of members) {
     if (m.displayName.length > 24) return `显示名最多 24 个字符：${m.displayName}`;
     if (m.overlay.systemPromptOverlay.length > 2000) return `${m.displayName} 的提示 overlay 超过 2000 字`;
@@ -334,7 +334,7 @@ export function teamModelChoices(settings: {
   readonly summary?: { readonly usePrimaryConnection: boolean; readonly model?: string };
 }): readonly ModelChoice[] {
   const main = settings.poolModel || settings.apiModel;
-  const choices: ModelChoice[] = [{ value: 'inherit', label: 'Inherit（跟随 Person 当前模型）' }];
+  const choices: ModelChoice[] = [{ value: 'inherit', label: `跟随 ${TEAM_COORDINATOR_NAME} 的模型` }];
   if (main) choices.push({ value: main, label: `当前主模型 · ${main}` });
   const extra = (
     conn: { readonly usePrimaryConnection: boolean; readonly model?: string } | undefined,

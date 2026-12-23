@@ -5,6 +5,7 @@ import type { ToolBinding, ToolCallRequest, ToolOutcome, ToolPort } from "../../
 import { GENERATED_MEDIA_SCHEMA, type GeneratedMediaArtifact } from "../../protocol/generated-media.js";
 import { MediaArtifacts, artifactDigest, connectionIdentity } from "./artifacts.js";
 import { MediaFailure, type MediaHttp } from "./http.js";
+import { planOptions, planProperties } from "./ark-plan.js";
 import { generateImages } from "./images.js";
 import { createVideo, getVideo } from "./videos.js";
 import type { MediaConfiguration } from "./config.js";
@@ -30,10 +31,10 @@ function receipt(artifacts: readonly GeneratedMediaArtifact[], workspace: string
 
 export function createMediaGenerationTools(input: {
   readonly configuration: MediaConfiguration; readonly workspaceRoot: string;
-  readonly fetch?: typeof globalThis.fetch; readonly id?: () => string;
+  readonly fetch?: typeof globalThis.fetch; readonly id?: () => string; readonly planKey?: () => string;
 }): ToolPort {
   const { configuration, workspaceRoot } = input;
-  const http: MediaHttp = { fetch: input.fetch ?? globalThis.fetch };
+  const http: MediaHttp = { fetch: input.fetch ?? globalThis.fetch, ...(input.planKey ? { planKey: input.planKey } : {}) };
   const id = input.id ?? randomUUID;
   const bindings: ToolBinding[] = [];
   const binding = (name: string, description: string, parameters: ToolBinding["parameters"] = CREATE_PARAMETERS): ToolBinding => ({ name, description,
@@ -41,7 +42,10 @@ export function createMediaGenerationTools(input: {
   if (configuration.image?.enabled) bindings.push(binding("image_generate",
     `Generate an image with the user's configured ${configuration.image.protocol} / ${configuration.image.model} connection and save the actual image. Do not resubmit a call with unknown outcome.`, IMAGE_PARAMETERS));
   if (configuration.video?.enabled) {
-    bindings.push(binding("video_generate", `Create one video task with ${configuration.video.protocol} / ${configuration.video.model}. Returns job_id immediately; use video_get_result to resume it. Do not recreate a pending task.`));
+    const plan = configuration.video.protocol === "ark-agent-plan";
+    const parameters = plan ? { ...CREATE_PARAMETERS, properties: { ...CREATE_PARAMETERS.properties, ...planProperties } } : CREATE_PARAMETERS;
+    const usage = plan ? " Plan only. Supports text, approved PNG/JPEG start/end frames or reference images, aspect ratio and sound. Never switch to pay-as-you-go." : "";
+    bindings.push(binding("video_generate", `Create one video task with ${configuration.video.protocol} / ${configuration.video.model}. Returns job_id immediately; use video_get_result to resume it. Do not recreate a pending task.${usage}`, parameters));
     bindings.push({ ...binding("video_get_result", "Check an existing video job and save its finished video. Pending means continue independent work and check later, never create it again."),
       parameters: { type: "object", properties: { job_id: { type: "string" } }, required: ["job_id"] } });
   }
@@ -85,8 +89,11 @@ export function createMediaGenerationTools(input: {
         if (call.name === "image_generate" && seconds !== undefined) throw new MediaFailure("image_generation_has_no_duration");
         if (call.name === "image_generate" && configuration.image!.protocol === "gemini-images" && size !== undefined
           && !["1K", "2K", "4K"].includes(size)) throw new MediaFailure("gemini_image_size_requires_1K_2K_or_4K");
+        const plan = call.name === "video_generate" && configuration.video?.protocol === "ark-agent-plan"
+          ? await planOptions(physicalRoot, call.arguments, signal) : undefined;
+        if (!plan && Object.keys(planProperties).some(name => Object.hasOwn(call.arguments, name))) throw new MediaFailure("unsupported_plan_options");
         const target = await artifacts.target(requested, call.name === "image_generate" ? "image" : "video");
-        const options = { prompt, ...(size === undefined ? {} : { size }), ...(seconds === undefined ? {} : { seconds }) };
+        const options = { prompt, ...(plan ? { plan } : {}), ...(size === undefined ? {} : { size }), ...(seconds === undefined ? {} : { seconds }) };
         effect = "create-submitted";
         if (call.name === "image_generate") {
           const images = await generateImages(http, configuration.image!, options, signal);
@@ -105,6 +112,12 @@ export function createMediaGenerationTools(input: {
         return { outcome: "result", value: { job_id: jobId, status: "pending" },
           output: JSON.stringify({ job_id: jobId, status: "pending", next: "Use video_get_result for this job; do not recreate it." }), truncated: false };
       } catch (error) {
+        if (error instanceof MediaFailure && error.code.startsWith("ark_plan_")) {
+          const message = ["ark_plan_video_unavailable", "ark_plan_image_unavailable"].includes(error.code)
+            ? "Agent Plan rejected this model (UnsupportedModel). Check plan entitlement and model ID. Do not resubmit or switch to metered endpoints."
+            : "Agent Plan credential or endpoint unavailable. Check the local profile, expiry and media settings. No request was sent.";
+          return { outcome: "error", code: error.code, message };
+        }
         if (signal.aborted && effect === "none") return { outcome: "cancelled" };
         if (error instanceof MediaFailure && (effect === "none" || effect === "create-submitted"
           && /^media_http_4\d\d$/.test(error.code) && error.code !== "media_http_408")) {

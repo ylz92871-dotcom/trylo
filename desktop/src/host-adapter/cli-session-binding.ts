@@ -152,6 +152,7 @@ export async function probeCliSessions(args: {
   readonly cwd: FilePath;
   /** Pinned Node from the same resolution as cliPath. */
   readonly nodeProgram?: string;
+  readonly env?: Readonly<Record<string, string>>;
   /** Recover only this association; avoid parsing unrelated journals. */
   readonly sessionId?: string;
   readonly timeoutMs?: number;
@@ -161,6 +162,7 @@ export async function probeCliSessions(args: {
     cliPath: args.cliPath,
     cwd: args.cwd,
     nodeProgram: args.nodeProgram,
+    ...(args.env === undefined ? {} : { env: args.env }),
     timeoutMs: args.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
     args: ['session', 'list', '--json', ...(args.sessionId ? ['--search', args.sessionId, '--all'] : [])],
   });

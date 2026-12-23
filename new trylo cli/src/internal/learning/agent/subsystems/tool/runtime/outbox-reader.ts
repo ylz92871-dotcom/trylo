@@ -83,8 +83,15 @@ export function decodeLedgerRecord(value: unknown): ToolLedgerRecord | undefined
 
   if (!textOf(value.key, 512)) return undefined;
 
-  if (value.kind === "throttled") return keysAre(value, ["kind", "at", "turnId", "key", "reason"])
-    ? { kind: value.kind, at: value.at, turnId: value.turnId, key: value.key, reason: value.reason } : undefined;
+  if (value.kind === "throttled") {
+    if (!keysAre(value, ["kind", "at", "turnId", "key", "reason"], ["capability", "evidenceRefs"])
+      || (value.capability !== undefined && !textOf(value.capability, 512))
+      || (value.evidenceRefs !== undefined && (!Array.isArray(value.evidenceRefs) || value.evidenceRefs.length > 64
+        || !value.evidenceRefs.every(ref => textOf(ref, 512))))) return undefined;
+    return { kind: value.kind, at: value.at, turnId: value.turnId, key: value.key, reason: value.reason,
+      ...(value.capability === undefined ? {} : { capability: value.capability }),
+      ...(value.evidenceRefs === undefined ? {} : { evidenceRefs: value.evidenceRefs }) };
+  }
 
   if (value.kind !== "proposal" || !keysAre(value, ["kind", "at", "turnId", "key", "reason", "action", "capability"], ["tool", "pipelinePlan"])
     || !textOf(value.action, 120) || !textOf(value.capability, 512) || (value.tool !== undefined && !textOf(value.tool, 512))) return undefined;

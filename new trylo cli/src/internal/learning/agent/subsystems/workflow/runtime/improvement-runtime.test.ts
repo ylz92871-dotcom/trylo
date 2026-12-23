@@ -172,6 +172,35 @@ test("renaming a problem with the same evidence cannot buy another proposal", as
   } finally { await fx.runtime.close(); }
 }));
 
+test("one settled tool outcome can queue learning while an unbound observation cannot", async () => withImprovementBoard(async boardRoot => {
+  const fixture = searchImprovementFixture();
+  const ref = fixture.evidence[0]!.ref;
+  const proposal = { ...fixture.proposal,
+    diagnosis: { ...fixture.proposal.diagnosis, supportingRefs: [ref] },
+    changes: fixture.proposal.changes.map(change => ({ ...change, evidenceRefs: [ref] })) };
+  const fx = runtimeFixture(boardRoot, { newModel: () => ({ async propose() { return { ok: true, value: proposal }; },
+    usage: () => ({ calls: 1, tokens: 100, observedTokens: 100, uncertain: false }) }) });
+  const observed = { ref, kind: "tool_failure" as const, summary: "The observed search stopped after truncating its results.",
+    executionId: fx.state.snapshot.executionId };
+  fx.state.snapshot = { ...fx.state.snapshot, evidence: [observed] };
+  const nomination = { ...fixture.opportunity, trigger: "observed_execution", evidenceRefs: [ref] };
+
+  try {
+    const unavailable = await fx.runtime.opportunity("unbound-fact", nomination);
+    assert.equal(unavailable.ok, false);
+    assert.equal(unavailable.ok ? undefined : unavailable.code, "improvement_trigger_unsupported");
+
+    fx.state.snapshot = { ...fx.state.snapshot, receipts: [{ ref, executionId: observed.executionId, sequence: 90,
+      toolCallId: "search", tool: "search_text", outcome: "failed" }] };
+
+    assert.equal(resultRecord(await fx.runtime.opportunity("one-failure", nomination)).status, "queued");
+    await fx.runtime.settlePending();
+    const stored = await fx.ports.store.read();
+    assert.ok(stored.ok);
+    assert.equal(stored.value.versions[0]?.artifact.opportunity.trigger, "observed_execution");
+  } finally { await fx.runtime.close(); }
+}));
+
 test("model feedback cannot invent quality or cite pre-adoption receipts", async () => withImprovementBoard(async boardRoot => {
   const fx = runtimeFixture(boardRoot);
   try {
@@ -203,7 +232,7 @@ test("model feedback cannot invent quality or cite pre-adoption receipts", async
   } finally { await fx.runtime.close(); }
 }));
 
-test("a run's central allowance refunds only known usage and admits at most four actual proposal attempts", async () => withImprovementBoard(async boardRoot => {
+test("independent workflow proposals continue on new evidence while the authorized token allowance lasts", async () => withImprovementBoard(async boardRoot => {
   let calls = 0;
   const fx = runtimeFixture(boardRoot, { newModel: () => {
     let sent = 0;
@@ -221,21 +250,15 @@ test("a run's central allowance refunds only known usage and admits at most four
       fx.state.snapshot = { ...fx.state.snapshot, evidence: [...fx.state.snapshot.evidence,
         { ref, kind: "rework", summary: `A new real repeated-search observation ${index}.`, executionId: `session:contract/turn:${index}` }] };
       const result = await fx.runtime.opportunity(`attempt-${index}`, { ...fx.fixture.opportunity, evidenceRefs: ["receipt:search-1", ref] });
-      if (index < 4) {
-        assert.equal(result.ok, true);
-        await fx.runtime.settlePending();
-      }
-      else {
-        assert.equal(result.ok, false);
-        if (!result.ok) assert.equal(result.code, "learning_call_limit");
-      }
+      assert.ok(result.ok, result.ok ? undefined : result.code);
+      await fx.runtime.settlePending();
     }
 
-    assert.equal(calls, 4);
+    assert.equal(calls, 5);
     const board = await createBoardReader(boardRoot).load();
     assert.ok(board.ok);
-    assert.deepEqual(board.state.centralLearningGrants?.map(item => item.allowance.maxTokens), [16000, 15900, 15800, 15700]);
-    assert.equal(board.state.centralLearningGrants?.reduce((sum, item) => sum + centralLearningSpent(item).tokens, 0), 400);
+    assert.deepEqual(board.state.centralLearningGrants?.map(item => item.allowance.maxTokens), [16000, 15900, 15800, 15700, 15600]);
+    assert.equal(board.state.centralLearningGrants?.reduce((sum, item) => sum + centralLearningSpent(item).tokens, 0), 500);
   } finally { await fx.runtime.close(); }
 }));
 

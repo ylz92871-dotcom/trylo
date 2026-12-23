@@ -10,7 +10,7 @@ export function boundWorkflowImprovementInventory<A, R, U>(input: {
 }) {
   const selected = { available: [] as A[], recentIssues: [] as R[], evidence: [] as WorkflowImprovementEvidence[], uses: [] as U[] };
   const priority = (item: WorkflowImprovementEvidence) => item.kind === "user_correction" ? 0 : item.kind === "user_input" ? 1
-    : item.kind === "quality_failure" ? 2 : item.kind === "tool_failure" ? 3 : item.kind === "tool_success" ? 4 : item.kind === "rework" ? 5 : 6;
+    : item.kind === "quality_failure" ? 2 : item.kind === "tool_failure" ? 3 : item.kind === "rework" ? 4 : item.kind === "tool_success" ? 5 : 6;
   const evidence = [...input.evidence].reverse().sort((left, right) => priority(left) - priority(right));
   const sections = [
     { key: "evidence" as const, source: evidence, allowance: 12_000 },

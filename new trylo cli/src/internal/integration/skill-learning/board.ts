@@ -1,11 +1,12 @@
 import type { BoardCommand } from "../../learning/control/commands.js";
 import type { BoardStore } from "../../learning/control/store-port.js";
-import type { BoardState } from "../../learning/control/state.js";
+import { findActivationByProposal, findProposal, type BoardState } from "../../learning/control/state.js";
 import { mapSkillDraft } from "../content/skill.js";
 import { projectionScope } from "../content/scope.js";
 import type { SkillCandidate, SkillExperience } from "./runtime-contract.js";
 import { decodeLearnedSkillContent } from "./catalog.js";
 import { sameSkillTaskFamily } from "../../learning/domains/skill/conditions.js";
+import type { SkillDraft } from "../../learning/domains/skill/index.js";
 
 export class SkillBoardError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -56,10 +57,49 @@ export async function prepareSkillTrial(board: BoardStore, candidate: SkillCandi
   }
 }
 
-/** Negative usage invalidates a trial before relearning, even when no replacement qualifies. */
+/** Selection and withdrawal must agree on which versions a fact can invalidate.
+ * A scoped correction can arrive while a trial is awaiting its first verdict. */
+export function skillFeedbackTargets(state: BoardState, fact: SkillExperience) {
+  const targets: { proposalId: string; versionId: string; action: "reject" | "suspend" }[] = [];
+  const correction = fact.episode.correction;
+  // The legacy journal derives usedSkill from the last read before a check.
+  // Only a scoped correction names the support it disproves. A failed check
+  // still enters the evidence window and independent trial as a counterexample.
+  if (fact.episode.outcome !== "failure" || !correction || correction.scope === "task") return targets;
+
+  for (const asset of state.assets) {
+    if (asset.kind !== "skill" || asset.createdFromProposalId === undefined) continue;
+
+    const proposal = findProposal(state, asset.createdFromProposalId);
+    if (proposal === undefined) continue;
+    if (proposal.lifecycle === "shadow" || proposal.lifecycle === "active") {
+      const current = findActivationByProposal(state, proposal);
+      if (current?.versionId !== asset.versionId || current.pointer !== proposal.lifecycle) continue;
+    } else if (!["draft", "quarantined", "evaluating"].includes(proposal.lifecycle)) continue;
+
+    const content = decodeLearnedSkillContent(asset.content);
+    if (content?.workspaceId !== fact.workspaceId) continue;
+    if (!correctsSupport(fact.episode, content.draft)) continue;
+
+    targets.push({ proposalId: proposal.proposalId, versionId: asset.versionId, action: proposal.lifecycle === "active" ? "suspend" : "reject" });
+  }
+  return targets;
+}
+
+function correctsSupport(episode: SkillExperience["episode"], draft: SkillDraft): boolean {
+  const { correction, taskFamily } = episode;
+  if (correction === undefined || correction.scope === "task") return false;
+  if (draft.taskFamily.id !== taskFamily.id || draft.taskFamily.intentClass !== taskFamily.intentClass) return false;
+
+  return draft.variants.some(variant =>
+    (correction.scope === "family" || sameSkillTaskFamily(variant.taskFamily, taskFamily))
+    && variant.supportEpisodeIds.some(id => correction.targetEpisodeIds.includes(id)));
+}
+
+/** Validate exposure identity independently of any targeted correction. */
 export async function applySkillFeedback(board: BoardStore, experiences: readonly SkillExperience[], workspaceId: string, issuedAt: string): Promise<void> {
   for (const fact of experiences) {
-    if (fact.workspaceId !== workspaceId) continue;
+    if (fact.workspaceId !== workspaceId || (fact.usedSkill === undefined && fact.episode.correction === undefined)) continue;
 
     const state = await loadSkillBoard(board);
 
@@ -72,31 +112,10 @@ export async function applySkillFeedback(board: BoardStore, experiences: readonl
       }
     }
 
-    if (fact.episode.outcome !== "failure" || fact.episode.correction?.scope === "task") continue;
-
-    for (const activation of state.activations) {
-      if (activation.pointer !== "active" && activation.pointer !== "shadow") continue;
-
-      const asset = state.assets.find(item => item.versionId === activation.versionId);
-      const content = decodeLearnedSkillContent(asset?.content);
-      if (content === undefined || content.workspaceId !== workspaceId) continue;
-
-      const correction = fact.episode.correction;
-      const targets = correction !== undefined && content.draft.variants.some(variant =>
-        (correction.scope === "family" ? variant.taskFamily.id === fact.episode.taskFamily.id : sameSkillTaskFamily(variant.taskFamily, fact.episode.taskFamily))
-        && variant.supportEpisodeIds.some(id => correction.targetEpisodeIds.includes(id)));
-
-      // Late usage describes its version; it cannot revoke an unrelated replacement.
-      if (activation.versionId !== fact.usedSkill?.versionId && !targets) continue;
-
-      const proposal = state.proposals.find(item => item.proposalId === asset?.createdFromProposalId);
-      if (proposal === undefined) throw new SkillBoardError("feedback_binding_mismatch");
-
-      const base = { commandId: `skill-feedback:${fact.episode.id}:${activation.versionId}`, issuedAt, proposalId: proposal.proposalId };
-
-      if (proposal.lifecycle === "shadow") await applySkillCommand(board, { ...base, type: "reject", reason: fact.sourceRef });
-
-      if (proposal.lifecycle === "active") await applySkillCommand(board, { ...base, type: "suspend", breakerReason: fact.sourceRef });
+    for (const { proposalId, versionId, action } of skillFeedbackTargets(state, fact)) {
+      const base = { commandId: `skill-feedback:${fact.episode.id}:${versionId}`, issuedAt, proposalId };
+      if (action === "reject") await applySkillCommand(board, { ...base, type: action, reason: fact.sourceRef });
+      else await applySkillCommand(board, { ...base, type: action, breakerReason: fact.sourceRef });
     }
   }
 }

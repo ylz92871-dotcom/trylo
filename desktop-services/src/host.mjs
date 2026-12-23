@@ -23,11 +23,16 @@ import { MethodRegistry, UNKNOWN_METHOD } from './protocol/registry.mjs';
 import { createPetChannel } from './pet/pet-channel.mjs';
 import { createPetChat } from './pet-chat/index.mjs';
 import { createLearningServices } from './learning/index.mjs';
+import { configureHermesEnv } from './learning/hermes-env.mjs';
 import { createRemoteServices } from './remote/index.mjs';
 import { createToolingServices } from './tooling/index.mjs';
 import { runNativeBrowserMcp } from './tooling/browser/native-browser-mcp.mjs';
+import { runVideoMcp } from './tooling/video/mcp.mjs';
+import { runDesignMcp } from './tooling/physical-design/mcp.mjs';
 import { runModelPreviewMcp } from './tooling/model-preview-mcp.mjs';
 import { runSoftwareWorkspaceMcp } from './tooling/software-workspace-mcp.mjs';
+import { runEmbodimentMcp } from './tooling/embodiment/mcp.mjs';
+import { createEmbodimentService } from './tooling/embodiment/service.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -59,7 +64,7 @@ export function createHost({ stdout = process.stdout, stderr = process.stderr, s
 
   const emit = {
     emit(topic, payload) {
-      if (topic === 'tooling.computerPreviewFrame' || topic === 'tooling.viewportFrame') {
+      if (topic === 'tooling.computerPreviewFrame' || topic === 'tooling.viewportFrame' || topic === 'tooling.bodySimulationPart') {
         return new Promise((resolve, reject) => {
           stdout.write(`${encode(eventFrame(topic, payload))}\n`, error => error ? reject(error) : resolve());
         });
@@ -103,6 +108,15 @@ export function createHost({ stdout = process.stdout, stderr = process.stderr, s
   // (`tooling.viewportFrame` / `tooling.viewportStatus` events).
   const tooling = createToolingServices({ log: stderrDiagnostics, emit: emit.emit,
     hostEntrypoint: fileURLToPath(import.meta.url) });
+
+  // Embodiment: the sandbox approval record and the Desktop preview/recompute
+  // live here because they must not live where the MCP child (or the model) can
+  // write them. `configureHermesEnv` is the same storage-root owner the tooling
+  // domain uses, so this service and the Profile combiner agree on one path.
+  const embodiment = createEmbodimentService({
+    storageRoot: configureHermesEnv().storageRoot,
+    emit: emit.emit, log: stderrDiagnostics,
+  });
 
   const ctx = {
     registry,
@@ -237,6 +251,14 @@ export function createHost({ stdout = process.stdout, stderr = process.stderr, s
     .register('tooling', 'viewportStop', () => tooling.viewportStop())
     .register('tooling', 'computerPreviewStart', params => tooling.computerPreviewStart(params))
     .register('tooling', 'softwareWorkspace', params => tooling.softwareWorkspace(params))
+    .register('tooling', 'simulateBody', params => tooling.simulateBody(params))
+    .register('tooling', 'cancelBodySimulation', params => tooling.cancelBodySimulation(params))
+    .register('tooling', 'embodimentAuthorizeSandbox', params => embodiment.authorizeSandbox(params))
+    .register('tooling', 'embodimentRevokeSandbox', params => embodiment.revokeSandbox(params))
+    .register('tooling', 'embodimentSandboxStatus', params => embodiment.sandboxStatus(params))
+    .register('tooling', 'embodimentReadPreview', params => embodiment.readPreview(params))
+    .register('tooling', 'embodimentRerun', params => embodiment.rerun(params))
+    .register('tooling', 'embodimentCancelRerun', params => embodiment.cancelRerun(params))
     .register('tooling', 'computerPreviewAck', params => tooling.computerPreviewAck(params))
     .register('tooling', 'computerPreviewStop', params => tooling.computerPreviewStop(params));
   function handleRequest(frame) {
@@ -317,6 +339,7 @@ export function createHost({ stdout = process.stdout, stderr = process.stderr, s
       pet.disable();
       // Bounded flush of the Hermes session queue (spec §7.4: 退出有界 flush).
       // Best effort — a slow adapter must not hold the process open.
+      void embodiment.dispose();
       void Promise.allSettled([
         tooling.dispose(),
         remote.dispose(),
@@ -341,8 +364,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await runSoftwareWorkspaceMcp({ gate: process.argv[3], packageId: process.argv[4] });
   } else if (process.argv[2] === '--native-browser-mcp') {
     await runNativeBrowserMcp({ gate: process.argv[3], entry: process.argv[4], args: process.argv.slice(5) });
+  } else if (process.argv[2] === '--physical-design-mcp') {
+    runDesignMcp({ python: process.argv[3], entry: process.argv[4], simulationPython: process.argv[5] });
+  } else if (process.argv[2] === '--video-mcp') {
+    await runVideoMcp({ projectRoot: process.argv[3], ffmpeg: process.argv[4], ffprobe: process.argv[5], python: process.argv[6] });
   } else if (process.argv[2] === '--model-preview-mcp') {
     await runModelPreviewMcp({ gate: process.argv[3] });
+  } else if (process.argv[2] === '--embodiment-mcp') {
+    await runEmbodimentMcp({ python: process.argv[3], entry: process.argv[4], projectRoot: process.argv[5],
+      conversationId: process.argv[6], approvalFile: process.argv[7] === '-' ? null : process.argv[7] });
   } else {
     const host = createHost();
     host.start();

@@ -163,12 +163,4 @@ export const ALLOWLIST_EXTRAS: Readonly<Record<TeamRoleId, readonly string[]>> =
   'cad-verifier': [],
 };
 
-export const TEAM_ROLE_DISPLAY_NAME: Record<TeamRoleId, string> = {
-  person: '代表你',
-  architect: '架构',
-  worker: '动手',
-  reviewer: '审查',
-  verifier: '验收',
-  'cad-planner': 'CAD 规划',
-  'cad-verifier': 'CAD 验收',
-};
+export { TEAM_ROLE_DISPLAY_NAME } from '../../../domain/team-role-names';

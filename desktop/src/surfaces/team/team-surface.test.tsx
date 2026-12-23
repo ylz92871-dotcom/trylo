@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { TeamSurface } from './TeamSurface';
 import { resetComposerDraftForTests } from './composer/composer-draft';
 import { FIXTURE_FROZEN_PROFILE, FIXTURE_TEAM_RUN } from './team-fixture';
@@ -92,17 +92,57 @@ describe('surfaces/team/TeamSurface (Foundation spec §10.3 / §10.5)', () => {
     expect(screen.queryByRole('heading', { name: FIXTURE_TEAM_RUN.summary.oneLiner })).toBeNull();
     expect(screen.getByText('进行中')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: '团队架构' }));
-    expect(screen.getByRole('button', { name: /代表你 已完成/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /动手 运行中/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /审查 排队/ })).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /动手 运行中/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /需求分析师 已完成/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /实施工程师 运行中/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /质量审查员 排队/ })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /实施工程师 运行中/ })).toHaveLength(1);
+  });
+
+  it.each(['code', 'work'] as const)('distinguishes the coordinator from the requirements seat in old %s histories', surface => {
+    const [person, worker, reviewer] = FIXTURE_TEAM_RUN.seats;
+    const run = runWith({ frozenProfile: { ...FIXTURE_FROZEN_PROFILE, surface }, seats: [
+      { ...person!, displayName: '代表你' },
+      { ...worker!, displayName: '动手 · 2' },
+      { ...reviewer!, displayName: '交付复核' },
+    ] });
+    const select = vi.fn();
+    render(<TeamSurface run={run} onSelectSeat={select} />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队架构' }));
+    const map = within(screen.getByLabelText('团队分工与当前进展，可左右滚动'));
+    expect(map.getByRole('button', { name: '与 Personal Agent 协调团队方向' })).toBeTruthy();
+    fireEvent.click(map.getByRole('button', { name: '需求分析师 已完成' }));
+    expect(select).toHaveBeenCalledWith(person!.id);
+    expect(map.getByRole('button', { name: '实施工程师 · 2 运行中' })).toBeTruthy();
+    expect(map.getByRole('button', { name: '交付复核 排队' })).toBeTruthy();
+  });
+
+  it.each(['code', 'work'] as const)('keeps the architecture while showing current progress and unassigned seats in %s', surface => {
+    const worker = { ...FIXTURE_TEAM_RUN.seats[1]!, round: 2 };
+    const queued = { ...FIXTURE_TEAM_RUN.seats[2]!, id: 'queued:reviewer', memberId: 'reviewer', summary: '' };
+    const run = runWith({ lifecycle: 'open', frozenProfile: { ...FIXTURE_FROZEN_PROFILE, surface }, seats: [worker, queued],
+      reports: [
+        { id: 'current', kind: 'progress', seatId: worker.id, round: 2, text: '正在核对第二轮的验收证据。' },
+        { id: 'prior', kind: 'progress', seatId: worker.id, round: 1, text: '第一轮进展。' },
+      ] });
+    const { rerender } = render(<TeamSurface run={run} onSelectSeat={() => {}} />);
+    fireEvent.click(screen.getByRole('tab', { name: '团队架构' }));
+    const map = screen.getByLabelText('团队分工与当前进展，可左右滚动');
+    expect(within(map).getByRole('button', { name: '与 Personal Agent 协调团队方向' })).toBeTruthy();
+    expect(within(map).getByRole('button', { name: '实施工程师 运行中' }).textContent).toContain('正在核对第二轮的验收证据。');
+    expect(within(map).queryByText('第一轮进展。')).toBeNull();
+    expect(within(map).getByRole('button', { name: '质量审查员 待分派' })).toBeTruthy();
+
+    rerender(<TeamSurface run={{ ...run, lifecycle: 'closed', status: 'cancelled', endedAt: run.updatedAt + 1,
+      seats: [{ ...worker, status: 'cancelled' }, { ...queued, status: 'cancelled' }] }} onSelectSeat={() => {}} />);
+    expect(within(map).getByRole('button', { name: '实施工程师 已取消' })).toBeTruthy();
+    expect(within(map).getByRole('button', { name: '质量审查员 未分派' }).querySelector('.team-map-member__task')).toBeNull();
   });
 
   it('clicking a member selects it and the detail return preserves the run', () => {
     const onSelect = vi.fn();
     const first = render(<TeamSurface run={FIXTURE_TEAM_RUN} onSelectSeat={onSelect} />);
     fireEvent.click(screen.getByRole('tab', { name: '团队架构' }));
-    fireEvent.click(screen.getByRole('button', { name: /动手 运行中/ }));
+    fireEvent.click(screen.getByRole('button', { name: /实施工程师 运行中/ }));
     expect(onSelect).toHaveBeenCalledWith('fixture-seat-worker');
     first.unmount();
 

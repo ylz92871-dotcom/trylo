@@ -24,7 +24,8 @@ When explicitly reconsidering a prior version, reassess its original support. Re
 Generic dissatisfaction, mathematical errors or artifact defects do NOT attribute failure to every exposed policy. A policyRevisions pause/replace requires the user's specific explicit withdrawal/change of that policy with a verbatim quote; otherwise keep observation and seek clarification.
 Do not treat speaking about permissions as permission expansion: e.g. explain reasons/alternatives before a permission request is a communication preference while Permission still owns the decision. No fixed two decision-point limit.
 All conclusions must cite supplied eligible evidence IDs; models cite conclusion keys; policies cite modelKey and source evidence IDs.
-Policies are reversible prompt advice with explicit applicability and literal includeTerms/excludeTerms for deterministic selection. Empty includeTerms means all tasks in this workspace, only if justified.
+Policies are reversible prompt advice with explicit applicability and literal includeTerms/excludeTerms for deterministic selection. Preserve qualifiers in includeTerms. A bare task family can match paraphrases, but an empty list is not a workspace-wide wildcard.
+Count each source message once, including its feedback and retries. Compare rephrased corrections with one-off exceptions and keep plausible alternatives explicit.
 Return only JSON:
 {"schemaVersion":1,"eligibility":[{"evidenceId":"id","classification":"class","rationale":"why"}],
 "conclusions":[{"key":"key","statement":"pattern","dimension":"dimension","evidenceIds":["id"],"counterEvidenceIds":[],"conditions":"boundary"}],

@@ -1,9 +1,9 @@
 import { shortId } from "../../learning/domains/shared/hash.js";
 import { fingerprintScopeV2 } from "../../learning/domains/user/scope-v2.js";
-import type { LedgerPort, UserLearningRecord } from "../../learning/domains/user/scheduler-ports.js";
+import { USER_LEDGER_APPEND_CONFLICT, type LedgerPort, type UserLearningRecord } from "../../learning/domains/user/scheduler-ports.js";
 import type { UserLearningProgress, UserLearningSignal, UserPeerProgress } from "../../learning/domains/user/learning-cycle-contract.js";
 import { buildSemanticUserVersion } from "../../learning/domains/user/semantic-version.js";
-import { userSourcePrefix } from "./learned-policy.js";
+import { userLearningBaseStillCurrent, userSemanticSources } from "./learned-policy.js";
 import { runUserSemanticModel, type UserSemanticModelDeps } from "./semantic-model.js";
 import { projectUserOperationBudget, userOperationCallIdentity } from "./operation-budget.js";
 import { userModelFailure } from "./model-failure.js";
@@ -16,6 +16,7 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
   const scopeFingerprint = fingerprintScopeV2({ userId: deps.userId, workspaceId: deps.workspaceId });
   const questionRef = shortId("user-question", [scopeFingerprint]);
   const ledgerRef = shortId("user-ledger", [scopeFingerprint]);
+  const identityScope = { userId: deps.userId, workspaceId: deps.workspaceId, scopeFingerprint, questionRef };
 
   function source() {
     if (!deps.enabled()) return { ok: false as const, reason: "collect_disabled" };
@@ -23,8 +24,6 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
     const read = deps.ledger.read();
     if (!read.ok || read.unreadable > 0) return { ok: false as const, reason: read.ok ? "user_ledger_unreadable" : read.reason };
 
-    const allEvidence = read.records.filter(item => item.record === "evidence")
-      .map(item => item.evidence).filter(item => item.source.workspaceId === deps.workspaceId && item.source.artifactEdit === undefined);
     // This is a local semantic update, not an instruction to rewrite all stored knowledge.
     // Old policy provenance remains in its immutable version and is carried forward below.
     const versions = read.records.filter(item => item.record === "learning_version").map(item => item.version)
@@ -34,12 +33,13 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
     const hasScopeHistory = versions.length > 0 || progress !== undefined || read.records.some(item =>
       item.record === "policy_feedback" ? item.feedback.scopeFingerprint === scopeFingerprint
         : item.record === "policy_fielding" && item.fielding.scopeFingerprint === scopeFingerprint);
+    const { evidence: allEvidence, feedback, sourcePrefixRef } = userSemanticSources(read.records, identityScope, progress?.sourcePrefixRef);
     const consumed = new Set(progress?.consumedEvidenceIds ?? []);
     const pending = allEvidence.filter(item => !consumed.has(item.id));
     const evidence = pending.length === 0 ? allEvidence.slice(-32) : pending.slice(0, 32);
 
     return { ok: true as const, records: read.records, generation: read.generation, evidence, pendingCount: pending.length, previous: versions.at(-1), progress, hasScopeHistory,
-      sourcePrefixRef: userSourcePrefix(read.records, deps.workspaceId) };
+      feedback, sourcePrefixRef };
   }
 
   function output(state: UserPeerProgress["state"], reason: string, prefix: string, progress?: UserLearningProgress,
@@ -120,8 +120,7 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
       const sourceRecords = current.records;
       const response = await runUserSemanticModel(deps, { reservationId: identity.reservationId, expectedSequence: funded.boardSequence, purpose: input.purpose, evidence: current.evidence,
         ...(input.reconsiderVersionRef === undefined ? {} : { reconsiderVersionRef: input.reconsiderVersionRef }),
-        feedback: sourceRecords.filter(item => item.record === "policy_feedback")
-          .filter(item => item.feedback.scopeFingerprint === scopeFingerprint).slice(-32).map(item => ({ ...item,
+        feedback: current.feedback.slice(-32).map(item => ({ ...item,
             sourceEvidence: sourceRecords.find(record => record.record === "evidence"
               && record.evidence.source.workspaceId === deps.workspaceId && record.evidence.id === item.feedback.sourceEvidenceId) })),
         ...(current.previous === undefined ? {} : { previous: current.previous }),
@@ -130,11 +129,12 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
       if (!response.ok) return (response.reason === "content_model_timeout" ? await recoverLocalTimeout(input) : undefined)
         ?? output("waiting", response.reason, current.sourcePrefixRef, current.progress, response);
 
-      // A model result may only commit against the source prefix it actually observed.
+      const accepts = (records: readonly UserLearningRecord[]) => !signal.aborted && deps.enabled()
+        && userLearningBaseStillCurrent(sourceRecords, records, identityScope);
       const beforeCommit = source();
       if (!beforeCommit.ok) return output("unavailable", beforeCommit.reason, current.sourcePrefixRef);
 
-      if (beforeCommit.generation !== current.generation || beforeCommit.sourcePrefixRef !== current.sourcePrefixRef) {
+      if (beforeCommit.generation !== current.generation || !accepts(beforeCommit.records)) {
         return output("progress", "user_source_changed_before_commit", beforeCommit.sourcePrefixRef, beforeCommit.progress);
       }
 
@@ -158,8 +158,14 @@ export function createUserLearningPeer(deps: UserLearningPeerDeps) {
       const records: UserLearningRecord[] = [
         ...(current.previous?.versionId === version.versionId ? [] : [{ record: "learning_version" as const, version }]),
         { record: "learning_progress", progress }];
-      const written = deps.ledger.append(records, current.generation);
-      if (!written.ok) return output("unavailable", written.reason, current.sourcePrefixRef);
+      const written = deps.ledger.append(records, current.generation, accepts);
+      if (!written.ok) {
+        if (written.reason === USER_LEDGER_APPEND_CONFLICT && !signal.aborted && deps.enabled()) {
+          const changed = source();
+          if (changed.ok) return output("progress", "user_source_changed_before_commit", changed.sourcePrefixRef, changed.progress);
+        }
+        return output("unavailable", written.reason, current.sourcePrefixRef);
+      }
 
       const loaded = source();
       if (!loaded.ok || loaded.progress?.step !== step || loaded.progress.versionId !== version.versionId) return output("unavailable", "user_learning_readback_failed", current.sourcePrefixRef);

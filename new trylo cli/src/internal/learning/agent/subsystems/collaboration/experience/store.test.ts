@@ -13,6 +13,7 @@ import { createExpertExperiencePort } from "./expert-port.js";
 import type { ExperienceOwner, PublishExperienceInput } from "./contracts.js";
 import { selectExperience } from "./policy.js";
 import { isCollaborationExperienceContent } from "./parse.js";
+import { publishCollaborationArtifact } from "../artifacts/publish.js";
 
 const NOW = "2026-11-03T12:00:00.000Z", scope = "workspace:experience";
 const identity: ExpertIdentity = { expertId: "expert:units", version: 1, experienceKey: "experience:units" };
@@ -222,6 +223,175 @@ test("a restrictive latest revision cannot fall back to an older broad card, and
   const tiny = await prepared(h, owner, { context: { dependency: "artifact" }, maxChars: 20 });
   assert.ok(tiny.ok);
   if (tiny.ok) assert.deepEqual([tiny.text, tiny.versionIds], ["", []]);
+});
+
+for (const entityType of ["asset", "proposal"] as const) {
+  test(`withdrawing the current ${entityType} does not restore a superseded broad rule after replay`, async () => {
+    const h = await harness(), broad = await h.store.publishExperience(h.input());
+    assert.ok(broad.ok);
+    const limited = await h.store.publishExperience(h.input({ parentVersion: broad.versionId, conditions: { dependency: "artifact" } }));
+    assert.ok(limited.ok);
+    const other = await h.store.publishExperience(h.input({ familyId: "other", practice: "Preserve the original unit." }));
+    assert.ok(other.ok);
+    const entityId = entityType === "asset" ? limited.versionId : limited.proposalId;
+    assert.ok((await h.board.apply({ type: "tombstone", entityId, entityType, issuedAt: NOW, commandId: "withdraw:limited",
+      reason: "Discontinue this trial." })).ok);
+    h.reopen();
+    const active = await prepared(h);
+    assert.ok(active.ok);
+    assert.deepEqual(active.versionIds, [other.versionId]);
+    const inspected = await h.store.inspectExperience({ owner, expertVersion: 1, maxChars: 600 });
+    assert.ok(inspected.ok);
+    assert.deepEqual(inspected.items.map(item => item.versionId), active.versionIds);
+    assert.equal((await h.store.preflightExperience(h.input({ parentVersion: limited.versionId }))).ok, false);
+    const replacement = await h.store.publishExperience(h.input({ practice: "Use only explicitly supplied conversion factors." }));
+    assert.ok(replacement.ok);
+    const resumed = await prepared(h);
+    assert.ok(resumed.ok);
+    assert.deepEqual(resumed.versionIds, [replacement.versionId, other.versionId]);
+  });
+}
+
+test("a stale parent cannot undo a correction, but exact republishing is idempotent", async () => {
+  const h = await harness(), base = await h.store.publishExperience(h.input());
+  assert.ok(base.ok);
+  const change = h.input({ parentVersion: base.versionId, conditions: { dependency: "artifact" } });
+  const corrected = await h.store.publishExperience(change);
+  assert.ok(corrected.ok);
+  const before = h.state().sequence;
+  assert.deepEqual(await h.store.publishExperience(change), corrected);
+  const stale = h.input({ parentVersion: base.versionId, practice: "Ignore the newer limitation." });
+  assert.equal((await h.store.preflightExperience(stale)).ok, false);
+  assert.equal((await h.store.publishExperience(stale)).ok, false);
+  assert.equal(h.state().sequence, before);
+  assert.ok((await h.store.publishExperience(h.input({ parentVersion: corrected.versionId, practice: "Use a comparable reference." }))).ok);
+});
+
+test("withdrawing a superseded trial does not discard its already published correction", async () => {
+  const h = await harness(), base = await h.store.publishExperience(h.input());
+  assert.ok(base.ok);
+  const fixed = await h.store.publishExperience(h.input({ parentVersion: base.versionId, practice: "Verify the corrected conversion." }));
+  assert.ok(fixed.ok);
+  assert.ok((await h.board.apply({ type: "tombstone", entityId: base.versionId, entityType: "asset", issuedAt: NOW,
+    commandId: "withdraw:old", reason: "Only the previous guidance was incorrect." })).ok);
+  h.reopen();
+  const active = await prepared(h);
+  assert.ok(active.ok);
+  assert.deepEqual(active.versionIds, [fixed.versionId]);
+});
+
+test("a recorded branch correction with an older parent remains authoritative through replay and withdrawal", async () => {
+  const h = await harness(), base = await h.store.publishExperience(h.input());
+  assert.ok(base.ok);
+  assert.ok((await h.store.publishExperience(h.input({ practice: "A second broad rule." }))).ok);
+  const original = h.state().assets.find(asset => asset.versionId === base.versionId)!.content;
+  if (!isCollaborationExperienceContent(original)) assert.fail("Expected a published experience");
+  const snapshot = original;
+
+  // Previous publishers could branch from an older version. Replay the original artifact commands.
+  async function historical(parentVersionId: string, practice: string) {
+    const content = { ...snapshot, parentVersionId, practice, conditions: { dependency: "artifact" } };
+    const result = await publishCollaborationArtifact({ board: h.board, scope, now: () => NOW },
+      { issueId: h.issueId, familyId: "unit-handoff", title: "A correction", hypothesis: practice, sourceRefs: ["report:1"],
+        content, parentVersionId, kind: "experience", schemaVersion: 1 });
+    assert.ok(result.ok);
+    return result.versionId;
+  }
+  const restricted = await historical(base.versionId, "Restrict the original method.");
+  const revised = await historical(restricted, "Clarify the restriction.");
+  h.reopen();
+  const unknown = await prepared(h);
+  assert.ok(unknown.ok);
+  assert.deepEqual(unknown.versionIds, []);
+  const applicable = await prepared(h, owner, { context: { dependency: "artifact" } });
+  assert.ok(applicable.ok);
+  assert.deepEqual(applicable.versionIds, [revised]);
+  assert.ok((await h.board.apply({ type: "tombstone", entityId: revised, entityType: "asset", issuedAt: NOW,
+    commandId: "withdraw:revision", reason: "Retire the trial." })).ok);
+  const retired = await prepared(h);
+  assert.ok(retired.ok);
+  assert.deepEqual(retired.versionIds, []);
+});
+
+test("identical retries cannot report publishing a withdrawn or superseded initial practice", async () => {
+  for (const remove of ["withdraw", "replace"]) {
+    const h = await harness(), base = await h.store.publishExperience(h.input());
+    assert.ok(base.ok);
+    assert.deepEqual(await h.store.publishExperience(h.input()), base);
+    if (remove === "withdraw") {
+      assert.ok((await h.board.apply({ type: "tombstone", entityId: base.versionId, entityType: "asset", issuedAt: NOW,
+        commandId: "withdraw:initial", reason: "No longer applicable." })).ok);
+    } else assert.ok((await h.store.publishExperience(h.input({ practice: "Retain this corrected method." }))).ok);
+    const sequence = h.state().sequence;
+    assert.equal((await h.store.preflightExperience(h.input())).ok, false);
+    assert.equal((await h.store.publishExperience(h.input())).ok, false);
+    assert.equal(h.state().sequence, sequence);
+  }
+});
+
+test("withdrawal of a quarantined proposal cannot retire the previously published practice", async () => {
+  const h = await harness(), original = await h.store.publishExperience(h.input());
+  assert.ok(original.ok);
+  const interrupted = createCollaborationExperienceStore({ scope, now: () => NOW, board: {
+    load: h.board.load, apply: async command => {
+      if (command.type === "start_evaluation") throw new Error("Interrupted before trial");
+      return h.board.apply(command);
+    },
+  } });
+  assert.equal((await interrupted.publishExperience(h.input({ practice: "Unpublished revision.", parentVersion: original.versionId }))).ok, false);
+  const proposal = h.state().proposals.at(-1)!;
+  assert.equal(proposal.lifecycle, "quarantined");
+  assert.ok((await h.board.apply({ type: "tombstone", entityId: proposal.proposalId, entityType: "proposal", issuedAt: NOW,
+    commandId: "withdraw:incomplete", reason: "Discard the unstarted trial." })).ok);
+  h.reopen();
+  const active = await prepared(h);
+  assert.ok(active.ok);
+  assert.deepEqual(active.versionIds, [original.versionId]);
+});
+
+test("an interrupted initial publication cannot supersede newer work or report a stale resume", async () => {
+  const h = await harness();
+  const interrupted = createCollaborationExperienceStore({ scope, now: () => NOW, board: {
+    load: h.board.load, apply: async command => {
+      if (command.type === "start_evaluation") throw new Error("Interrupted before trial");
+      return h.board.apply(command);
+    },
+  } });
+  assert.equal((await interrupted.publishExperience(h.input())).ok, false);
+  const newer = await h.store.publishExperience(h.input({ practice: "Use the current evidence." }));
+  assert.ok(newer.ok);
+  assert.equal((await h.store.publishExperience(h.input())).ok, false);
+  const active = await prepared(h);
+  assert.ok(active.ok);
+  assert.deepEqual(active.versionIds, [newer.versionId]);
+});
+
+test("a parent withdrawn after the initial focus check prevents admission of its revision", async () => {
+  const h = await harness(), base = await h.store.publishExperience(h.input());
+  assert.ok(base.ok);
+  const concurrent = createCollaborationExperienceStore({ scope, now: () => NOW, board: {
+    load: h.board.load, apply: async command => {
+      const result = await h.board.apply(command);
+      if (command.type === "commit_asset") {
+        assert.ok((await h.board.apply({ type: "tombstone", entityId: base.versionId, entityType: "asset", issuedAt: NOW,
+          commandId: "withdraw:parent", reason: "Do not continue this trial." })).ok);
+      }
+      return result;
+    },
+  } });
+  const result = await concurrent.publishExperience(h.input({ parentVersion: base.versionId, practice: "A late update." }));
+  assert.equal(result.ok, false);
+  const active = await prepared(h);
+  assert.ok(active.ok);
+  assert.deepEqual(active.versionIds, []);
+});
+
+test("saved guidance cannot cite a draft-only trial as its parent", async () => {
+  const h = await harness(), draft = { requestId: "expert-request:limited", revision: 1 };
+  const trial = await h.store.publishExperience(h.input({ expertIdentity: { ...identity, draft },
+    conditions: { expertDraft: draft, useScope: { workspaceId: scope, taskId: "task:2" } } }));
+  assert.ok(trial.ok);
+  assert.equal((await h.store.preflightExperience(h.input({ parentVersion: trial.versionId }))).ok, false);
 });
 
 test("historical ownerless cards remain readable data and never enter the owner-specific loader", async () => {

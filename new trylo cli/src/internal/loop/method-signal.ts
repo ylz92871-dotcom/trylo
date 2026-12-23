@@ -187,18 +187,20 @@ export async function teachingFor(
   beat: number,
   tools: ToolPort,
   transcript?: Transcript,
+  feedbackOnly = false,
 ): Promise<Teaching> {
   if (turnId === undefined || (port === undefined && toolGap === undefined)) {
     return {};
   }
 
   const names = toolNamesOf(tools);
+  // A feedback-only Method slot can still share this wire with an independently confirmed Topic frame.
   const requested = port !== undefined && port.intentOn(turnId, beat);
   const cue = port === undefined ? undefined : methodContextCue(transcript);
   const boundary = port === undefined ? undefined : methodRequestBoundary(transcript);
   const previousExecutionSpan = port === undefined || transcript === undefined ? undefined : previousMethodExecutionSpan(transcript);
   const slot = port === undefined ? undefined : await port.requestSlot({ turnId, beat, toolNames: names,
-    ...cue, ...(boundary === undefined ? {} : { requestBoundarySequence: boundary }),
+    ...cue, ...(feedbackOnly ? { feedbackOnly: true as const } : {}), ...(boundary === undefined ? {} : { requestBoundarySequence: boundary }),
     ...(previousExecutionSpan === undefined ? {} : { previousExecutionSpan }) });
   const confirmed = port?.confirmIntent?.(turnId, beat) ?? true;
   const channel = requested && confirmed ? createMethodChannel() : undefined;

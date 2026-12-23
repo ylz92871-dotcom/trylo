@@ -6,6 +6,7 @@ import { fields, identity, list, text } from "../../../../../validation/json-sha
 import type { CentralLearningIntentDraft, CentralRuntimeMaterial } from "../../../../central/runtime/contracts.js";
 import { isCentralLearningIntent, isCentralRuntimeMaterial } from "../../../../central/runtime/validation.js";
 import { isScopePredicate, type ScopePredicate } from "../domain/scope-learning.js";
+import { isMethodProactiveReadToolList } from "../domain/source-trial-policy.js";
 import { redactJsonValue } from "../../../../../protocol/redact.js";
 
 export const METHOD_RESEARCH_ALGORITHM = "central-method-research-v1";
@@ -20,7 +21,8 @@ export interface MethodResearchFinding {
   readonly kind: "finding" | "candidate" | "waiting" | "stopped";
   readonly statement: string; readonly conditions: string;
   readonly sourceRefs: readonly string[]; readonly residual: readonly string[];
-  readonly candidate?: { readonly hint: string; readonly scope: { readonly description: string; readonly predicate: ScopePredicate } };
+  readonly candidate?: { readonly hint: string; readonly readOnlyTools?: readonly string[];
+    readonly scope: { readonly description: string; readonly predicate: ScopePredicate } };
 }
 
 export interface MethodResearchStep {
@@ -79,9 +81,13 @@ export function rejectedMethodResearchField(value: unknown): string | undefined 
 
   if (value.kind !== "candidate") return Object.hasOwn(value, "candidate") ? "candidate_for_non_candidate_kind" : undefined;
 
-  if (!fields(value.candidate, ["hint", "scope"])) return "candidate.object_fields";
+  const declaresReadOnlyTools = typeof value.candidate === "object" && value.candidate !== null
+    && Object.hasOwn(value.candidate, "readOnlyTools");
+  if (!fields(value.candidate, ["hint", "scope", ...(declaresReadOnlyTools ? ["readOnlyTools"] : [])])) return "candidate.object_fields";
 
   if (!text(value.candidate.hint, 200)) return "candidate.hint";
+
+  if (declaresReadOnlyTools && !isMethodProactiveReadToolList(value.candidate.readOnlyTools)) return "candidate.readOnlyTools";
 
   if (!fields(value.candidate.scope, ["description", "predicate"])) return "candidate.scope.object_fields";
 

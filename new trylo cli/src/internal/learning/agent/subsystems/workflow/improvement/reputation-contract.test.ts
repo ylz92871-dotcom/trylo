@@ -333,6 +333,38 @@ test("a process used by another business family does not inherit this family's q
   assert.notEqual(result.standing, "supported");
 });
 
+test("operator revisions in another turn cannot dispute an independent verdict on the same use", () => {
+  const artifact = proposedSearch();
+  const harm = feedback({ feedbackId: "action:1", executionId: "execution:later", quality: "unknown",
+    followedStepIds: [], userAssessment: { judgment: "harmed", evidenceRef: "action:1" } }, false);
+  const neutral = feedback({ ...harm, feedbackId: "action:2", userAssessment: { judgment: "neutral", evidenceRef: "action:2" } }, false);
+  for (const quality of ["passed", "failed"] as const) {
+    const measured = feedback({ quality });
+    for (const rows of [[measured, harm, neutral], [harm, neutral, measured]]) {
+      const result = workflowImprovementReputation(artifact, rows, measured.versionId);
+      assert.equal(result.disputed, 0);
+      assert.equal(result.userHarmed, 0);
+      assert.equal(result.qualityPasses, Number(quality === "passed"));
+      assert.equal(result.qualityFailures, Number(quality === "failed"));
+      assert.equal(result.standing, quality === "failed" ? "needs_revision" : "trial");
+    }
+  }
+});
+
+test("opposite verdicts sharing a receipt are disputed regardless of arrival order", () => {
+  const artifact = proposedSearch(), measured = feedback({ comparison: measuredSearchComparison() });
+  const alias = feedback({ feedbackId: "other", useId: "other", executionId: "other", quality: "failed" });
+  for (const rows of [[measured, alias], [alias, measured]]) {
+    const result = workflowImprovementReputation(artifact, rows, measured.versionId);
+    assert.equal(result.standing, "needs_revision");
+    assert.equal(result.qualityPasses, 0);
+    assert.equal(result.improvements, 0);
+    assert.equal(result.disputed, 2);
+  }
+  const duplicate = feedback({ ...alias, quality: "passed" });
+  assert.equal(workflowImprovementReputation(artifact, [measured, duplicate], measured.versionId).qualityPasses, 1);
+});
+
 test("contradictory reports for one adoption remain unknown instead of choosing the favorable result", () => {
   const artifact = proposedSearch(), passed = feedback({ comparison: measuredSearchComparison() });
   const failed = feedback({ ...passed, quality: "failed", evidenceRefs: ["receipt:conflicting-check"],

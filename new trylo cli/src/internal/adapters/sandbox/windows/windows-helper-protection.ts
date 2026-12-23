@@ -13,6 +13,7 @@ export type CacheTarget = {
 // grants, but no untrusted principal may write, delete or change their DACL.
 const PROTECT_CACHE = String.raw`
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $path = $env:TRYLO_NATIVE_TARGET
 $kind = $env:TRYLO_NATIVE_KIND
 $state = $env:TRYLO_NATIVE_STATE
@@ -104,7 +105,8 @@ export function protectWindowsCacheTarget(target: CacheTarget, env: Readonly<Rec
   try {
     execFileSync(join(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", PROTECT_CACHE], {
       env: { ...windowsHelperEnvironment(env), TRYLO_NATIVE_TARGET: target.path, TRYLO_NATIVE_KIND: target.kind, TRYLO_NATIVE_STATE: target.state },
-      windowsHide: true, encoding: "utf8", timeout: 30000,
+      // Without an explicit pipe, execFileSync echoes failed diagnostics over the live terminal.
+      windowsHide: true, stdio: "pipe", encoding: "utf8", timeout: 30000,
     });
   } catch (cause) {
     // execFile's message embeds the entire trusted PowerShell/C# program.

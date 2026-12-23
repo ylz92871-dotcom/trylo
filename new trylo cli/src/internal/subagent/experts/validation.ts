@@ -1,5 +1,5 @@
 import { ExpertLibraryError } from "./contracts.js";
-import type { ExpertConfiguration, ExpertLibrarySnapshot, ExpertRequest, ExpertRequestAssociation } from "./contracts.js";
+import type { ExpertBuiltinMeta, ExpertConfiguration, ExpertLibrarySnapshot, ExpertRequest, ExpertRequestAssociation } from "./contracts.js";
 
 type Row = Record<string, unknown>;
 
@@ -98,10 +98,21 @@ export function validateRequest(value: unknown): ExpertRequest {
   return value;
 }
 
+export function validateBuiltin(value: unknown): ExpertBuiltinMeta {
+  if (!row(value) || !Object.keys(value).every(key => ["category", "tags", "examples", "featured"].includes(key))
+    || !text(value.category, 40) || !list(value.tags) || value.tags.length === 0
+    || !list(value.examples) || value.examples.length === 0
+    || value.featured !== undefined && typeof value.featured !== "boolean") {
+    throw new ExpertLibraryError("invalid_input", "Invalid built-in expert metadata");
+  }
+  return value as ExpertBuiltinMeta;
+}
+
 export function validateVersion(value: unknown): import("./contracts.js").ExpertVersion {
   if (!row(value) || !text(value.expertId, 200) || !text(value.experienceKey, 250) || !integer(value.version) || value.version < 1
     || !integer(value.createdAt) || !text(value.requestId, 200) || value.draft !== undefined) throw new ExpertLibraryError("invalid_input", "Invalid expert version");
   validateConfiguration(value.configuration);
+  if (value.builtin !== undefined) validateBuiltin(value.builtin);
   return value as import("./contracts.js").ExpertVersion;
 }
 
@@ -115,7 +126,7 @@ export function validateSnapshot(value: unknown): ExpertLibrarySnapshot {
     && ["active", "archived"].includes(String(expert.status)) && Array.isArray(expert.versions) && expert.versions.length > 0
     && expert.versions.every((version: unknown, index: number) => {
       if (!row(version) || version.expertId !== expert.expertId || version.experienceKey !== expert.experienceKey || version.version !== index + 1
-        || !integer(version.createdAt) || !text(version.requestId, 200)) return false;
+        || !integer(version.createdAt) || !text(version.requestId, 200) || version.builtin !== undefined) return false;
       validateConfiguration(version.configuration);
       return requests.some(request => request.requestId === version.requestId && request.state === "saved"
         && request.expertId === expert.expertId && request.baseVersion === index && request.experienceKey === expert.experienceKey

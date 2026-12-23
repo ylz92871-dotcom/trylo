@@ -248,16 +248,18 @@ test("an unsettled parallel member prevents an unknown report from bypassing set
   assert.equal(requests.length, 1);
 });
 
-test("a writer failure immediately after the unknown acknowledgement prevents a report request", async () => {
+test("a progress write failure after an unknown acknowledgement degrades without blocking the interruption report", async () => {
   const requests: ProviderRequest[] = [];
   let uncertain = false;
-  await assert.rejects(runTurn({ profile: emptyProfileLoader(), permission: createFakePermission("approved"),
+  const result = await runTurn({ profile: emptyProfileLoader(), permission: createFakePermission("approved"),
     provider: observedProvider([call, report], requests),
     progress: { async flush() { return uncertain ? { ok: false, code: "disk_full" } : { ok: true }; }, async issue() { return { ok: true }; },
       async settle() { uncertain = true; return { ok: false, code: "effect_reconciliation_required" }; } },
-    tools: createFakeTools([{ outcome: "unknown", code: "lost_ack", message: "uncertain" }], [echoBinding({ needsApproval: false })]) }, request),
-  /execution_progress_failed:flush:disk_full/);
-  assert.equal(requests.length, 1);
+    tools: createFakeTools([{ outcome: "unknown", code: "lost_ack", message: "uncertain" }], [echoBinding({ needsApproval: false })]) }, request);
+  assert.equal(result.state.terminalReason, "failed");
+  assert.equal(requests.length, 2, "the uncertain outcome is still explained to the user");
+  assert.equal(result.transcript.at(-1)?.kind, "assistant_text");
+  assert.ok(result.envelopes.some(envelope => envelope.kind === "observation" && envelope.payload["code"] === "progress_not_saved"));
 });
 
 test("explicit request allowance still stops a durable unknown without a report request", async () => {
@@ -272,13 +274,16 @@ test("explicit request allowance still stops a durable unknown without a report 
   assert.equal(result.state.terminalReason, "failed");
 });
 
-test("a persistence failure never makes a report request", async () => {
+test("a persistent progress write failure degrades to a warning and the turn completes", async () => {
   const requests: ProviderRequest[] = [];
-  await assert.rejects(runTurn({ profile: emptyProfileLoader(), permission: createFakePermission("approved"),
+  const result = await runTurn({ profile: emptyProfileLoader(), permission: createFakePermission("approved"),
     provider: observedProvider([call, report], requests),
     progress: { async flush() { return { ok: false, code: "disk_full" }; }, async issue() { return { ok: true }; }, async settle() { return { ok: true }; } },
-    tools: createFakeTools([], []) }, request), /execution_progress_failed:flush:disk_full/);
-  assert.equal(requests.length, 0);
+    tools: createFakeTools([], []) }, request);
+  assert.equal(result.state.terminalReason, "completed");
+  assert.equal(requests.length, 2);
+  assert.ok(result.envelopes.some(envelope => envelope.kind === "observation"
+    && envelope.payload["code"] === "progress_not_saved" && envelope.payload["stage"] === "flush"));
 });
 
 test("repeated output truncation reports unfinished work while retaining the failure", async () => {

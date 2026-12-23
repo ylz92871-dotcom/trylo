@@ -14,7 +14,8 @@ import type { PersonalAgentInspectionInput, PersonalAgentSkillLearning, Personal
 import { createPersonalAgentTools } from "../../learning/agent/subsystems/collaboration/runtime/personal-agent-tools.js";
 import { isCollaborationRuntimeReceipt } from "../../learning/control/collaboration-runtime-parse.js";
 import { contentHashOf } from "../../learning/control/hash.js";
-import type { CentralLearningAllowance } from "../../learning/control/coordination-contract.js";
+import type { CentralLearningAllowance, LearningIssue } from "../../learning/control/coordination-contract.js";
+import { isTeamLearningIssueReport } from "../../learning/control/coordination-contract.js";
 import { parseExpertCommand, type ExpertIdentity } from "../../subagent/experts/index.js";
 import type { Envelope } from "../../protocol/envelope.js";
 import type { SubagentTeam } from "../../subagent/team.js";
@@ -26,12 +27,14 @@ import { createCollaborationExecution } from "./collaboration-execution.js";
 import { temporaryExpertIdentityForScope } from "./collaboration-expert-owners.js";
 import { createPersonalAgentProvider, type PersonalAgentProviderOptions } from "./collaboration-parent-context.js";
 import { collaborationLearningContext } from "./collaboration-learning-context.js";
+import { matchesCollaborationSourceTeam, type HistoricalCollaborationTeam } from "./collaboration-source-team.js";
 import { methodBoardRoot } from "./learning-sink.js";
 import { CENTRAL_LEARNING_INSTRUCTION } from "./central-learning-instruction.js";
 import { tryloHome } from "./session-paths.js";
 import { DEFAULT_COLLABORATION_TOKENS, type CollaborationLearningOption } from "./collaboration-options.js";
 
 export type PersonalAgentWiringInput = { readonly choice?: CollaborationLearningOption | undefined;
+  readonly onToolRequestQueued?: NonNullable<CollaborationCapabilitiesOptions["onToolRequestQueued"]>;
   /** Explicit generation allocation from the actual learning host; omission adds no fixed ceiling. */
   readonly learningMaxOutputTokens?: number;
   readonly homeDir: string; readonly env: Readonly<Record<string, string | undefined>>; readonly scope: string;
@@ -40,6 +43,7 @@ export type PersonalAgentWiringInput = { readonly choice?: CollaborationLearning
   readonly taskId?: string;
   readonly taskGoal?: string;
   readonly sourceIssueId?: string;
+  readonly historicalSourceTeam?: (issue: LearningIssue) => HistoricalCollaborationTeam | undefined;
   readonly sourceAddress?: string;
   readonly skillLearning?: PersonalAgentSkillLearning;
   readonly focusedLearning?: PersonalAgentCollaborationOptions["focusedLearning"];
@@ -66,6 +70,8 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
     scope: options.scope, turnId: options.turnId, teamRunId: options.team?.runId ?? null,
     surface: options.team?.surface ?? "code", sourceMembers: options.team?.members ?? null, structure: conditionTeam ?? null })}`,
     surface: options.team?.surface ?? "code", ...(conditionTeam === undefined ? {} : { team: conditionTeam }) };
+  const liveSourceTeam = (issue: LearningIssue) =>
+    options.team && matchesCollaborationSourceTeam(issue, options.team) ? options.team : undefined;
   const now = () => new Date(options.now()).toISOString();
   const objective = createCollaborationObjectiveObservations({ scope: options.scope, turnId: options.turnId, taskId,
     ...(options.team === undefined ? {} : { team: options.team }), ...(options.taskGoal === undefined ? {} : { goal: options.taskGoal }) });
@@ -78,7 +84,7 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
     taskId, experience: createExpertExperiencePort({ store: experience,
       contextFor: () => ({ surface: options.team?.surface ?? "code", useScope: { workspaceId: options.scope, taskId } }) }) });
   const execution = createCollaborationExecution({ ...options, now, taskId, capabilities, experience, enabled, objective });
-  let worker: CollaborationCentralWorker | undefined;
+  let runLearning: CollaborationCentralWorker["run"] | undefined;
   const control = createCollaborationControl({ board, now, enabled, ownerId: (options.newOwnerId ?? randomUUID)(),
     worker: { run: input => {
       const owner = learningIssueOwner(input.issue);
@@ -91,19 +97,28 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
         ...(options.team === undefined ? {} : { currentTeamRunId: options.team.runId }) });
       if (source.status !== "ready") return Promise.resolve({ kind: "cancelled", reason: source.reason });
 
-      return worker ? worker.run(input) : Promise.resolve({ kind: "failed", reason: "learning_worker_unavailable" });
+      return runLearning ? runLearning(input) : Promise.resolve({ kind: "failed", reason: "learning_worker_unavailable" });
     } } });
   const dependencies = collaborationDependencies({ scope: options.scope, taskId, board, control, capabilities });
   const memberContext = (member: SubagentTeam["members"][number]): NonNullable<PrepareExperienceInput["context"]> => ({ surface: options.team?.surface ?? "code",
     useScope: { workspaceId: options.scope, taskId }, responsibilities: execution.responsibilityContext(member.memberId)?.responsibilities
       ?? experienceResponsibilities([member.role.description, member.baseRole]) });
   // Resolve experience ownership from the current team and its actual expert identities.
-  const owners = async (issueId?: string) => {
+  const owners = async (team: SubagentTeam | undefined, issueId?: string, historical?: HistoricalCollaborationTeam) => {
     const result: { ref: string; input: PrepareExperienceInput; identity?: ExpertIdentity }[] = [{ ref: "personal_agent",
       input: { owner: { kind: "personal_agent", experienceKey: "trylo.personal_agent.v1" }, maxChars: 600,
-        context: { surface: options.team?.surface ?? "code", useScope: { workspaceId: options.scope, taskId } } } }];
+        context: { surface: historical?.team.surface ?? team?.surface ?? options.team?.surface ?? "code",
+          useScope: { workspaceId: options.scope, taskId } } } }];
 
-    for (const member of options.team?.members ?? []) {
+    for (const member of (historical?.team ?? team)?.members ?? []) {
+      if (historical) {
+        const { profileId, surface } = historical.team;
+        if (profileId && member.expert === undefined) result.push({ ref: `member:${member.memberId}`, input: {
+          owner: { kind: "legacy_member", workspace: options.scope, profileId, memberId: member.memberId },
+          maxChars: 600, context: { surface, useScope: { workspaceId: options.scope, taskId: historical.team.runId },
+            responsibilities: experienceResponsibilities([member.role.description, member.baseRole]) } } });
+        continue;
+      }
       const observedIdentity = execution.identities().get(member.memberId);
       if (member.expert || observedIdentity) {
         const selection = member.expert;
@@ -140,7 +155,7 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
       members: options.team.members.map(m => ({ memberId: m.memberId, baseRole: m.baseRole, role: m.role,
         lastPreparedBoundary: execution.responsibilityContext(m.memberId),
         ...(m.expert === undefined ? {} : { expert: m.expert, configurationRef: execution.reference(m.expert, m.memberId) }) })) } : undefined,
-      owners: await owners(), experts, expertRequests: capabilities.expertHost.library.requests().slice(-16).map(request => ({ ...request,
+      owners: await owners(options.team), experts, expertRequests: capabilities.expertHost.library.requests().slice(-16).map(request => ({ ...request,
         configurationRef: execution.reference({ requestId: request.requestId }) })),
       tools: await capabilities.toolLibrary.query({ memberId: "personal_agent", scope: options.scope }, { limit: 24 }),
       plans: planProjection?.items ?? [],
@@ -161,53 +176,61 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
       revision: contentHashOf({ ...decisionResources, planVersionIds: planProjection?.eligibleVersionIds ?? { unavailable: state.ok ? "plan_view_unavailable" : state.reason } }) };
   };
 
-  worker = createCollaborationWorker({ board, scope: options.scope, now, enabled,
-    model: createCollaborationDecisionModel({ provider: options.learningProvider ?? options.provider, model: options.model, enabled,
-      ...(options.learningMaxOutputTokens === undefined ? {} : { maxOutputTokens: options.learningMaxOutputTokens }) }),
-    recoverResearch: createCollaborationResearchRecovery({ board, scope: options.scope, enabled }),
-    resources: collaborationResources({ capabilities, experience, owners, record: receipts.record, now,
-      ...(options.team === undefined ? {} : { currentTeamRunId: options.team.runId }) }),
+  const model = createCollaborationDecisionModel({ provider: options.learningProvider ?? options.provider, model: options.model, enabled,
+    ...(options.learningMaxOutputTokens === undefined ? {} : { maxOutputTokens: options.learningMaxOutputTokens }) });
+  const recoverResearch = createCollaborationResearchRecovery({ board, scope: options.scope, enabled });
+  runLearning = input => {
+    const issue = input.issue;
+    const live = liveSourceTeam(issue);
+    const historical = live === undefined ? options.historicalSourceTeam?.(issue) : undefined;
+    const team = live ?? historical?.team;
+    // Each claim uses one source roster for its prompt, lookup, and publication.
+    const sourceOwners = () => owners(live, issue.issueId, historical);
 
-    context: async issueId => {
-      const state = await control.read(options.scope);
-      if (!state.ok) return { unavailable: state.reason };
+    return createCollaborationWorker({ board, scope: options.scope, now, enabled, model, recoverResearch,
+      resources: collaborationResources({ capabilities, experience, owners: sourceOwners, record: receipts.record, now,
+        ...(live === undefined ? {} : { currentTeamRunId: live.runId }) }),
 
-      const issue = state.issues.find(item => item.issueId === issueId);
-      if (!issue) return { unavailable: "learning_issue_not_found" };
+      context: async () => {
+        const state = await control.read(options.scope);
+        if (!state.ok) return { unavailable: state.reason };
 
-      const loaded = await board.load();
+        const loaded = await board.load();
+        const related = live !== undefined || options.team === undefined && historical === undefined
+          && issue.reports.filter(isTeamLearningIssueReport).some(report => report.source.teamRunId === options.turnId);
 
-      return collaborationLearningContext({ issue, ...(options.team === undefined ? {} : { team: options.team }),
-        owners: (await owners(issueId)).map(owner => ({ ref: owner.ref, owner: owner.input.owner, identity: owner.identity,
-          retrievalContext: owner.input.context })),
-        dependencies: state.dependencies.filter(d => d.issueId === issueId), progress: objective.recentFacts(),
-        objective: objective.inspectionView(),
-        ...(loaded.ok ? { trialHistory: collaborationTrialHistory(loaded.state, { scope: options.scope, issueId }) }
-          : { trialHistory: { unavailable: loaded.reason } }) });
-    }, prepareDependencies: dependencies.prepare,
+        return collaborationLearningContext({ issue, ...(team === undefined ? {} : { team }),
+          owners: (await sourceOwners()).map(owner => ({ ref: owner.ref, owner: owner.input.owner, identity: owner.identity,
+            retrievalContext: owner.input.context })),
+          dependencies: state.dependencies.filter(d => d.issueId === issue.issueId), progress: related ? objective.recentFacts() : [],
+          ...(related ? { objective: objective.inspectionView() } : {}),
+          ...(loaded.ok ? { trialHistory: collaborationTrialHistory(loaded.state, { scope: options.scope, issueId: issue.issueId }) }
+            : { trialHistory: { unavailable: loaded.reason } }) });
+      }, prepareDependencies: dependencies.prepare,
 
-    async experienceInput(issueId, draft) {
-      let owner = (await owners(issueId)).find(item => item.ref === draft.ownerRef);
-      if (!owner) {
-        const ref = /^expert:(.+)@(\d+)$/.exec(draft.ownerRef);
-        const saved = ref ? capabilities.expertHost.library.get(ref[1]!, Number(ref[2])) : undefined;
-        if (saved) owner = { ref: draft.ownerRef, identity: { expertId: saved.expertId, version: saved.version, experienceKey: saved.experienceKey },
-          input: { owner: { kind: "expert", experienceKey: saved.experienceKey }, expertVersion: saved.version, maxChars: 600 } };
-      }
+      async experienceInput(issueId, draft) {
+        let owner = (await sourceOwners()).find(item => item.ref === draft.ownerRef);
+        if (!owner) {
+          const ref = /^expert:(.+)@(\d+)$/.exec(draft.ownerRef);
+          const saved = ref ? capabilities.expertHost.library.get(ref[1]!, Number(ref[2])) : undefined;
+          if (saved) owner = { ref: draft.ownerRef, identity: { expertId: saved.expertId, version: saved.version, experienceKey: saved.experienceKey },
+            input: { owner: { kind: "expert", experienceKey: saved.experienceKey }, expertVersion: saved.version, maxChars: 600 } };
+        }
 
-      if (!owner) return { ok: false, reason: "experience_owner_unknown" };
+        if (!owner) return { ok: false, reason: "experience_owner_unknown" };
 
-      const input: PublishExperienceInput = { issueId, owner: owner.input.owner, familyId: draft.familyId,
-        situation: draft.situation, responsibilities: draft.responsibilities, practice: draft.practice, sourceRefs: draft.sourceRefs,
-        ...(draft.evaluation === undefined ? {} : { evaluation: draft.evaluation }),
-        ...(draft.expertVersion === undefined ? {} : { expertVersion: draft.expertVersion }),
-        ...(draft.parentVersion === undefined ? {} : { parentVersion: draft.parentVersion }),
-        ...(owner.identity === undefined ? {} : { expertIdentity: owner.identity }),
-        conditions: { ...draft.conditions, ...(owner.identity?.draft === undefined ? {} : {
-          expertDraft: owner.identity.draft, useScope: { workspaceId: options.scope, taskId } }) } };
+        const input: PublishExperienceInput = { issueId, owner: owner.input.owner, familyId: draft.familyId,
+          situation: draft.situation, responsibilities: draft.responsibilities, practice: draft.practice, sourceRefs: draft.sourceRefs,
+          ...(draft.evaluation === undefined ? {} : { evaluation: draft.evaluation }),
+          ...(draft.expertVersion === undefined ? {} : { expertVersion: draft.expertVersion }),
+          ...(draft.parentVersion === undefined ? {} : { parentVersion: draft.parentVersion }),
+          ...(owner.identity === undefined ? {} : { expertIdentity: owner.identity }),
+          conditions: { ...draft.conditions, ...(owner.identity?.draft === undefined ? {} : {
+            expertDraft: owner.identity.draft, useScope: { workspaceId: options.scope, taskId } }) } };
 
-      return { ok: true, input };
-    }, preflightExperience: experience.preflightExperience, publishExperience: experience.publishExperience });
+        return { ok: true, input };
+      }, preflightExperience: experience.preflightExperience, publishExperience: experience.publishExperience }).run(input);
+  };
   const allowance: CentralLearningAllowance = { schemaVersion: 2, unit: "total_model_tokens", maxTokens: typeof options.choice === "number" ? options.choice : DEFAULT_COLLABORATION_TOKENS,
     maxCalls: 4, maxSteps: 4, maxPromptChars: 40000 };
   const service = createPersonalAgentCollaboration({ control, scope: options.scope, turnId: options.turnId,
@@ -282,7 +305,12 @@ export function createPersonalAgentRuntime(options: RuntimeOptions) {
     admitLearningSource: (issue: import("../../learning/control/coordination-contract.js").LearningIssue) => collaborationSourceAdmission(issue, {
       ...(options.sourceIssueId === undefined ? {} : { sourceIssueId: options.sourceIssueId }),
       ...(options.team === undefined ? {} : { currentTeamRunId: options.team.runId }) }),
-    sourceCondition: (issue: import("../../learning/control/coordination-contract.js").LearningIssue) => collaborationSourceCondition(issue, sourceConditionHost),
+    sourceCondition: (issue: LearningIssue) => {
+      if (liveSourceTeam(issue)) return collaborationSourceCondition(issue, sourceConditionHost);
+      const historical = options.historicalSourceTeam?.(issue);
+      return collaborationSourceCondition(issue, historical === undefined ? undefined : {
+        sourceRef: historical.sourceRef, surface: historical.team.surface, team: historical.team });
+    },
 
     async learn(allowance: CentralLearningAllowance | undefined, signal: AbortSignal) {
       const current = await control.read(options.scope);

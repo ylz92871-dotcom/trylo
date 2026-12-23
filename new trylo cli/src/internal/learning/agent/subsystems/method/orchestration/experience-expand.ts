@@ -1,6 +1,7 @@
 import { canonicalObservations, type MethodObservation } from "../domain/inference-observations.js";
 import { isCompilationApplied } from "../domain/compilation-review.js";
-import { effectivePredicate, matureReview, scopesOf, type ReviewFact } from "../domain/experience-state.js";
+import { matureReview, scopesOf, type ReviewFact } from "../domain/experience-state.js";
+import { deliveryRange } from "../domain/research-range.js";
 import { renderExperience } from "../domain/experience-render.js";
 import type { ExperienceReview } from "../experience-port.js";
 import type { ExperienceView } from "./experience-runtime.js";
@@ -21,7 +22,7 @@ export function expandExperience(view: ExperienceView, versionId: string, compil
   const scope = focus === undefined ? undefined : scopesOf(view, versionId).find(item => item.hypothesis.scopeId === focus.scopeId);
   const current = scope === undefined ? undefined : matureReview(view, scope.hypothesis);
   const evidence: MethodObservation[] = [], rationale: Rationale[] = [];
-  const scopeDetails: { readonly scopeId: string; readonly predicate: ReturnType<typeof effectivePredicate> }[] = [];
+  const scopeDetails: ({ readonly scopeId: string } & ReturnType<typeof deliveryRange>)[] = [];
   const blocking: BlockDetail[] = [];
   const assessments: AssessmentDetail[] = [];
   const omitted = { evidence: 0, rationale: 0, scopes: 0, blocking: 0, latestAssessment: 0 };
@@ -42,7 +43,8 @@ export function expandExperience(view: ExperienceView, versionId: string, compil
   }
 
   for (const item of scopesOf(view, versionId)) {
-    if (!appendWithinBudget(scopeDetails, { scopeId: item.hypothesis.scopeId, predicate: effectivePredicate(view, item.hypothesis) }, encode)) omitted.scopes += 1;
+    const range = deliveryRange(view, item.hypothesis, matureReview(view, item.hypothesis));
+    if (!appendWithinBudget(scopeDetails, { scopeId: item.hypothesis.scopeId, ...range }, encode)) omitted.scopes += 1;
   }
 
   if (latest !== undefined && latest.factId !== focus?.factId && !appendWithinBudget(assessments, {

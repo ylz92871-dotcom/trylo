@@ -31,7 +31,7 @@ import type { PermissionChoice } from "./permission-plan.js";
 import { runtimeScopePaths, type CentralRuntimeClient } from "../../adapters/central-learning-runtime/index.js";
 import { tryloHome } from "./session-paths.js";
 import { wakeCentralFromPersonalAgent } from "./central-runtime-pa.js";
-import { toolResearchServices } from "./tool-research-wiring.js";
+import { createToolResearchSourceAccess, toolResearchServices } from "./tool-research-wiring.js";
 import { CENTRAL_LEARNING_INSTRUCTION, INDEPENDENT_CENTRAL_LEARNING_INSTRUCTION } from "./central-learning-instruction.js";
 import { readCentralRuntimeOverviewFor } from "./central-runtime-overview.js";
 import { centralLearningSessionLookup, centralLearningTaskSessions, projectCentralDomainFeedback,
@@ -45,7 +45,7 @@ export type CentralLearningTurnRuntime = {
   resume(signal: AbortSignal): Promise<FocusedLearningDispatch>;
   beforeInspect(): Promise<void>;
   beforeTask(provider: ProviderPort, signal: AbortSignal): Promise<ProviderPort>;
-  afterTask(signal: AbortSignal): Promise<void>;
+  afterTask(source: { readonly sessionId: string; readonly turnId: string }, signal: AbortSignal): Promise<void>;
   command(args: JsonObject, signal: AbortSignal, toolCallId?: string): Promise<unknown>;
   close(): Promise<void>;
 };
@@ -90,12 +90,14 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
     const run = { message: [], readStdin: false, provider: scaffold.providerId, model: scaffold.model, endpoint: scaffold.endpoint,
       ...(scaffold.reasoningEffort === undefined ? {} : { reasoningEffort: scaffold.reasoningEffort }),
       ...options.permissionChoice };
+    const sourceAccess = createToolResearchSourceAccess({ ctx: { ...ctx, cwd: scope }, workspaceId: scaffold.workspaceId, enabled,
+      secrets: scaffold.apiKey === undefined ? [] : [scaffold.apiKey] });
 
     ports.push(createCentralToolExecutor({ boardRoot, scope: scaffold.workspaceId, centralScope: scope,
       now: ctx.now, authorized: enabled, modelRef, mode: "after_turn",
-      ...context, contextServices: toolResearchServices(ctx, { boardRoot, scope: scaffold.workspaceId, run }),
+      ...context, contextServices: toolResearchServices(ctx, { boardRoot, scope: scaffold.workspaceId, run, sourceAccess }),
       run: (jobId, managedBinding, signal) => runToolCycle({ ...ctx, cwd: scope }, { boardRoot, scope: scaffold.workspaceId,
-        centralScope: scope, run, mode: "after_turn", jobIds: [jobId], maxJobs: 1, managedBinding, signal,
+        centralScope: scope, run, mode: "after_turn", jobIds: [jobId], maxJobs: 1, managedBinding, signal, sourceAccess,
         frozenModel: { provider: dependencies.provider.fork?.([]) ?? dependencies.provider, model: scaffold.model } }) }));
 
     if (scaffold.workflowCentralExecution !== undefined) ports.push(scaffold.workflowCentralExecution);
@@ -110,7 +112,9 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
     // Admission binds source material before the controller can dispatch funded work.
     const controller = createCentralLearningHost({ boardRoot, scope, allowance, ports, enabled,
       ...(scaffold.centralLearningOnlyIssueId === undefined ? {} : { onlyIssueId: scaffold.centralLearningOnlyIssueId }),
-      authorizationRef: `central-run-authorization:${contentHashOf({ scope, allowance })}`,
+      ...(scaffold.centralSkillCoordination === undefined ? {} : { rootRef: scaffold.centralSkillCoordination.rootRef }),
+      authorizationRef: scaffold.centralSkillCoordination?.rootRef.authorizationRef
+        ?? `central-run-authorization:${contentHashOf({ scope, allowance })}`,
 
       async admit(issueId, signal) {
         const admission = await contentAdmissionForIssue({ boardRoot, scope, issueId, enabled, domainFeedback, signal,
@@ -153,13 +157,15 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
     };
     const content = new Map<CentralLearningAgentDomain, ReturnType<typeof createNormalTaskContentRuntime>>();
     const staged = new Map<CentralLearningAgentDomain, ReturnType<typeof createStagedContentSession>>();
+    const archivedSkill = scaffold.centralSkillCoordination?.contentSource;
     const sourceFor = (domain: CentralLearningAgentDomain) => {
       let source = content.get(domain);
       if (source === undefined) {
         if (scaffold.session === undefined) throw new Error("central_learning_requires_durable_session");
 
-        source = createNormalTaskContentRuntime({ boardRoot, scope, domain, session: scaffold.session,
-          sessionId: scaffold.sessionId, turnId, enabled, now: ctx.now,
+        const archived = domain === "skill" ? archivedSkill : undefined;
+        source = createNormalTaskContentRuntime({ boardRoot, scope, domain, enabled, now: ctx.now,
+          session: archived?.session ?? scaffold.session, sessionId: archived?.sessionId ?? scaffold.sessionId, turnId: archived?.turnId ?? turnId,
           lookupSession: centralLearningSessionLookup(ctx),
           lookupSessionsForTask,
           domainFeedback,
@@ -187,7 +193,7 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
       }
       return feedback;
     };
-    const domainOf = async (issueId: string) => {
+    const selectedIssue = async (issueId: string) => {
       if (scaffold.centralLearningOnlyIssueId !== undefined && issueId !== scaffold.centralLearningOnlyIssueId) {
         throw new Error("central_learning_source_issue_mismatch");
       }
@@ -201,10 +207,27 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
       const owner = learningIssueOwner(issue), domain = owner === "method" ? "prompt" : owner;
       if (domain === "ambiguous" || !ports.some(port => port.domain === domain)) throw new Error("central_learning_domain_unavailable");
 
-      return domain;
+      return { domain, issue } as const;
+    };
+    const archivedSkillChanged = async () => {
+      const loaded = await createBoardReader(boardRoot).load();
+      if (!loaded.ok) throw new Error(loaded.reason);
+      return loaded.state.learningIssues?.find(row => row.issueId === scaffold.centralLearningOnlyIssueId && row.scope === scope)?.revision
+        !== archivedSkill?.issueRevision;
     };
     const begin = async (issueId: string, signal: AbortSignal) => {
-      const domain = await domainOf(issueId);
+      const { domain, issue } = await selectedIssue(issueId);
+      if (domain === "skill" && scaffold.centralSkillCoordination !== undefined && issue.decision.kind !== "focused_learning") {
+        return { domain, status: "rejected" as const, reason: "learning_issue_not_focused", issueId,
+          currentDecision: issue.decision.kind, currentRevision: issue.revision,
+          inspect: { tool: "collaboration_inspect", issueId },
+          ...(issue.decision.kind === "unreviewed" ? { focus: { tool: "collaboration_decide", issueId,
+            expectedRevision: issue.revision, decision: "focused_learning", required: ["inspectionId", "reason", "sourceRefs"] },
+          instruction: "Inspect this issue, then use its inspectionId with the focus action if the original evidence warrants learning. Focusing returns the current content stage." } : {}) };
+      }
+      if (domain === "skill" && archivedSkill !== undefined && await archivedSkillChanged()) {
+        return { domain, status: "rejected" as const, reason: "central_skill_stage_source_changed" };
+      }
       return { domain, ...await stagesFor(domain).begin({ issueId, maximumPromptChars: allowance.maxPromptChars }, signal) };
     };
     const runtime: Omit<CentralLearningTurnRuntime, "tools" | "wrapControlTools"> = {
@@ -226,7 +249,8 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
           if (status.snapshot.state === "failed") return { ok: false, reason: status.snapshot.reason ?? "runtime_failed" };
         }
 
-        await domainOf(input.issueId);
+        await selectedIssue(input.issueId);
+        if (archivedSkill !== undefined) return { ok: true, status: "idle", issueId: input.issueId, central: await begin(input.issueId, signal) };
 
         if (!independent) {
           const budget = await controller.inspect();
@@ -263,10 +287,10 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
         return sourceFor("collaboration").withAutomaticReferences(provider, allowance.maxPromptChars);
       },
 
-      async afterTask(signal) {
+      async afterTask(source, signal) {
         if (signal.aborted) return;
         await refreshAdvisoryFeedback(signal);
-        if (scaffold.centralLearningOnlyIssueId === undefined) await hermes?.reportTask({ sessionId: scaffold.sessionId, turnId });
+        if (scaffold.centralLearningOnlyIssueId === undefined) await hermes?.reportTask(source);
         await nominateAtExplicitBoundary(signal);
       },
 
@@ -313,6 +337,9 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
         }
 
         const stage = stagesFor(domain);
+        if (domain === "skill" && archivedSkill !== undefined && await archivedSkillChanged()) {
+          return { status: "rejected", reason: "central_skill_stage_source_changed" };
+        }
 
         if (typeof args.stageRef !== "string") return { status: "rejected", reason: "central_content_stage_required" };
 
@@ -323,15 +350,45 @@ export function centralLearningTurnFactory(options: { readonly ctx: CliContext; 
 
         if (typeof args.inputHash !== "string") return { status: "rejected", reason: "central_content_input_hash_required" };
 
-        if (args.operation === "apply_known" && typeof args.applicationJson === "string") return { domain,
-          ...await stage.applyKnown({ stageRef: args.stageRef, inputHash: args.inputHash, applicationJson: args.applicationJson }, signal) };
+        if (args.operation === "apply_known") {
+          if (typeof args.applicationJson !== "string") return { status: "rejected", reason: "central_learning_arguments_invalid", requiredArgument: "applicationJson" };
+          return { domain, ...await stage.applyKnown({ stageRef: args.stageRef, inputHash: args.inputHash, applicationJson: args.applicationJson }, signal) };
+        }
 
-        if (args.operation === "residual_review" && typeof args.reviewJson === "string") {
+        if (args.operation === "residual_review") {
+          if (typeof args.reviewJson !== "string") return { status: "rejected", reason: "central_learning_arguments_invalid", requiredArgument: "reviewJson" };
           const published = await stage.review({ stageRef: args.stageRef, inputHash: args.inputHash, reviewJson: args.reviewJson }, signal);
           if (published.status === "published" && published.issueId !== undefined
             && published.recommendation.kind !== "end" && (published.remaining.length > 0 || published.recommendation.kind === "continue")) {
-            return { content: published, central: independent ? await wake("personal_agent_content_published", signal, published.issueId)
-              : await runController(signal, published.issueId) };
+            if (independent) return { content: published, central: await wake("personal_agent_content_published", signal, published.issueId) };
+
+            const central = await runController(signal, published.issueId);
+            if (scaffold.centralSkillCoordination !== undefined && central.status === "dispatched") {
+              // The callback and durable Board retain the complete allocation proof. The
+              // selected model needs the active decision and worker receipt to finish.
+              const { issueId, grantId, stageRef, policyRef, sourceBindingRef, sourceContext, offer, expectedIssueRevision } = central.input;
+              return { content: published, central: { status: central.status,
+                decision: { ref: central.decision?.decisionRef, action: central.decision?.nextStep.kind },
+                input: { issueId, grantId, stageRef, policyRef, sourceBindingRef, expectedIssueRevision, offerId: offer.offerId, owner: offer.owner,
+                  ...(sourceContext === undefined ? {} : { contextRef: sourceContext.ref }) },
+                result: central.result, observation: central.observation, recorded: central.recorded, settlement: central.settlement,
+                unavailable: central.unavailable, contentRequests: central.contentRequests,
+                inspect: { tool: "collaboration_inspect", issueId },
+                instruction: "Report the observed worker result and any pending proposal for user review. Use collaboration_inspect for the current issue, and central_learning inspect for the authoritative scope and funding state." } };
+            }
+            if (scaffold.centralSkillCoordination !== undefined && (central.status === "stop" || central.status === "wait")) {
+              const decision = central.decision, action = decision?.nextStep;
+              return { content: published, central: { status: central.status, dispatched: false,
+                decision: { ref: decision?.decisionRef, action: action?.kind, scope: decision?.basis.scope, budgetId: decision?.basis.budgetId,
+                  boardSequence: decision?.basis.boardSequence,
+                  reasons: action?.kind === "wait" ? action.reasons : decision !== undefined && "reasons" in decision ? decision.reasons : [],
+                  sourceRefs: action?.kind === "wait" ? action.sourceRefs : decision !== undefined && "sourceRefs" in decision ? decision.sourceRefs : [] },
+                unavailable: central.unavailable,
+                inspect: { tool: "collaboration_inspect", issueId: published.issueId },
+                instruction: "Preserve the saved content disposition and report the scheduler outcome. Inspect the issue for its current decision or use central_learning inspect to read the authoritative funding state." } };
+            }
+
+            return { content: published, central };
           }
 
           return { content: published };

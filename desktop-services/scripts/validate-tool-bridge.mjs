@@ -76,15 +76,21 @@ for (const profile of Object.values(TOOL_PROFILES)) {
 }
 
 const bridgeMethods = ['setLocalOverride', 'clearLocalOverride', 'localOverrides'];
-const bridgeFiles = [
+const simulationMethods = ['simulateBody', 'cancelBodySimulation', 'bodySimulationPart'];
+const sharedFiles = [
   path.join(packageRoot, 'src', 'host.mjs'),
   path.join(repoRoot, 'desktop', 'src', 'services-host', 'methods.ts'),
-  path.join(repoRoot, 'desktop', 'src', 'tooling', 'tooling-facade.ts'),
 ];
-for (const file of bridgeFiles) {
-  const source = fs.readFileSync(file, 'utf8');
-  for (const method of bridgeMethods) {
-    requireRule(source.includes(method), `${path.relative(repoRoot, file)} does not expose ${method}`);
+const renderer = path.join(repoRoot, 'desktop', 'src');
+for (const [methods, client] of [
+  [bridgeMethods, path.join(renderer, 'tooling', 'tooling-facade.ts')],
+  [simulationMethods, path.join(renderer, 'components', 'physical-design', 'simulation-client.ts')],
+]) {
+  for (const file of [...sharedFiles, client]) {
+    const source = fs.readFileSync(file, 'utf8');
+    for (const method of methods) {
+      requireRule(source.includes(method), `${path.relative(repoRoot, file)} does not expose ${method}`);
+    }
   }
 }
 
@@ -96,7 +102,7 @@ if (requireBundle) {
     for (const profileId of Object.keys(TOOL_PROFILES)) {
       requireRule(bundle.includes(profileId), `bundle is stale: missing profile ${profileId}`);
     }
-    for (const method of bridgeMethods) {
+    for (const method of [...bridgeMethods, ...simulationMethods]) {
       requireRule(bundle.includes(method), `bundle is stale: missing tooling.${method}`);
     }
   }

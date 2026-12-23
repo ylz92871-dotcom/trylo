@@ -2,14 +2,27 @@ import { canonicalJson, contentHashOf } from "../../../learning/control/hash.js"
 import { CONTENT_MATERIAL_LIMITS, type ContentEvidenceRecord, type ContentMaterialBatch,
   type ContentRetrievalQuery } from "../../../learning/central/content/material-contract.js";
 import type { readContentRecords } from "../records.js";
-import { contentRecordMaterialBatch } from "../source.js";
+import { contentRecordMaterialBatch, publicAnswerRef } from "../source.js";
 import { contentSubsystem } from "./artifact.js";
 
 type RecordedContent = ReturnType<typeof readContentRecords>[number];
 
-const maximumChars = 9000;
+/** Applications bind to original evidence coordinates, not to requirement IDs.
+ * The same source can have more than one applicable requirement. */
+export function applicationConditions(record: RecordedContent): ReadonlyMap<string, readonly string[]> {
+  const { knowledge, applications } = record.output.applied;
+  const conditions = new Map<string, readonly string[]>();
+  applications.forEach((entry, index) => {
+    const refs = new Set(entry.requirementRefs);
+    const original = record.packet.requirements.filter(row => row.sourceRefs.some(ref => refs.has(ref)))
+      .flatMap(row => row.conditions).filter(condition => condition !== entry.conditions);
+    if (original.length) conditions.set(publicAnswerRef(record.factId, entry.id, knowledge.length + index), [...new Set(original)]);
+  });
+  return conditions;
+}
+
 const empty = (): ContentMaterialBatch => ({ records: [], requirements: [], answers: [], materials: [] });
-const fits = (batch: ContentMaterialBatch) => canonicalJson(batch).length <= maximumChars
+const fits = (batch: ContentMaterialBatch, maximumChars = 9000) => canonicalJson(batch).length <= maximumChars
   && batch.records.length <= CONTENT_MATERIAL_LIMITS.records && batch.materials.length <= CONTENT_MATERIAL_LIMITS.materials
   && batch.answers.length <= CONTENT_MATERIAL_LIMITS.answers && batch.requirements.length <= CONTENT_MATERIAL_LIMITS.requirements;
 const append = (left: ContentMaterialBatch, right: ContentMaterialBatch): ContentMaterialBatch => ({
@@ -19,7 +32,8 @@ const append = (left: ContentMaterialBatch, right: ContentMaterialBatch): Conten
 
 /** Bounded transport of recorded public products. The immutable fact and exact source pager
  * remain the owners of the complete original evidence; this never certifies its adequacy. */
-export function contentRecallMaterialBatch(record: RecordedContent, scope: string, query?: ContentRetrievalQuery): ContentMaterialBatch {
+export function contentRecallMaterialBatch(record: RecordedContent, scope: string, query?: ContentRetrievalQuery,
+  includeSiblings = false, conditions?: ReadonlyMap<string, readonly string[]>): ContentMaterialBatch {
   const full = contentRecordMaterialBatch(record, scope), products = full.records.filter(row => row.runId === record.factId);
   const manifest = recallManifest(record, scope, full, products);
   const links = { issueIds: record.packet.focus === undefined ? [] : [record.packet.focus.issueId],
@@ -30,9 +44,12 @@ export function contentRecallMaterialBatch(record: RecordedContent, scope: strin
     recordRefs: refs, requirementIds: [] as readonly string[], answerIds: [] as readonly string[], links,
   });
   let result: ContentMaterialBatch = { ...empty(), records: [manifest], materials: [context(manifest.ref, [manifest.ref])] };
-  const add = (batch: ContentMaterialBatch) => {
+  // One conclusion may depend on several independent conditions recorded in the same
+  // review. Give sibling claims room in the local packet, not in the model's budget.
+  const claimLimit = includeSiblings && record.output.applied.knowledge.length > 1 ? 21000 : 9000;
+  const add = (batch: ContentMaterialBatch, limit = 9000) => {
     const trial = append(result, batch);
-    if (fits(trial)) result = trial;
+    if (fits(trial, limit)) result = trial;
   };
 
   // Keep the complete review/preparation ahead of optional questions; a no-answer result
@@ -47,8 +64,12 @@ export function contentRecallMaterialBatch(record: RecordedContent, scope: strin
     const answer = full.answers.find(row => row.answerId === source.ref);
     if (answer === undefined) continue;
     const answerId = `content-recall-answer:${contentHashOf([record.factId, answer.answerId])}`;
-    add({ ...empty(), records: [source], answers: [{ ...answer, answerId, supportRefs: [source.ref, manifest.ref] }],
-      materials: [{ ...context(source.ref, [source.ref, manifest.ref], "known_answer"), answerIds: [answerId] }] });
+    const original = conditions?.get(source.ref);
+    const scoped = original ? [...answer.conditions, canonicalJson({ originalConditions: original })] : answer.conditions;
+    // Do not send just the inferred part when the original scope exceeds the statement limit.
+    if (scoped.some(value => value.length > CONTENT_MATERIAL_LIMITS.statementChars)) continue;
+    add({ ...empty(), records: [source], answers: [{ ...answer, answerId, conditions: scoped, supportRefs: [source.ref, manifest.ref] }],
+      materials: [{ ...context(source.ref, [source.ref, manifest.ref], "known_answer"), answerIds: [answerId] }] }, claimLimit);
   }
 
   for (const source of products.filter(row => row.ref.startsWith("content-question:"))) {

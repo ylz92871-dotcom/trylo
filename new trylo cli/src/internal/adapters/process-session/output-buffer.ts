@@ -1,3 +1,4 @@
+import { createWindowsOutputSink } from "./windows-output.js";
 import { createUtf8OutputSink } from "./utf8-output.js";
 
 /**
@@ -39,7 +40,8 @@ export type BoundedBuffer = {
   reset(): void;
 };
 
-export function createBoundedBuffer(maxBytes: number): BoundedBuffer {
+export function createBoundedBuffer(maxBytes: number, encoding: "utf8" | "windows-mixed" = "utf8"): BoundedBuffer {
+  const createDecoder = encoding === "windows-mixed" ? createWindowsOutputSink : createUtf8OutputSink;
   const cap = Math.max(1, Math.trunc(maxBytes));
   // One growing buffer plus one compacted copy. A long session that never reads
   // would otherwise keep shifting bytes forever inside a single array.
@@ -77,7 +79,7 @@ export function createBoundedBuffer(maxBytes: number): BoundedBuffer {
     cursor = 0;
     dropped = true;
   };
-  let decoder = createUtf8OutputSink(append);
+  let decoder = createDecoder(append);
 
   return {
     write: chunk => decoder.write(chunk),
@@ -111,7 +113,7 @@ export function createBoundedBuffer(maxBytes: number): BoundedBuffer {
       held = Buffer.alloc(0);
       cursor = 0;
       dropped = false;
-      decoder = createUtf8OutputSink(append);
+      decoder = createDecoder(append);
     },
   };
 }

@@ -2,6 +2,7 @@ import type { ContentPacket } from "../../learning/central/content/material-cont
 import { readContentPacket } from "../../learning/central/content/material.js";
 import { fields, identity, sequence } from "../../validation/json-shape.js";
 import { canonicalJson, contentHashOf } from "../../learning/control/hash.js";
+import { MAX_CENTRAL_LEARNING_RESOURCE } from "../../learning/control/central-learning-resources.js";
 import { isRewardV2Draft, type RewardV2Draft, type RewardV2Fact } from "../../learning/reward/v2-facts.js";
 
 export const CONTENT_STAGE_ALGORITHM = "central-content-pa-stages-v1";
@@ -19,6 +20,10 @@ export type ContentStageBody = {
 
 export interface ContentStageRecord { readonly ref: string; readonly sequence: number; readonly body: ContentStageBody }
 
+export function isContentStagePromptChars(value: unknown): value is number {
+  return sequence(value) && value > 0 && value <= MAX_CENTRAL_LEARNING_RESOURCE;
+}
+
 function body(value: unknown): value is ContentStageBody {
   return prepared(value) || applied(value) || reviewed(value);
 }
@@ -27,8 +32,8 @@ function prepared(value: unknown): value is Extract<ContentStageBody, { readonly
   const extended = typeof value === "object" && value !== null && "extendsStageRef" in value;
   return fields(value, ["schemaVersion", "sessionId", "turnId", "kind", "requestId", "packet", "maximumPromptChars", "requestHash", ...(extended ? ["extendsStageRef"] : [])])
       && value.kind === "prepared" && value.schemaVersion === 1 && identity(value.sessionId) && identity(value.turnId)
-      && identity(value.requestId) && readContentPacket(value.packet).ok && sequence(value.maximumPromptChars) && value.maximumPromptChars >= 1
-      && value.maximumPromptChars <= 100000 && typeof value.requestHash === "string" && /^[a-f0-9]{64}$/.test(value.requestHash)
+      && identity(value.requestId) && readContentPacket(value.packet).ok && isContentStagePromptChars(value.maximumPromptChars)
+      && typeof value.requestHash === "string" && /^[a-f0-9]{64}$/.test(value.requestHash)
       && (!extended || identity(value.extendsStageRef));
 }
 

@@ -2,6 +2,7 @@ import type { JsonObject } from "../protocol/envelope.js";
 import { checkpointContinuation, type AgentContinuation } from "./control-checkpoint.js";
 import { SubagentGovernanceError } from "./governance.js";
 import type { AgentEntry, SubagentControlOptions, StartRequest } from "./control-session.js";
+import { teamMemberReceipt } from "./team.js";
 
 export function listRecoveredTasks(options: SubagentControlOptions, latest: ReadonlyMap<string, AgentEntry>): JsonObject[] {
   return (options.checkpoints?.list() ?? []).flatMap(item => {
@@ -12,8 +13,22 @@ export function listRecoveredTasks(options: SubagentControlOptions, latest: Read
       : { task_id: taskId, agent_id: item.checkpoint.agentId, nickname: item.checkpoint.nickname.slice(0, 160),
         role: item.checkpoint.role, round: item.checkpoint.round,
         recovery: item.checkpoint.contextUnavailable ? "context_unavailable" : item.checkpoint.phase,
-        ...(item.checkpoint.teamMember === undefined ? {} : { team_run_id: item.checkpoint.teamMember.teamRunId, member_id: item.checkpoint.teamMember.memberId }) }];
+        ...teamMemberReceipt(item.checkpoint.teamMember) }];
   });
+}
+
+/** Recheck at dispatch because another assignment may have filled this seat during cleanup. */
+export function assertMemberBinding(latest: ReadonlyMap<string, AgentEntry>,
+  task: Pick<AgentContinuation, "taskId" | "teamMember">): void {
+  const member = task.teamMember;
+  if (member === undefined) return;
+
+  for (const entry of latest.values()) {
+    if (entry.taskId !== task.taskId && entry.teamMember?.memberId === member.memberId) {
+      throw new SubagentGovernanceError("team_member_busy",
+        `This member is bound to task '${entry.taskId}'. Check list_agents before using send_input or resume_agent on that task.`);
+    }
+  }
 }
 
 /** Cold recovery prepares data; only ControlAgentSessions.start admits a real execution. */
@@ -33,18 +48,13 @@ export async function restoreAgent(options: SubagentControlOptions, request: {
     throw new SubagentGovernanceError("agent_recovery_instruction_required", "Interrupted work may have unrecorded effects. Inspect the task's files and external effects, then provide an explicit continuation message; no action was replayed");
   }
 
-  if (checkpoint.phase === "interrupted" && (
-    checkpoint.budget?.tokenLimit !== undefined && request.governance?.tokenBudget === undefined
-    || checkpoint.budget?.timeoutMs !== undefined && request.governance?.timeoutMs === undefined)) {
-    throw new SubagentGovernanceError("agent_recovery_budget_required", "Usage after the interrupted boundary is unknown. Explicitly allocate token_budget and timeout_ms for recovery; the saved allowance was not silently reused");
+  if (checkpoint.phase === "interrupted" && checkpoint.budget?.timeoutMs !== undefined && request.governance?.timeoutMs === undefined) {
+    throw new SubagentGovernanceError("agent_recovery_budget_required", "Time after the interrupted boundary is unknown. Explicitly allocate timeout_ms for recovery; the saved deadline was not silently reused");
   }
 
   if (request.recovering.has(checkpoint.taskId)) throw new SubagentGovernanceError("agent_recovery_in_progress", "This task already has a continuation pending");
 
-  const bound = [...request.latest.values()].find(entry => checkpoint.teamMember !== undefined && entry.teamMember?.memberId === checkpoint.teamMember.memberId);
-  if (bound !== undefined) {
-    throw new SubagentGovernanceError("team_member_busy", `This frozen member is already bound to task '${bound.taskId}' in this owner, including after closure. Use list_agents to inspect that binding, then send_input or resume_agent on that task instead of a different historical task`);
-  }
+  assertMemberBinding(request.latest, checkpoint);
 
   // Reserve the task before awaiting recovery so concurrent requests cannot start it twice.
   request.recovering.add(checkpoint.taskId);

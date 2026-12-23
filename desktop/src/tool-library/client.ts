@@ -63,7 +63,7 @@ export function createToolLibraryClient(
   }
   return {
     query: (context, signal) =>
-      run(context, { operation: 'query', filter: { limit: 256 } }, signal, isToolLibraryCatalog),
+      run(context, { operation: 'query', filter: { limit: 1024 } }, signal, isToolLibraryCatalog),
     configure: (context, toolIds, signal) =>
       run(context, { operation: 'configure', toolIds }, signal, isToolRuntimeReferences),
     requestCapability: (context, demand, signal) =>

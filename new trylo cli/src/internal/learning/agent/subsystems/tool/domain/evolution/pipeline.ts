@@ -12,6 +12,7 @@ import { decodeToolEvolutionVerification } from "./artifact.js";
 import type { ToolEvolutionVerification } from "./verification.js";
 import { decodeToolLearningDecision, type ToolLearningDecision } from "./learning-plan.js";
 import { decodeToolOpportunityEvidence, type ToolOpportunityEvidence } from "../awareness/opportunity.js";
+import { decodeToolCentralTaskText, type ToolCentralTaskText } from "../awareness/task-text.js";
 import { toolContractProposalId } from "./contract-revision.js";
 import { isToolLearningCleanupCode, type ToolLearningCleanupCode } from "./cleanup.js";
 import { decodeToolLearningFundingOrigin, type ToolLearningFundingOrigin } from "./funding-origin.js";
@@ -29,6 +30,7 @@ export type ToolLearningPlan = {
   readonly trigger: { readonly runId: string; readonly proposalKey: string; readonly evidenceRefs: readonly string[]; readonly action: string; readonly tool?: string };
   readonly createdAt: string;
   readonly opportunity?: ToolOpportunityEvidence;
+  readonly centralResearchTask?: ToolCentralTaskText;
   readonly targetVersionId?: string;
   readonly fundingOrigin?: ToolLearningFundingOrigin;
   readonly researchOrigin?: ToolResearchOrigin;
@@ -91,7 +93,7 @@ export function decodeToolLearningPlan(raw: unknown): ToolLearningPlan | undefin
   if (!isJsonValue(raw) || jsonBytes(raw) > 196_608 || !recordOf(raw) || !recordOf(raw.trigger)) return undefined;
 
   const value = raw, trigger = raw.trigger;
-  if (!keysAre(value, ["type", "schemaVersion", "scope", "capability", "trigger", "createdAt"], ["opportunity", "targetVersionId", "fundingOrigin", "researchOrigin"])
+  if (!keysAre(value, ["type", "schemaVersion", "scope", "capability", "trigger", "createdAt"], ["opportunity", "targetVersionId", "fundingOrigin", "researchOrigin", "centralResearchTask"])
     || value.type !== "tool_learning_plan" || value.schemaVersion !== 1 || !bounded(value.scope, 512) || !bounded(value.capability, 512)
     || !bounded(value.createdAt, 64) || !keysAre(trigger, ["runId", "proposalKey", "evidenceRefs", "action"], ["tool"])
     || !bounded(trigger.runId, 160) || !bounded(trigger.proposalKey, 512) || !bounded(trigger.action, 120)
@@ -109,8 +111,15 @@ export function decodeToolLearningPlan(raw: unknown): ToolLearningPlan | undefin
 
   if (opportunity?.task !== undefined && opportunity.task.turnId !== trigger.runId) return undefined;
 
+  const centralResearchTask = decodeToolCentralTaskText(value.centralResearchTask);
+  if (value.centralResearchTask !== undefined && (centralResearchTask === undefined || !trigger.evidenceRefs.includes(centralResearchTask.ref)
+    || opportunity !== undefined || fundingOrigin !== undefined || (trigger.action === "central_research"
+      ? trigger.runId !== `tool-research:${contentHashOf(trigger.proposalKey)}` || researchOrigin !== undefined
+      : trigger.action !== "research_successor" || researchOrigin === undefined))) return undefined;
+
   return { type: "tool_learning_plan", schemaVersion: 1, scope: value.scope, capability: value.capability,
     ...(opportunity === undefined ? {} : { opportunity }),
+    ...(centralResearchTask === undefined ? {} : { centralResearchTask }),
     ...(fundingOrigin === undefined ? {} : { fundingOrigin }),
     ...(researchOrigin === undefined ? {} : { researchOrigin }),
     ...(value.targetVersionId === undefined ? {} : { targetVersionId: value.targetVersionId }),

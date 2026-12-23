@@ -84,3 +84,16 @@ it('reports host write failure without an unhandled rejection', async () => {
   assert.equal(f.errors.length, 1);
   assert.match(f.errors[0], /stdout closed/);
 });
+
+it('disposing drops queued frames even while a host write remains blocked', { timeout: 1500 }, async () => {
+  let started, emitCount = 0;
+  const writing = new Promise(resolve => { started = resolve; });
+  const f = fixture({ emit: () => { emitCount++; started(); return new Promise(() => {}); } });
+  const first = f.stream.receive(f.frame('iVBOR-in-flight'));
+  await writing;
+  const queued = f.stream.receive(f.frame('iVBOR-queued', 2));
+  f.stream.dispose();
+  await Promise.all([first, queued]);
+  assert.equal(emitCount, 1);
+  assert.deepEqual(f.acknowledgements, []);
+});

@@ -24,11 +24,12 @@
 // Failure policy: an unknown/expired requestId responds false — the
 // caller (ApprovalService) records it in diagnostics; we never guess.
 
-import type { ControlFrame } from '../host-adapter/control-protocol';
+import type { ControlFrame, ControlPermissionFrame } from '../host-adapter/control-protocol';
 import { buildControlResponse } from '../host-adapter/control-protocol';
 import { resolveCodeToolPolicy } from '../permission/code-tool-policy';
 import type { PermissionLevel } from '../permission/permission-policy';
 import type { ApprovalPreview } from '../approval/approval-preview';
+import { shellApprovalPreview } from '../approval/shell-approval-preview';
 import type { SafeAudit, ToolLeaseGrant, ToolRiskRoute, ToolRiskRouter } from '../tooling/tool-risk-classifier';
 
 export interface CodePermissionRequest {
@@ -41,8 +42,7 @@ export interface CodePermissionRequest {
   readonly title?: string;
   readonly requester?: import('../host-adapter/control-protocol').MemberApprovalRequester;
   readonly at: number;
-  /** PR-2: the classifier's safe preview for prompt decisions. Rendered by
-   *  the ApprovalCard; carries paths only, never raw content. */
+  /** Display projection for the approval card. */
   readonly preview?: ApprovalPreview;
   /** PR-2: the classifier's risk label for prompt decisions. */
   readonly risk?: 'external' | 'sensitive' | 'destructive';
@@ -169,18 +169,7 @@ export class CodePermissionRegistry {
       return;
     }
 
-    this.pending.set(frame.requestId, {
-      requestId: frame.requestId,
-      processId: scope.processId,
-      projectKey: scope.projectKey,
-      conversationId: scope.conversationId,
-      toolName: frame.toolName,
-      input: frame.input,
-      ...(frame.title ? { title: frame.title } : {}),
-      ...(frame.requester ? { requester: frame.requester } : {}),
-      at: Date.now(),
-    });
-    this.notify();
+    this.registerFallback(frame, scope);
   }
 
   /** Drop every pending request owned by a process (exit / stop /
@@ -260,7 +249,7 @@ export class CodePermissionRegistry {
   /** Apply package constraints, then the final mode policy. Missing context or
    *  a classifier fault falls back to human review, except read-only effects. */
   private classifyFrame(
-    frame: Extract<ControlFrame, { kind: 'permission' }>,
+    frame: ControlPermissionFrame,
     scope: CodePermissionScope,
   ): Exclude<ToolRiskRoute, { behavior: 'unmanaged' }> | null {
     if (!scope.projectRoot || !scope.permissionLevel) return null;
@@ -297,7 +286,7 @@ export class CodePermissionRegistry {
   /** Send a policy decision without a card. Failed allowances can become
    *  pending for retry; denials and replies from cleared processes cannot. */
   private async autoRespond(
-    frame: Extract<ControlFrame, { kind: 'permission' }>,
+    frame: ControlPermissionFrame,
     scope: CodePermissionScope,
     route: Extract<ToolRiskRoute, { behavior: 'auto_allow' | 'deny' }>,
     delivery: { processId: string },
@@ -321,6 +310,14 @@ export class CodePermissionRegistry {
     // A policy denial can never become an approval button after a pipe failure.
     if (sent || route.behavior === 'deny') return;
     if (this.pending.has(frame.requestId)) return;
+    this.registerFallback(frame, scope);
+  }
+
+  private registerFallback(frame: ControlPermissionFrame, scope: CodePermissionScope): void {
+    // Recovered requests and failed automatic replies still need the same shell facts for review.
+    const preview = frame.toolName === 'run_shell' || frame.toolName === 'Bash'
+      ? shellApprovalPreview(frame.input, '运行命令', scope.projectRoot)
+      : undefined;
     this.pending.set(frame.requestId, {
       requestId: frame.requestId,
       processId: scope.processId,
@@ -330,6 +327,7 @@ export class CodePermissionRegistry {
       input: frame.input,
       ...(frame.title ? { title: frame.title } : {}),
       ...(frame.requester ? { requester: frame.requester } : {}),
+      ...(preview ? { preview } : {}),
       at: Date.now(),
     });
     this.notify();

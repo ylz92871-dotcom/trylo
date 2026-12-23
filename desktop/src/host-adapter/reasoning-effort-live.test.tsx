@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { SettingsModal } from '../components/app-shell/SettingsModal'
 import { loadSettings, settingsDefaults, type TryloSettings } from '../settings/settings-store'
 import { settingsForCodeRun } from '../runtime/conversation-run-supervisor'
+import { resetCliRuntimeResolution, setCliRuntimeResolution } from '../runtime/cli-runtime-resolution'
 import { NodeProcessFixture } from './cli-node-process.fixture'
 import type { ProcessService } from './process-service'
 import type { FilePath } from './types'
@@ -33,6 +34,7 @@ vi.mock('../components/app-shell/SkillsModal', () => ({ SkillsModal: () => null 
 const { CodeRunController } = await import('../runtime/code-run-controller')
 afterEach(() => {
   cleanup()
+  resetCliRuntimeResolution()
   window.localStorage.clear()
 })
 
@@ -103,6 +105,12 @@ it.each(['chat', 'responses'] as const)(
       permissions: new CodePermissionRegistry({ onChange() {}, send: async () => true }),
       onChange() {},
     })
+    setCliRuntimeResolution({
+      cliScript: process.env.TRYLO_DESKTOP_CLI_ENTRY ?? resolve('../new trylo cli/dist/cmd/trylo/main.js'),
+      cliSource: 'dev-checkout',
+      nodeProgram: process.env.TRYLO_DESKTOP_NODE_PROGRAM ?? process.execPath,
+      nodeSource: 'env',
+    })
     const initial = {
       ...settingsDefaults,
       apiFormat: 'openai' as const,
@@ -110,8 +118,6 @@ it.each(['chat', 'responses'] as const)(
       apiHost: endpoint,
       providerId,
       apiKey: 'local-test-only',
-      cliPath:
-        process.env.TRYLO_DESKTOP_CLI_ENTRY ?? resolve('../new trylo cli/dist/cmd/trylo/main.js'),
     }
     let sending = Promise.resolve()
     function Harness() {
@@ -127,10 +133,7 @@ it.each(['chat', 'responses'] as const)(
           codeMode: 'agent',
           permissionLevel: 'workspace_write',
           priorMessages: [],
-          settings: {
-            ...settingsForCodeRun(loadSettings(), workspace),
-            cliNodeProgram: process.env.TRYLO_DESKTOP_NODE_PROGRAM ?? process.execPath,
-          },
+          settings: settingsForCodeRun(loadSettings(), workspace),
           onEvents: (events) => {
             if (events.some((event) => event.type === 'loop_end')) done()
           },
@@ -178,6 +181,9 @@ it.each(['chat', 'responses'] as const)(
         fireEvent.change(screen.getByRole('combobox', { name: '思考强度' }), {
           target: { value: effort },
         })
+        fireEvent.change(screen.getByRole('combobox', { name: '上下文窗口' }), {
+          target: { value: '128000' },
+        })
         fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
         fireEvent.click(screen.getByRole('button', { name: /^Send$/ }))
         await sending
@@ -191,6 +197,15 @@ it.each(['chat', 'responses'] as const)(
         }),
       ).toEqual(['high', 'low', undefined])
       expect(requests.every((request) => request.path === new URL(endpoint).pathname)).toBe(true)
+      const contexts = service.wire.flatMap(line => {
+        try {
+          const frame = JSON.parse(line)
+          return frame.type === 'run_start' ? [frame.contextWindow] : []
+        } catch {
+          return []
+        }
+      })
+      expect(contexts).toEqual([128000, 128000, 128000])
       if (wire === 'responses')
         expect(requests.map((request) => request.summary)).toEqual(['auto', 'auto', 'auto'])
       expect(service.children.size).toBe(0)

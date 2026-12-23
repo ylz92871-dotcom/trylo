@@ -1,7 +1,7 @@
 import { fields, list, text } from "../../../validation/json-shape.js";
 import type { ContentPacket } from "./material-contract.js";
 import type { ContentApplication, ContentCitation, ContentComparison, ContentKnowledge, ContentRelation,
-  ContentResult, KnownApplicationDraft, RelationAssessment, ResidualReviewDraft } from "./process-contract.js";
+  ContentResult, KnownApplicationDraft, RelationAssessment, ReportContentSubmissionDiagnostic, ResidualReviewDraft } from "./process-contract.js";
 
 const statements = (value: unknown): value is string => text(value, 4096);
 const identity = (value: unknown): value is string => text(value, 512) && !/[\u0000-\u001f]/.test(value);
@@ -49,11 +49,19 @@ function comparison(value: unknown): value is ContentComparison {
     && statements(value.reason) && citations(value.citations);
 }
 
-function review(value: unknown): value is ResidualReviewDraft {
+function review(value: unknown, report?: ReportContentSubmissionDiagnostic): value is ResidualReviewDraft {
   if (!fields(value, ["schemaVersion", "assessments", "comparisons", "selectedRelationId", "recommendation"])
     || value.schemaVersion !== 1 || !list(value.assessments, 0, 16) || !value.assessments.every(assessment)
-    || !list(value.comparisons, 0, 32) || !value.comparisons.every(comparison)
+    || !list(value.comparisons, 0, 32)
     || (value.selectedRelationId !== null && !identity(value.selectedRelationId))) return false;
+
+  if (!value.comparisons.every((row, index) => {
+    if (comparison(row)) return true;
+    if (typeof row === "object" && row !== null && !citations("citations" in row ? row.citations : undefined)) {
+      report?.({ field: `/comparisons/${index}/citations`, expected: "one to eight citations with evidenceRef and quote" });
+    }
+    return false;
+  })) return false;
 
   const row = value.recommendation;
 
@@ -68,38 +76,76 @@ function parse<T>(json: string, guard: (value: unknown) => value is T): ContentR
   return guard(raw) ? { ok: true, value: raw } : { ok: false, reason: "content_shape_invalid" };
 }
 
-/** Quotes always refer to the immutable full record, never the catalog or a neighboring source. */
-export function validContentCitations(items: readonly ContentCitation[], packet: ContentPacket): boolean {
-  return items.every(citation => {
+/** Quotes identify a unique exact span in the original record, while diagnostics
+ * expose only the submitted field and the rule for correcting it. */
+function invalidContentCitations(items: readonly ContentCitation[], packet: ContentPacket, field: string,
+  report?: ReportContentSubmissionDiagnostic): boolean {
+  let invalid = false;
+  for (const [index, citation] of items.entries()) {
     const record = packet.records.find(row => row.ref === citation.evidenceRef);
-    if (record === undefined) return false;
+    if (record === undefined) {
+      invalid = true;
+      report?.({ field: `${field}/${index}/evidenceRef`, expected: "packet.records[].ref for the original record containing the quote" });
+      continue;
+    }
+
     const start = record.text.indexOf(citation.quote);
-    return start >= 0 && record.text.indexOf(citation.quote, start + 1) === -1;
-  });
+    if (start >= 0 && record.text.indexOf(citation.quote, start + 1) === -1) continue;
+
+    invalid = true;
+    report?.({ field: `${field}/${index}/quote`, expected: start < 0
+      ? "an exact substring of the referenced packet.records[].text, including punctuation"
+      : "a longer exact substring that appears once in the referenced packet.records[].text" });
+  }
+  return invalid;
 }
 
-export function readKnownApplication(json: string, packet: ContentPacket): ContentResult<KnownApplicationDraft> {
+function invalidSourceRefs(refs: readonly string[], visible: ReadonlySet<string>, field: string, expected: string,
+  report?: ReportContentSubmissionDiagnostic): boolean {
+  let invalid = false;
+  for (const [index, ref] of refs.entries()) {
+    if (visible.has(ref)) continue;
+    invalid = true;
+    report?.({ field: `${field}/${index}`, expected });
+  }
+  return invalid;
+}
+
+export function readKnownApplication(json: string, packet: ContentPacket, report?: ReportContentSubmissionDiagnostic): ContentResult<KnownApplicationDraft> {
   const parsed = parse(json, known);
   if (!parsed.ok) return parsed;
 
   const value = parsed.value;
 
-  for (const group of [value.knowledge, value.applications, value.relations]) {
-    if (new Set(group.map(row => row.id)).size !== group.length) return { ok: false, reason: "content_reference_invalid" };
-    if (group.some(row => !validContentCitations(row.citations, packet))) return { ok: false, reason: "content_quote_invalid" };
+  let invalidQuote = false;
+  for (const name of ["knowledge", "applications", "relations"] as const) {
+    const group = value[name];
+    if (!invalidQuote && new Set(group.map(row => row.id)).size !== group.length) return { ok: false, reason: "content_reference_invalid" };
+    for (const [index, row] of group.entries()) {
+      invalidQuote = invalidContentCitations(row.citations, packet, `/${name}/${index}/citations`, report) || invalidQuote;
+    }
   }
+  if (invalidQuote) return { ok: false, reason: "content_quote_invalid" };
 
   const visible = new Set(packet.records.map(row => row.ref));
 
   // Semantic application is the domain model's responsibility; these checks prove only that it used visible identities.
-  if (value.applications.some(row => [...row.requirementRefs, ...row.answerRefs].some(ref => !visible.has(ref)))
-    || value.preparations.some(row => row.sourceRefs.some(ref => !visible.has(ref)))) return { ok: false, reason: "content_reference_invalid" };
+  let invalid = false;
+  for (const [index, row] of value.applications.entries()) {
+    invalid = invalidSourceRefs(row.requirementRefs, visible, `/applications/${index}/requirementRefs`, "packet.records[].ref", report) || invalid;
+    invalid = invalidSourceRefs(row.answerRefs, visible, `/applications/${index}/answerRefs`, "packet.records[].ref", report) || invalid;
+  }
+  for (const [index, row] of value.preparations.entries()) {
+    invalid = invalidSourceRefs(row.sourceRefs, visible, `/preparations/${index}/sourceRefs`, "packet.records[].ref; sourceRefs can be empty", report) || invalid;
+  }
+  if (invalid) return { ok: false, reason: "content_reference_invalid" };
 
   return parsed;
 }
 
-export function readResidualReview(json: string, packet: ContentPacket, applied: KnownApplicationDraft): ContentResult<ResidualReviewDraft> {
-  const parsed = parse(json, review);
+export function readResidualReview(json: string, packet: ContentPacket, applied: KnownApplicationDraft,
+  report?: ReportContentSubmissionDiagnostic): ContentResult<ResidualReviewDraft> {
+  const parsed = parse(json, (value): value is ResidualReviewDraft => review(value, report));
   if (!parsed.ok) return parsed;
 
   const value = parsed.value, ids = new Set(applied.relations.map(row => row.id));
@@ -112,13 +158,31 @@ export function readResidualReview(json: string, packet: ContentPacket, applied:
     || (row.disposition === "answered" && row.applicationIds.length === 0))) return { ok: false, reason: "content_reference_invalid" };
 
   const visible = new Set(packet.records.map(row => row.ref));
-  if (value.comparisons.some(row => !ids.has(row.relationId) || !visible.has(row.priorRef)
-    || (row.kind === "covered" && !value.assessments.some(item => item.relationId === row.relationId && item.disposition === "answered")))) {
-    return { ok: false, reason: "content_reference_invalid" };
+  const answered = new Set(value.assessments.filter(row => row.disposition === "answered").map(row => row.relationId));
+  let invalid = false;
+  for (const [index, row] of value.comparisons.entries()) {
+    if (!ids.has(row.relationId)) {
+      invalid = true;
+      report?.({ field: `/comparisons/${index}/relationId`, expected: "applied.relations[].id" });
+    }
+    if (!visible.has(row.priorRef)) {
+      invalid = true;
+      report?.({ field: `/comparisons/${index}/priorRef`, expected: "packet.records[].ref" });
+    }
+    if (row.kind === "covered" && !answered.has(row.relationId)) {
+      invalid = true;
+      report?.({ field: `/comparisons/${index}/kind`, expected: "covered requires the matching assessment to be answered with an applied result" });
+    }
   }
+  if (invalid) return { ok: false, reason: "content_reference_invalid" };
 
-  if (value.comparisons.some(row => !validContentCitations(row.citations, packet))
-    || !validContentCitations(value.recommendation.citations, packet)) return { ok: false, reason: "content_quote_invalid" };
+  let invalidQuote = false;
+  for (const [index, row] of value.comparisons.entries()) {
+    invalidQuote = invalidContentCitations(row.citations, packet, `/comparisons/${index}/citations`, report) || invalidQuote;
+  }
+  if (invalidContentCitations(value.recommendation.citations, packet, "/recommendation/citations", report) || invalidQuote) {
+    return { ok: false, reason: "content_quote_invalid" };
+  }
 
   if (value.selectedRelationId !== null && !value.assessments.some(row => row.relationId === value.selectedRelationId && row.disposition === "residual")) {
     return { ok: false, reason: "content_selection_invalid" };

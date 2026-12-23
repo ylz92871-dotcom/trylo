@@ -35,6 +35,8 @@ export function createCentralRuntimeDomains(input: CentralRuntimeDomainsInput) {
     dispatch: (stage, signal) => port.dispatch(stage, AbortSignal.any([signal, lifetime.signal])),
   }));
   const execution = createCentralRuntimeAgentExecution({ boardRoot: input.boardRoot, scope: input.scope, ports,
+    ...(input.workspaceId === workspaceIdentity(input.scope) ? { toolWorkspaceId: input.workspaceId } : {}),
+    ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
     control: collaboration.control, enabled, now: () => new Date(input.ctx.now()).toISOString(),
     rootAllowance: input.allowance, authorizationRef: input.authorizationRef,
     ...(input.rootRef === undefined ? {} : { rootRef: input.rootRef }) });

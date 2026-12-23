@@ -5,10 +5,13 @@ import { previewExtOf } from './previewKind';
 import { disposeModelObject, parseModel } from './modelScene';
 import { createModelViewer } from './modelViewer';
 import type { ModelViewer } from './modelViewer';
+import type { ProjectGuides } from './ModelGuides';
+import type { SurfaceSample } from './modelMeasurement';
 import type { ModelPreviewController, ModelPreviewProps, ModelPreviewState } from './modelPreviewController';
 
 export function useModelPreview(props: ModelPreviewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const guidesRef = useRef<ProjectGuides>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
   const viewerRef = useRef<ModelViewer>();
@@ -29,15 +32,22 @@ export function useModelPreview(props: ModelPreviewProps) {
     setState(value);
     propsRef.current.onStateChange?.(value);
   }, []);
-  const requireReady = useCallback((): ModelViewer => {
+  const currentViewer = useCallback((): ModelViewer | undefined => {
     const current = stateRef.current;
     const latest = propsRef.current;
     if (!activeRef.current || !viewerRef.current || current.status !== 'ready'
       || current.path !== latest.path || current.revision !== (latest.revision ?? null)
       || (latest.expectedFileSignature !== undefined && current.fileSignature !== latest.expectedFileSignature.toLowerCase())
-      || identityRef.current?.root !== latest.allowedRoot) throw new Error('模型当前版本尚未就绪');
+      || identityRef.current?.root !== latest.allowedRoot) return;
     return viewerRef.current;
   }, []);
+  const requireReady = useCallback((): ModelViewer => {
+    const viewer = currentViewer();
+    if (!viewer) throw new Error('模型当前版本尚未就绪');
+    return viewer;
+  }, [currentViewer]);
+  const pick = useCallback((sample: SurfaceSample, snap: boolean) =>
+    currentViewer()?.pick(sample, snap), [currentViewer]);
 
   const load = useCallback((): Promise<ModelPreviewState> => {
     const input = propsRef.current;
@@ -48,7 +58,10 @@ export function useModelPreview(props: ModelPreviewProps) {
     const viewer = viewerRef.current;
     const sameScope = identityRef.current?.path === input.path && identityRef.current.root === input.allowedRoot;
     identityRef.current = { path: input.path, root: input.allowedRoot };
-    if (!sameScope) viewer?.clear();
+    // Hide stale dimensions while loading, without letting the transiently
+    // taller canvas reframe the camera before the replacement arrives.
+    if (sameScope) viewer?.prepareReload();
+    else viewer?.clear();
     const loading: ModelPreviewState = {
       status: 'loading', path: input.path, revision: input.revision ?? null,
       version, readyVersion: null, wireframe: sameScope && stateRef.current.wireframe,
@@ -118,7 +131,10 @@ export function useModelPreview(props: ModelPreviewProps) {
   useEffect(() => {
     activeRef.current = true;
     try {
-      if (mountRef.current) viewerRef.current = createModelViewer(mountRef.current);
+      if (mountRef.current) {
+        viewerRef.current = createModelViewer(mountRef.current,
+          (camera, bounds, viewport) => guidesRef.current?.(camera, bounds, viewport));
+      }
     } catch (error: unknown) {
       initializationError.current = error instanceof Error ? error : new Error(String(error));
     }
@@ -139,5 +155,5 @@ export function useModelPreview(props: ModelPreviewProps) {
     return () => onController?.(null);
   }, [onController, controller]);
 
-  return { mountRef, state, controller };
+  return { mountRef, guidesRef, state, controller, pick };
 }

@@ -48,7 +48,11 @@ export async function handleLibraryCommand(ctx: CliContext, options: LibraryComm
   let hosts: CliLibraryCommandHosts | undefined;
 
   try {
+    const catalogOnly = options.library === "expert" && expert !== undefined
+      && ["query", "get", "requests", "request"].includes(expert.operation);
+
     hosts = await ctx.libraryHosts({ workspaceRoot, signal,
+      ...(catalogOnly ? { readOnlyExpert: true } : {}),
       ...(control === undefined ? {} : { approval: { requestApproval: control.approval, supportsMemberApproval: true } }) });
 
     if (signal.aborted) return error("cancelled", EXIT_CODES.CANCELLED);

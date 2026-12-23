@@ -9,10 +9,11 @@ import { ConversationBookshelf } from '../../../components/chat/conversation-boo
 import { conversationEntries } from '../../../components/chat/conversation-bookshelf/entries';
 import { useNativeQuestionReading } from '../../../components/chat/conversation-bookshelf/use-native-question-reading';
 import type { TeamHandoffRecord, TeamProgressReport } from '../../../domain/team-progress';
+import { TEAM_COORDINATOR_NAME } from '../../../domain/team-role-names';
 import type { TeamRun } from '../team-types';
 import { reportHistory } from '../team-progress-projection';
 import { TeamMark } from './TeamMark';
-import { findMember, handoffSender, handoffState, memberName, memberState, shortText, timeLabel } from './team-presentation';
+import { findMember, handoffSender, handoffState, historicalMemberName, memberName, memberState, shortText, timeLabel } from './team-presentation';
 
 export function HandoffSummary({ run, handoff, onOpen }: {
   readonly run: TeamRun; readonly handoff: TeamHandoffRecord; readonly onOpen: (id: string) => void;
@@ -109,10 +110,10 @@ export function TeamEventFeed({ run, personMessages = [], environment, onSelectS
           if (item.kind === 'handoff') return <HandoffSummary key={item.key} run={run} handoff={item.handoff} onOpen={onOpenHandoff} />;
           if (item.kind === 'event') return <div className="team-feed__event" key={item.key}>{environment?.renderEvent?.(item.message)}</div>;
           if (item.kind === 'person') return <article key={item.key} data-conversation-question={item.message.role === 'user' ? item.message.id : undefined} tabIndex={item.message.role === 'user' ? -1 : undefined} className={`team-report${item.message.role === 'user' ? ' team-report--user' : ''}`}>
-            {item.message.role !== 'user' && <TeamMark role="personal" />}<div><div className="team-report__meta"><strong>{item.message.role === 'user' ? '你' : 'Person'}</strong><time>{timeLabel(item.at)}</time></div><ReportBody text={item.message.text} environment={environment} /></div></article>;
+            {item.message.role !== 'user' && <TeamMark role="personal" />}<div><div className="team-report__meta"><strong>{item.message.role === 'user' ? '你' : TEAM_COORDINATOR_NAME}</strong><time>{timeLabel(item.at)}</time></div><ReportBody text={item.message.text} environment={environment} /></div></article>;
           const { report } = item;
           const seat = findMember(run, report.seatId, report.memberId);
-          const name = seat ? memberName(seat) : run.frozenProfile.members.find(member => member.memberId === report.memberId)?.displayName ?? '历史成员';
+          const name = seat ? memberName(seat) : historicalMemberName(run, report.memberId);
           return <article className={`team-report${report.kind === 'error' ? ' team-report--error' : ''}`} key={item.key} data-report-id={report.id}>
             {seat ? <button className="team-avatar-button" onClick={() => onSelectSeat(seat.id)} aria-label={`查看${name}的当前工作`}><TeamMark role={seat.seat} identity={seat.memberId ?? seat.id} /></button> : <span />}
             <div><div className="team-report__meta">{seat ? <button onClick={() => onSelectSeat(seat.id)} className="team-report__author" aria-label={`查看${name}的执行过程`}>{name}<ChevronRight size={12} /></button> : <strong>{name}</strong>}

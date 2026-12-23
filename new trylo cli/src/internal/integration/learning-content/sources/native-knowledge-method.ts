@@ -3,6 +3,7 @@ import { canonicalJson, contentHashOf } from "../../../learning/control/hash.js"
 import type { ContentMaterialBatch, ContentRetrievalQuery } from "../../../learning/central/content/material-contract.js";
 import { mergeContentBatches } from "../../../learning/central/content/material.js";
 import type { ContentRecallCandidate } from "./board-contract.js";
+import type { ReferenceFields } from "./task-match.js";
 import { mapBoardContentArtifacts } from "./artifact.js";
 import { pageContentMaterial, type ContentMaterialPage } from "./artifact-read.js";
 import { projectContentSourceText, contentSourceViewContext } from "./source-text-view.js";
@@ -10,6 +11,7 @@ import { projectContentSourceText, contentSourceViewContext } from "./source-tex
 type MethodFact = NonNullable<BoardState["methodExperienceFacts"]>[number];
 
 interface MethodSource {
+  readonly fields: ReferenceFields;
   readonly id: string; readonly versionId: string; readonly facts: readonly MethodFact[];
   readonly issueIds: readonly string[];
   readonly text: string; readonly description: string; readonly sequence: number;
@@ -50,7 +52,10 @@ function methodSources(board: BoardState, scope: string): readonly MethodSource[
       actualFieldings: fieldings, feedbackClaimsAndCorrections: feedback,
       interpretation: "Review scores, promote decisions and procedure proposals do not activate anything. Fielding, actual execution, helpfulness claims and learning gain remain distinct." };
 
-    result.push({ id: `native-method:${contentHashOf([scope, versionId])}`, versionId, facts, issueIds, text: canonicalJson(source),
+    const compact = latest?.review.compact;
+    const fields = compact === undefined ? { claims: latest ? [latest.review.reason] : [], conditions: [] }
+      : { claims: [compact.action], conditions: [compact.when], exceptions: [compact.exceptions] };
+    result.push({ id: `native-method:${contentHashOf([scope, versionId])}`, versionId, facts, fields, issueIds, text: canonicalJson(source),
       sequence: Math.max(...facts.map(fact => fact.sequence)), description: latest === undefined
         ? `Method source ${versionId}: original scope, restrictions, execution, feedback and exits.`
         : `Method source ${versionId}: ${canonicalJson(latest.review)}; original scope and actual feedback remain separate.` });
@@ -115,12 +120,16 @@ function nativeMethodSourceView(source: MethodSource, scope: string) {
 }
 
 export function nativeMethodKnowledgeCandidates(board: BoardState, scope: string): readonly {
+  readonly fields: ReferenceFields;
   readonly description: ContentRecallCandidate; readonly batch: () => ContentMaterialBatch;
 }[] {
   return methodSources(board, scope).map(source => {
-    const description = projectContentSourceText({ ref: `${source.id}:description`, runId: source.id,
-      sequence: 0, scope, origin: "model_proposal", text: source.description }).record.text;
-    return { description: { id: source.id, kind: "native_method", subsystem: "method", sequence: source.sequence, active: false,
+    const project = (text: string) => projectContentSourceText({ ref: `${source.id}:description`, runId: source.id,
+      sequence: 0, scope, origin: "model_proposal", text }).record.text;
+    const description = project(source.description);
+    return { fields: { claims: source.fields.claims.map(project), conditions: source.fields.conditions.map(project),
+      exceptions: source.fields.exceptions?.map(project) ?? [] },
+      description: { id: source.id, kind: "native_method", subsystem: "method", sequence: source.sequence, active: false,
       description: description.slice(0, 2000), descriptionOmittedChars: Math.max(0, description.length - 2000), sourceRefs: [source.id, source.versionId] },
     batch: () => batchOf(source, scope) };
   });

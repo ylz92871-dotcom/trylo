@@ -13,6 +13,7 @@ export type ToolEvolutionVerification = {
   readonly candidateHash: string;
   readonly samplesHash: string;
   readonly checks: readonly ToolEvolutionCheck[];
+  readonly permissionBlocked?: "denied" | "expired";
 };
 
 export type ToolEvolutionVerifier = {

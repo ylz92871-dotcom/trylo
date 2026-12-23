@@ -19,6 +19,17 @@ import { legacyWorkflowGuidance, type LegacyWorkflowContext } from "./legacy-gui
 const at = "2026-11-04T00:00:00.000Z";
 const exactCheck = "node verify-owner-and-source-digest.cjs";
 
+test("one known mismatch rules out a conjunctive correction, but a missing fact alone cannot", () => {
+  const task = searchImprovementFixture().opportunity.task;
+  const correction = { nodeId: "verify", when: { format: "csv", region: "eu" }, check: exactCheck, reason: "Contract" };
+  const check = (format: string) => legacyWorkflowGuidance({ kind: "reference", hostTask: { ...task, conditions: { format } },
+    corrections: [{ task, correction, sourceVersionId: "specific" }] });
+  const visible = { specific: "available" } as const;
+  assert.equal(check("json").dispatchPolicy(task, visible).value.kind, "allowed");
+  assert.equal(check("json").evidence.length, 0);
+  assert.equal(check("csv").dispatchPolicy(task, visible).value.kind, "deferred");
+});
+
 function value<T>(result: WorkflowLearningResult<T>): T {
   if (!result.ok) assert.fail(`${result.code}: ${result.message}`);
   return result.value;
@@ -227,5 +238,23 @@ test("inferred descendants and inferred-only corrections never acquire explicit-
     assert.equal(guidance.prompt.includes("node model-inferred-check.cjs"), false);
     assert.equal(guidance.evidence[0]?.sourceVersionId, fx.corrected);
     assert.equal(explicitWorkflowCorrections(versions, "repo:other-workspace").length, 0);
+  } finally { await fx.cleanup(); }
+});
+
+test("historical guidance projects only the selected condition's operations, dependencies and recovery", async () => {
+  const fx = await mixedBoard();
+  try {
+    const alternate = fx.trace("distinct", "yaml");
+    const actual = { ...alternate, steps: alternate.steps.map(step => ({ ...step, input: "yaml stream" })) };
+    const artifact = value(learnWorkflow({ ...fx.legacyTask, requestId: "different-operations", subsystem: "workflow",
+      collect: true, budget: fx.budget, traces: [fx.trace("csv", "csv"), actual] }));
+    const reference = { versionId: "version:examples", artifact, source: "inferred" as const };
+    const prompt = legacyWorkflowGuidance({ kind: "reference", reference, hostTask: actual, corrections: [] }).prompt;
+    assert.match(prompt, /yaml stream/);
+    assert.match(prompt, /"dependsOn":\["prepare"\]/);
+    assert.doesNotMatch(prompt, /"input":"source"/);
+    const missing = { scope: actual.scope, taskFamily: actual.taskFamily };
+    assert.doesNotMatch(legacyWorkflowGuidance({ kind: "reference", reference, hostTask: missing, corrections: [] }).prompt,
+      /exampleNodes/);
   } finally { await fx.cleanup(); }
 });

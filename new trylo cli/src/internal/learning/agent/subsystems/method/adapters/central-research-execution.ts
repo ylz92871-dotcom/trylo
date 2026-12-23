@@ -19,6 +19,7 @@ import { isCentralLearningAllowance, isCentralLearningGrantAllowance } from "../
 import { readCentralStageContext } from "../../../../../integration/central-learning/source-context.js";
 import { readPreparedCentralStageContext } from "../../../../../integration/central-learning/prepared-context.js";
 import { recoverCentralMethodResearchRejection } from "./central-research-recovery.js";
+import { methodResearchPromptContext } from "./central-research-prompt.js";
 
 type Options = CentralMethodResearchIntakeOptions & { readonly provider: ProviderPort; readonly model: string; readonly scheduler?: TimerScheduler;
   readonly modelRef?: string; readonly contextWindow?: number; readonly contextForIssue?: CentralLearningContextReader };
@@ -67,7 +68,7 @@ function envelope(source: Source, context: Awaited<ReturnType<CentralLearningCon
   const { request, steps } = source.history;
   const last = source.history.checkpoints.at(-1)?.step;
   const material = canonicalJson({ role: "method_research_not_business_observations", request,
-    currentPurpose: context ?? null, priorPublicFindings: steps.slice(-8),
+    currentPurpose: methodResearchPromptContext(context, request.materials), priorPublicFindings: steps.slice(-8),
     lastOutputRejection: last?.type === "method_research_rejected"
       ? { reason: "The previous paid response failed the JSON finding contract. Follow the exact current output shape and bounds; it is not a finding.",
         ...(last.evidence.kind === "response" && last.evidence.rejectedField !== undefined
@@ -76,7 +77,7 @@ function envelope(source: Source, context: Awaited<ReturnType<CentralLearningCon
     ...(contextWindow === undefined ? {} : { contextWindow }),
     messages: [{ role: "system", content: METHOD_RESEARCH_INSTRUCTION }, { role: "user", content: material }] });
 
-  return capacity === undefined ? undefined : { material, ...capacity };
+  return capacity.status === "ready" ? { material, ...capacity } : capacity;
 }
 
 function stageOf(source: Source, context: Awaited<ReturnType<CentralLearningContextReader>>, modelRef: string) {
@@ -187,8 +188,11 @@ export function createCentralMethodResearchExecution(options: Options, original:
     const calls = Math.min(input.authorizedAllowance.maxCalls - spent.calls, operation.maxCalls);
     const steps = Math.min(input.authorizedAllowance.maxSteps - spent.steps, operation.maxSteps);
     const maxPromptChars = Math.min(input.authorizedAllowance.maxPromptChars, operation.maxPromptChars);
+    if (calls < 1 || steps < 1) return { status: "waiting", reason: "method_research_prompt_or_budget_boundary",
+      sourceRefs: [source.history.headRef], publicDetail: `The operation needs one call and one step; ${calls} calls and ${steps} steps are available.` };
+
     const packed = envelope(source, context, tokens, maxPromptChars, options.provider, options.contextWindow);
-    if (calls < 1 || steps < 1 || packed === undefined) return wait("method_research_prompt_or_budget_boundary");
+    if (packed.status !== "ready") return { ...packed, reason: "method_research_prompt_or_budget_boundary", sourceRefs: [source.history.headRef] };
 
     const stage = stageOf(source, context, options.modelRef ?? options.model);
 
@@ -296,7 +300,7 @@ async function work(work: WorkInput, signal: AbortSignal): Promise<FocusedLearni
     }
 
     const packed = envelope(source, work.context, Math.min(remaining.tokens, stageTokens), input.offer.maxPromptChars, work.provider, options.contextWindow);
-    if (packed === undefined || remaining.calls < 1 || remaining.steps < 1) break;
+    if (packed.status !== "ready" || remaining.calls < 1 || remaining.steps < 1) break;
 
     const reservationId = `method-research-call:${contentHashOf([input.stageRef, source.history.headRef, options.model])}`;
     if (grant.reservations.some(row => row.reservationId === reservationId)) throw new Error("method_research_call_already_reserved");

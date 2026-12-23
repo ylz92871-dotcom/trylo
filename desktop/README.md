@@ -55,6 +55,45 @@ If a Vite server already serves this checkout's current `src/main.tsx` at the
 configured dev URL, the default entry reuses it. Otherwise Tauri starts Vite as
 usual. Explicit `--config` arguments retain their configured dev command.
 
+### Offline mechanical simulation
+
+Run `pnpm --dir desktop tauri:dev:simulation` from the repository root. This
+checks the isolated [physics runtime](../desktop-services/toolchain/physical-design/README.md)
+before using the same Windows startup procedure above. The optional
+[solid geometry dependency](../desktop-services/toolchain/physical-design/requirements-solid.txt)
+can be installed into that environment to review wall interference. The ordinary
+analysis tools still work without the simulation environment.
+
+Both Code and Work open **工具 → 机械臂设计与验证 → 打开搬运仿真** in the
+results rail. A conversation result can open its recorded assembly without
+evaluating a new experiment. Use **运行仿真** for a fresh trace. The right
+rail can be enlarged without recreating the scene. Opening from inside Settings
+uses the same controls in a dialog to preserve the unsaved preferences.
+
+Under **复核**, the motion verdict, sampled intersections with the tray walls,
+and fixed-assembly stress tests are independent. To reproduce a weak grip, use
+the standard inventory, offset `[4,-3,2]` mm and friction scale `0.22`.
+After **复测三种工况**, choose **重选** on a failed condition to search again
+with the same inventory and just that condition changed. **返回原复测** restores
+the preceding review in memory. No device, project write or model call is required.
+The extra frame and supports in the viewport are visual references.
+
+Use **轨迹** to show the measured tool and workpiece paths up to the playhead.
+**曲线 → 对比前一次** compares matching timestamps and leaves gaps where
+observations are missing. For a model with visible triangles, **测距** shows
+the distance and the three coordinate differences in the file's own units.
+
+**复核 → 自动选型并复测** keeps the task and inventory fixed. If a stress
+test fails, Trylo searches the inventory, assembles a candidate, and verifies
+it on the original task and all three perturbations. Expand **选型过程** to
+inspect the evidence. The trajectory is for the original task. Stress tests
+provide summaries. The corresponding `simulate_body` option is `optimize: true`.
+
+With `TRYLO_SIMULATION_PYTHON` pointing at the isolated interpreter, run
+`node desktop-services/scripts/verify-body-simulation.mjs --bundle --optimize` and
+`node desktop-services/scripts/verify-body-solid.mjs` from the repository root
+for the CLI and optional geometry checks respectively.
+
 For Windows MSVC development, the default Cargo runner prepares the newly built
 Desktop executable at Medium integrity before launching it, instead of inheriting
 the checkout's Low label. An explicitly configured Cargo runner environment

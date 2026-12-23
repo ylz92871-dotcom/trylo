@@ -15,6 +15,7 @@ import { planForJob, resultForJob } from "./pipeline-records.js";
 import type { ManagedToolFundingBinding } from "./learning-funding.js";
 import { nominateToolLearningSource } from "./learning-funding.js";
 import { observeToolCentralStage } from "./central-observation.js";
+import { readToolEvidenceBaseline } from "./central-evidence-baseline.js";
 import type { CentralLearningContextReader, CentralLearningSourceContext } from "../../../../control/source-context.js";
 import { readPreparedCentralStageContext } from "../../../../../integration/central-learning/prepared-context.js";
 import type { ToolPipelineServices } from "./pipeline-services.js";
@@ -113,12 +114,16 @@ export function createToolCentralLearning(options: Options) {
     // A declared new resource segment may be quoted before it is funded. The
     // original worker will still require the actual changed allowance on dispatch.
     const resourceBoundary = previousCode === "learning_budget_exhausted" || previousCode === "learning_allowance_required";
-    if (job.state === "waiting_evidence" && !planningBoundary && !resourceBoundary && !waitingToolJobReady(state, job, source.plan, options.mode,
-      options.executionAuthorized === true, options.mode === "manual")) return waiting("tool_original_new_evidence_required");
-
     if (source.plan.fundingOrigin !== undefined) return waiting("tool_acquisition_review_uses_original_materializer");
 
-    const centralSourceContext = await options.contextForIssue?.(issue.issueId);
+    const baseline = await readToolEvidenceBaseline(state, job, source.grantId, options);
+    if (baseline === "unavailable") return waiting("tool_original_evidence_assignment_unavailable");
+    if (signal.aborted) return unavailable("learning_aborted");
+    const comparison = baseline === undefined ? undefined : { previous: baseline, context: await options.contextForIssue?.(issue.issueId) };
+    if (job.state === "waiting_evidence" && !planningBoundary && !resourceBoundary && !waitingToolJobReady(state, job, source.plan, options.mode,
+      options.executionAuthorized === true, options.mode === "manual", comparison)) return waiting("tool_original_new_evidence_required");
+
+    const centralSourceContext = comparison === undefined ? await options.contextForIssue?.(issue.issueId) : comparison.context;
     const stage = toolCentralStageIdentity(state, source, options.mode, options.modelRef, centralSourceContext);
     if (!stage.ok) return unavailable(stage.code);
 
@@ -141,7 +146,14 @@ export function createToolCentralLearning(options: Options) {
       attempt: job.attempt + 1, search: previous?.search ?? { status: "complete", candidates: [], failures: [] }, signal,
       services: { ...options.contextServices, ...(centralSourceContext === undefined ? {} : { centralSourceContext }) } }, {
       grantId: source.grantId, maxTokens: tokens, maxCalls: calls, tokensRemaining: tokens, callsRemaining: calls, maxPromptChars });
-    if (!planning.ok) return unavailable(planning.code);
+    if (!planning.ok) {
+      if (!("capacity" in planning)) return unavailable(planning.code);
+      const { promptChars, contextBytes, maxPromptChars, sufficientMaxPromptChars } = planning.capacity;
+      return { ...unavailable(planning.code),
+        publicDetail: `Mandatory Tool input has promptChars=${promptChars}, contextBytes=${contextBytes}, `
+          + `maxPromptChars=${maxPromptChars}, sufficientMaxPromptChars=${sufficientMaxPromptChars}. `
+          + "The effective limit covers UTF-16 prompt units and UTF-8 context bytes. Rechecked with only the limit changed. Authorization still applies." };
+    }
 
     // Pin the frozen stage to the latest program for this exact native task.
     const sourceReports = issue.reports.filter(item => "subsystem" in item.source && item.source.subsystem === "tool"
@@ -203,7 +215,11 @@ export function createToolCentralLearning(options: Options) {
       return { ok: true, status: "busy", issueId: issue.issueId, jobId: source.jobId, grantId: grant.grantId };
     }
 
+    const evidenceBaseline = await readToolEvidenceBaseline(state, source.job, grant.grantId, options);
+    if (evidenceBaseline === "unavailable") return failed("tool_original_evidence_assignment_unavailable");
+    if (signal.aborted || !options.authorized()) return failed(signal.aborted ? "learning_aborted" : "tool_learning_authorization_required");
     const binding: ManagedToolFundingBinding = { issueId: issue.issueId, grantId: grant.grantId, budgetId: grant.budgetId,
+      ...(evidenceBaseline === undefined ? {} : { evidenceBaseline }),
       expectedIssueRevision: input.expectedIssueRevision, semanticFingerprint: toolCentralSemanticFingerprint(state, source.plan),
       ...(centralSourceContext === undefined ? {} : { centralSourceContext: { ...centralSourceContext } }),
       stage: { chargedAtStart: centralLearningSpent(grant), allowance: {

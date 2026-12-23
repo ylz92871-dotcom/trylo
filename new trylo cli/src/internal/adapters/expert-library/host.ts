@@ -1,7 +1,7 @@
 import type { PermissionPort } from "../../ports/permission.js";
 import type { ProviderPort, ProviderUsage } from "../../ports/provider.js";
 import type { ToolLibrary, ToolLibraryContext } from "../../tooling/library/index.js";
-import { createExpertBuilder, ExpertLibrary, ExpertLibraryError, executeExpertCommand, instantiateExpertFromLibrary } from "../../subagent/experts/index.js";
+import { BUILTIN_EXPERTS, createExpertBuilder, ExpertLibrary, ExpertLibraryError, executeExpertCommand, instantiateExpertFromLibrary } from "../../subagent/experts/index.js";
 import type { ExpertSelection, InstantiateExpertInput, ExpertExperiencePort, ExpertCommand, ExpertActionContext } from "../../subagent/experts/index.js";
 import { createFileExpertStore } from "./store.js";
 import { createPermissionExpertAuthorization } from "./permission.js";
@@ -28,7 +28,7 @@ export function createExpertLibraryHost(options: ExpertHostOptions) {
   const authorization = createPermissionExpertAuthorization({ permission: options.permission,
     consumeUserAction: async (id, action) => gestures.ownsUserAction(id)
       ? gestures.consumeUserAction(id, action) : (options.consumeUserAction?.(id, action) ?? false) });
-  const library = new ExpertLibrary({ store: createFileExpertStore(options.rootDir), authorization,
+  const library = new ExpertLibrary({ store: createFileExpertStore(options.rootDir), authorization, builtins: BUILTIN_EXPERTS,
     builder: createExpertBuilder({ resources: createToolExpertResources(options),
       ...(options.experience === undefined ? {} : { experience: options.experience }),
       synthesize: createProviderExpertSynthesis({ provider: options.provider, model: options.model, maxOutputTokens: options.maxOutputTokens,

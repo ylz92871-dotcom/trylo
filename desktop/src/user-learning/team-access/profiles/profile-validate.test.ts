@@ -33,7 +33,7 @@ describe('validateProfile (Foundation spec §7.3)', () => {
     expect(noPerson.ok).toBe(false);
     const wrongOrder = validateProfile(profile([member('worker'), member('person')]));
     expect(wrongOrder.ok).toBe(false);
-    expect(firstValidationError(wrongOrder)).toBe('Person 必须排在第一位');
+    expect(firstValidationError(wrongOrder)).toBe('需求分析师必须排在第一位');
     const twoPeople = validateProfile(profile([member('person'), member('person'), member('worker')]));
     expect(twoPeople.ok).toBe(false);
   });

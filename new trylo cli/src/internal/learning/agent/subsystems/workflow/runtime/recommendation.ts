@@ -23,7 +23,8 @@ export type WorkflowRecommendation = {
 export function recommendAutomaticWorkflow(versions: readonly WorkflowVersion[], task: WorkflowTask): WorkflowRecommendation {
   const byId = new Map(versions.map(version => [version.versionId, version]));
   const origins = correctionOrigins(versions, byId);
-  const matching = versions.filter(version => workflowMatches(version.artifact, task));
+  const matching = versions.filter(version => workflowMatches(version.artifact, task)
+    && (version.visibility === undefined || version.visibility === "available"));
   const constraints = new Map<string, CorrectionOrigin>();
   let floor: WorkflowVersion | undefined;
 
@@ -37,13 +38,36 @@ export function recommendAutomaticWorkflow(versions: readonly WorkflowVersion[],
   }
 
   const eligible = floor === undefined ? matching : matching.filter(version => descendsFrom(version, floor!.versionId, byId));
-  const nomination = [...eligible].reverse().find(version => satisfiesCorrections(version, task, [...constraints.values()], origins.get(version.versionId)));
+  const nomination = nominateKnownBranch(eligible, task, [...constraints.values()], origins);
   // Learning needs a parent even when the latest graph cannot yet satisfy every
   // correction. New facts stay in the corrected lineage without executing it.
   const learningParent = eligible.at(-1);
 
   return { ...(nomination === undefined ? {} : { nomination }), ...(learningParent === undefined ? {} : { learningParent }),
     ...(floor === undefined ? {} : { correctionVersionId: floor.versionId }) };
+}
+
+/** A later specialization is evidence that a premise matters for the old
+ * branch. An unrelated task attribute alone is not such evidence. Explicit
+ * execution and the immutable historical graphs retain their original meaning. */
+function nominateKnownBranch(versions: readonly WorkflowVersion[], task: WorkflowTask,
+  constraints: readonly CorrectionOrigin[], origins: ReadonlyMap<string, CorrectionOrigin>) {
+  const newer: Readonly<Record<string, string>>[] = [];
+
+  for (const version of [...versions].reverse()) {
+    const artifact = version.artifact;
+    const selected = selectWorkflowPath(artifact, task);
+    if (selected.ok) {
+      const when = artifact.branches?.find(branch => branch.id === selected.value.adoptedBranchId)?.when ?? artifact.conditions ?? {};
+      const narrower = newer.some(variant => Object.keys(variant).length > Object.keys(when).length
+        && Object.entries(when).every(([key, value]) => variant[key] === value));
+      if (!narrower && satisfiesCorrections(version, task, constraints, origins.get(version.versionId))) return version;
+    }
+
+    newer.push(...(artifact.branches?.map(branch => branch.when) ?? [artifact.conditions ?? {}]));
+  }
+
+  return undefined;
 }
 
 /** Materialize only the existing optional when field, without rewriting history. */
@@ -66,6 +90,9 @@ export function explicitWorkflowCorrections(versions: readonly WorkflowVersion[]
     // latest origin shadows its older equivalent instead of resurrecting it.
     const key = contentHashOf({ scope, taskFamily: version.artifact.taskFamily, nodeId: correction.nodeId, when: correction.when ?? {} });
 
+    // Replacing a Map value alone would leave a reaffirmed intent in its old
+    // position relative to overlapping corrections for the same checkpoint.
+    latest.delete(key);
     latest.set(key, { sourceVersionId: version.versionId, task: { scope: version.artifact.scope, taskFamily: version.artifact.taskFamily,
       ...(version.artifact.conditions === undefined ? {} : { conditions: version.artifact.conditions }) }, correction,
       ...(version.visibility === undefined ? {} : { visibility: version.visibility }) });

@@ -6,7 +6,7 @@ import { canonicalJson } from "../../learning/control/hash.js";
 import type { LearningDomain } from "../../learning/control/contracts.js";
 import type { ContentFeedbackProjection } from "../../learning/central/content/feedback-contracts.js";
 import type { ContentMaterialBatch, ContentMaterialSource, ContentPacket } from "../../learning/central/content/material-contract.js";
-import { mergeContentBatches } from "../../learning/central/content/material.js";
+import { buildContentPacket, mergeContentBatches } from "../../learning/central/content/material.js";
 import { retrieveContentPacket } from "../../learning/central/content/material-source.js";
 import type { ContentProcessOutput } from "../../learning/central/content/process.js";
 import { buildContentTopicHandoff } from "../../learning/central/content/topic-handoff.js";
@@ -41,7 +41,7 @@ export function createLearningContentService(options: { readonly boardRoot: stri
 
     /** Reads the canonical issue itself. The caller supplies domain-owned requirements and source adapters,
      * not a guessed question reconstructed from issueId/sourceRefs. Prior results are actually retrieved. */
-    async prepare(input: ContentPreparationInput, signal: AbortSignal, source?: ContentMaterialSource) {
+    async prepare(input: ContentPreparationInput, signal: AbortSignal, source?: ContentMaterialSource | "selected_only") {
       if (!options.enabled()) return { ok: false as const, reason: "collect_disabled" };
 
       if (signal.aborted) return { ok: false as const, reason: "content_material_cancelled" };
@@ -61,6 +61,14 @@ export function createLearningContentService(options: { readonly boardRoot: stri
       const packetInput = { ...batch.value, scope: options.scope, domain: options.domain, boardSequence: loaded.state.sequence,
         ...(focus === undefined ? {} : { focus }), ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }) };
       if (!isContentDataSafe(packetInput, options, secrets)) return { ok: false as const, reason: "topic_sensitive_content" };
+
+      // Following shared issue links here would reintroduce answers rejected by foreground selection.
+      if (source === "selected_only") {
+        if (signal.aborted) return { ok: false as const, reason: "content_material_cancelled" };
+        const selected = buildContentPacket(packetInput);
+        if (selected.ok && !isContentDataSafe(selected.value, options, secrets)) return { ok: false as const, reason: "topic_sensitive_content" };
+        return selected;
+      }
 
       // Read old public applications from their original immutable facts before the new semantic steps.
       const previous = await retrieveContentPacket(packetInput,

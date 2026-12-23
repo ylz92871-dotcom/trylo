@@ -100,3 +100,36 @@ test("newly retained early tool details still cross the real prompt privacy boun
     assert.match(prepared.prompt, /REDACTED/);
   } finally { backend.release(store, "review"); }
 });
+
+test("under pressure keep the latest correction and exact version before bulky later tool text", () => {
+  const note = "Do not reuse that conversion on the new schema. Keep empty fields.";
+  const transcript: TranscriptItem[] = [
+    { kind: "tool_call", sequence: 0, toolCallId: "load", name: "skill_view", arguments: { name: "units" } },
+    { kind: "tool_result", sequence: 1, toolCallId: "load", name: "skill_view", outcome: "succeeded", truncated: false,
+      output: JSON.stringify({ success: true, name: "units", content: "Read the declared units.", tryloRawInstructionHash: "a".repeat(64) }) },
+    { kind: "user", sequence: 2, text: note },
+    ...Array.from({ length: 30 }, (_, i) => exchange(i + 2, { output: "large".repeat(400) })).flat(),
+  ];
+  for (const budget of [1024, 2048, 4000]) {
+    const result = skillExperience(transcript, budget);
+    assert.ok(JSON.stringify(result).length <= budget);
+    assert.ok(messages(result).some(item => item.role === "user" && item.text === note));
+    assert.match(JSON.stringify(result.skillReads), /"rawContentHash":"a{64}"/);
+    assert.equal(result.truncated, true);
+  }
+});
+
+test("an oversized final user input retains a marked excerpt beside the exact read digest", () => {
+  const result = skillExperience([
+    { kind: "tool_call", sequence: 0, toolCallId: "load", name: "skill_view", arguments: { name: "units" } },
+    { kind: "tool_result", sequence: 1, toolCallId: "load", name: "skill_view", outcome: "succeeded", truncated: false,
+      output: JSON.stringify({ success: true, name: "units", content: "Read declared units.", tryloRawInstructionHash: "a".repeat(64) }) },
+    { kind: "user", sequence: 2, text: "Do not use the old units.\n" + "Data \"表\"\n".repeat(2000) },
+  ], 1024);
+  assert.ok(JSON.stringify(result).length <= 1024);
+  const last = messages(result).at(-1);
+  assert.equal(last?.role, "user");
+  assert.equal(last?.compacted, true);
+  assert.match(String(last?.text), /^Do not use the old units/);
+  assert.match(JSON.stringify(result.skillReads), /"rawContentHash":"a{64}"/);
+});

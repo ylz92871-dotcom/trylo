@@ -193,3 +193,12 @@ test("legacy mixed comparison members and invalid canonical identities do not be
     bindings: [{ opportunityId: "opportunity:absent", targetKey: target.key, conditionRef: condition,
       policyFamilyRef: "family:x", sourceRef: "source:x" }] }).status, "invalid");
 });
+
+test("two revisions of the same experiment under one condition cannot silently share a response", () => {
+  const first = registration("old"), next = JSON.parse(registration("new").payloadJson);
+  const changed = createCentralResponseWindowDraft(next.registration, target, { ...protocol(), experimentVersion: "2" });
+  if (changed.status !== "ready") assert.fail(changed.reason);
+  const result = lookup(board(first, changed.value, measurement("old")));
+  assert.deepEqual(result.groups.map(group => group.target.key), []);
+  assert.equal(result.unmatched[0]?.reason, "response_experiment_version_ambiguous");
+});

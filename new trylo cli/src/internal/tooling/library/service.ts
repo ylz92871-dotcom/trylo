@@ -1,4 +1,4 @@
-import type { CapabilityDemand, ToolLibrary, ToolLibraryContext, ToolLibraryEntry, ToolLibraryFilter, ToolLibraryOptions } from "./contracts.js";
+import { TOOL_LIBRARY_LIMIT, type CapabilityDemand, type ToolLibrary, type ToolLibraryContext, type ToolLibraryEntry, type ToolLibraryFilter, type ToolLibraryOptions } from "./contracts.js";
 import { configurationBlock, resolveEntries } from "./resolution.js";
 
 export function libraryFailure(code: string, message: string) { return { ok: false as const, code, message }; }
@@ -8,7 +8,7 @@ function validContext(context: ToolLibraryContext): boolean {
 }
 
 function validIds(ids: readonly string[]): boolean {
-  return Array.isArray(ids) && ids.length <= 256 && ids.every(id => typeof id === "string" && id.length > 0 && id.length <= 1024);
+  return Array.isArray(ids) && ids.length <= TOOL_LIBRARY_LIMIT && ids.every(id => typeof id === "string" && id.length > 0 && id.length <= 1024);
 }
 
 /** Search is advisory; only exact capability/name matches may satisfy a capability demand automatically. */
@@ -45,14 +45,14 @@ export function createToolLibrary(options: ToolLibraryOptions): ToolLibrary {
   }
 
   const resolve: ToolLibrary["resolve"] = async (context, ids) => {
-    if (!validIds(ids)) return libraryFailure("invalid_selection", "select at most 256 whole tool IDs");
+    if (!validIds(ids)) return libraryFailure("invalid_selection", `select at most ${TOOL_LIBRARY_LIMIT} whole tool IDs`);
     const state = await read(context);
     return state.ok ? { ok: true, value: resolveEntries(state.entries, state.access, ids) } : state;
   };
 
   return {
     async query(context, filter = {}) {
-      if ((filter.text?.length ?? 0) > 1024 || (filter.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 1 || filter.limit > 256))) return libraryFailure("invalid_filter", "query limit is 1–256 and text is bounded");
+      if ((filter.text?.length ?? 0) > 1024 || (filter.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 1 || filter.limit > TOOL_LIBRARY_LIMIT))) return libraryFailure("invalid_filter", `query limit is 1–${TOOL_LIBRARY_LIMIT} and text is bounded`);
 
       const state = await read(context);
       if (!state.ok) return state;

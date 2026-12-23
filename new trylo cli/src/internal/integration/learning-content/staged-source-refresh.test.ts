@@ -10,6 +10,7 @@ import { contentHashOf } from "../../learning/control/hash.js";
 import { createNormalTaskContentRuntime } from "./task-runtime.js";
 import { createStagedContentSession } from "./staged.js";
 import { contentDomainFeedbackText, type ContentDomainFeedback } from "./sources/domain-feedback.js";
+import { sessionContentAddress } from "./sources/session-address.js";
 
 function object(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 
@@ -117,6 +118,47 @@ test("cold deferred source loss creates an honest current-snapshot successor, re
     const after = await createBoardReader(boardRoot).load();
     assert.ok(after.ok);
     assert.equal(after.state.sequence, before.state.sequence);
+  } finally {
+    await session.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an exact archived turn view preserves residual review until its owner adds an original row", async () => {
+  const root = await mkdtemp(join(tmpdir(), "trylo-content-public-turn-")), boardRoot = join(root, "board");
+  const session = createNdjsonSessionStore({ path: join(root, "session.ndjson") });
+  const at = "2026-11-04T18:00:00Z", scope = "repo:turn-view", sessionId = "turn-view-session", turnId = "source-task";
+  const signal = new AbortController().signal, enabled = () => true;
+  const evidenceRef = sessionContentAddress({ sessionId, turnId });
+  const staged = () => createStagedContentSession({ runtime: createNormalTaskContentRuntime({ boardRoot, scope,
+    domain: "tool", session, sessionId, turnId, enabled, now: () => Date.parse(at) }), enabled });
+
+  try {
+    assert.ok((await session.start({ sessionId, createdAt: at, fingerprint: { schemaVersion: "1", providerId: "local-contract",
+      model: "local-contract", toolCatalogHash: "catalog", workspaceId: "workspace:turn-view" } })).ok);
+    assert.ok((await session.append({ type: "transcript_item", sessionId, turnId, at, payload: { kind: "user", sequence: 0,
+      text: "Check results in an authoritative source." } })).ok);
+    const first = staged(), begin = await first.begin({ maximumPromptChars: 100000 }, signal);
+    assert.ok(begin.status === "apply_known");
+    const applied = await first.applyKnown({ stageRef: begin.stageRef, inputHash: begin.request.inputHash,
+      applicationJson: JSON.stringify({ schemaVersion: 1, knowledge: [], applications: [], relations: [], preparations: [] }) }, signal);
+    assert.ok(applied.status === "residual_review");
+    const exact = await staged().readMaterial({ stageRef: applied.stageRef, evidenceRef }, signal);
+    assert.ok(exact.ok);
+    assert.equal(exact.materialStatus, "already_in_stage");
+    assert.equal(exact.stageRef, applied.stageRef);
+    assert.equal(exact.next, undefined);
+
+    const correction = "Use only results from the current workspace.";
+    assert.ok((await session.append({ type: "transcript_item", sessionId, turnId, at,
+      payload: { kind: "user", sequence: 1, text: correction } })).ok);
+    const fresh = staged(), expanded = await fresh.readMaterial({ stageRef: applied.stageRef, evidenceRef }, signal);
+    assert.ok(expanded.ok);
+    const next = successor(expanded);
+    assert.notEqual(next.stageRef, begin.stageRef);
+    assert.ok(next.materialJson.includes(correction));
+    const stale = await fresh.review({ stageRef: applied.stageRef, inputHash: applied.request.inputHash, reviewJson: "{}" }, signal);
+    assert.deepEqual(stale, { status: "rejected", reason: "content_stage_input_changed" });
   } finally {
     await session.release();
     await rm(root, { recursive: true, force: true });

@@ -64,6 +64,26 @@ test('default backend prompt loader uses official implicit content without the l
   } finally { backend.release(store, 'native-prompt'); }
 });
 
+test('the native explicit review prompt defaults to usable inline examples and explains optional companion staging', async t => {
+  const root = await isolated(t), request = 'Capture the observed prerequisites for handling a release receipt.';
+  const expected = await officialPrompt('explicit', request, root);
+  const backend = createNativeReviewBackend();
+  const store = { root, memento: { get: (_key, fallback) => fallback, update: async () => {} },
+    compatibility: { pendingList: async () => ({ ok: true, pending: [] }) } };
+  const prepared = await backend.begin(store, { trigger: 'explicit', workspaceRoot: 'workspace', taskGoal: 'Review a receipt',
+    learnRequest: request }, 'native-explicit-prompt');
+  try {
+    assert.equal(prepared.status, 'ready');
+    assert.ok(prepared.prompt.startsWith(`${expected}\n\nTRYLO INTERNAL SKILL REVIEW`));
+    const guidance = prepared.prompt.split('TRYLO INTERNAL SKILL REVIEW').at(-1);
+    assert.match(guidance, /standalone SKILL\.md/);
+    assert.match(guidance, /contrasting observed examples inline/);
+    assert.match(guidance, /skill_propose action=create.*skill_propose action=write_file/);
+    assert.match(guidance, /read the installed file or confirmed staged=true and pending_id for its exact path/);
+    assert.match(guidance, /omit the link before submitting create/);
+  } finally { backend.release(store, 'native-explicit-prompt'); }
+});
+
 test('native prompt process errors are fixed and request text never enters argv', async t => {
   const previous = process.env.HERMES_PYTHON;
   process.env.HERMES_PYTHON = 'fixture-hermes-python';

@@ -246,6 +246,13 @@ export class TryloV1EventAdapter {
       case 'workflow_state':
         if (this.sessionId !== null && event.sessionId !== this.sessionId) return [this.warn('workflow_identity_mismatch', '流程进度与当前会话不一致，已忽略。')];
         return [{ type: 'workflow_state', seq, ts, workflow: event }];
+      case 'session_title': {
+        // A title is accepted only between this run's `run_start` and its terminal frame.
+        if (this.sessionId === null || event.sessionId !== this.sessionId) return [];
+        const title = event.title.trim();
+        if (title.length === 0) return [];
+        return [{ type: 'session_title', seq, ts, title }];
+      }
       case 'run_start':
         return this.onRunStart(event, seq, ts);
       case 'message_start':
@@ -257,6 +264,10 @@ export class TryloV1EventAdapter {
         return [];
       case 'message_delta':
         this.textBuffer += this.textScrubber.push(event.text).text;
+        // A retained-tail attach can land after `message_start` was evicted.
+        // Keep that fragment on its own block so applyText does not merge it
+        // into an earlier history bubble and replace already-visible text.
+        this.textBlockId ??= `text:${this.sessionId}:${this.turnId}:${seq}:${ts}`;
         return [
           {
             type: 'text', seq, ts, turn: 1, blockId: this.textBlockId,
@@ -275,6 +286,7 @@ export class TryloV1EventAdapter {
       case 'reasoning_delta':
         if (this.reasoningRedacted) return [];
         this.reasoningBuffer += event.text;
+        this.reasoningBlockId ??= `thinking:${this.sessionId}:${this.turnId}:${seq}:${ts}`;
         return [
           {
             type: 'thinking', seq, ts, turn: 1, blockId: this.reasoningBlockId,

@@ -64,9 +64,23 @@ export async function selectSkillTask(options: SkillTaskModelOptions, input: Ski
     const expected = selected.taskFamily[field];
     if (expected === undefined || input.facts?.[field] === expected) continue;
     const quote = evidence.get(field);
-    if (quote === undefined || !quote.toLowerCase().includes(expected.toLowerCase())) return { kind: "none", reason: `task_condition_unknown:${field}`, usage: response.usage };
+    if (quote === undefined || !citesCondition(taskText, quote, expected)) return { kind: "none", reason: `task_condition_unknown:${field}`, usage: response.usage };
   }
 
   return { kind: "selected", familyId: selected.familyId, taskFamily: selected.taskFamily, usage: response.usage };
 }
 
+/** Check identifier boundaries in the original task. A model can quote a
+ * prefix of a longer identifier even when the quote itself is verbatim. */
+function citesCondition(text: string, quote: string, value: string): boolean {
+  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const match of text.matchAll(new RegExp(literal, "giu"))) {
+    const left = match.index, right = left + match[0].length;
+    const before = text.slice(Math.max(0, left - 2), left), after = text.slice(right, right + 2);
+    if (/(?:[\w+#-]|\w\.)$/u.test(before) || /^(?:[\w+#-]|\.\w)/u.test(after)) continue;
+
+    // Only a quote covering this entire occurrence fits inside these bounds.
+    if (text.slice(Math.max(0, right - quote.length), left + quote.length).includes(quote)) return true;
+  }
+  return false;
+}

@@ -1,4 +1,4 @@
-import type { TuiTone } from "./state.js";
+import type { TuiLine, TuiTone } from "./state.js";
 import { isTableAt, tableBlock } from "./markdown-table.js";
 
 /**
@@ -34,6 +34,13 @@ export type MarkdownLine = {
 };
 
 const BLOCKQUOTE_MARK = "▌ ";
+
+/** The open message stays provisional but uses the same typography as its final rows. */
+export function replyLines(text: string, columns: number): ReadonlyArray<TuiLine> {
+  if (!text) return [];
+  const [first, ...rest] = markdownLines(text, columns);
+  return first ? [{ ...first, startsReply: true }, ...rest] : [];
+}
 
 export function markdownLines(text: string, columns: number): ReadonlyArray<MarkdownLine> {
   const rows = text.replace(/\r\n/g, "\n").split("\n");

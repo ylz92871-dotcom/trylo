@@ -204,6 +204,32 @@ describe('InputBar conversation kind', () => {
     ).toContain('说说你希望 Trylo 怎样与你合作');
   });
 
+  it.each(['code', 'work'] as const)('shows queued messages as a rail above the composer in %s', conversationKind => {
+    const onSendQueuedNow = vi.fn();
+    const onDeleteQueued = vi.fn();
+    const onResumeQueue = vi.fn();
+    const queuedMessages: NonNullable<InputBarProps['queuedMessages']> = [
+      { id: 'turn-a', text: '先检查失败的测试', attachmentCount: 1 },
+      { id: 'turn-b', text: '再更新说明文档' },
+    ];
+    const { container } = render(<InputBar {...props({
+      conversationKind, running: true, queuedMessages, queuePaused: true,
+      onSendQueuedNow, onDeleteQueued, onResumeQueue,
+    })} />);
+    const rail = screen.getByRole('region', { name: '排队消息' });
+    const form = container.querySelector('form')!;
+    expect(rail.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rail.textContent).toContain('队列已暂停，因为你刚才打断了任务');
+    expect(screen.getByText('先检查失败的测试')).toBeTruthy();
+    expect(screen.queryByText(/条已排队/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '立即发送第 2 条排队消息' }));
+    expect(onSendQueuedNow).toHaveBeenCalledWith('turn-b');
+    fireEvent.click(screen.getByRole('button', { name: '删除第 1 条排队消息' }));
+    expect(onDeleteQueued).toHaveBeenCalledWith('turn-a');
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+    expect(onResumeQueue).toHaveBeenCalledOnce();
+  });
+
   it('shows the tool-profile chip in Work only (which MCP servers this run sees)', () => {
     const { unmount } = render(
       <InputBar {...props({ conversationKind: 'work', toolProfileId: 'work.cad.v1' })} />,

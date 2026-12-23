@@ -40,17 +40,20 @@
 @import './styles/components/file-peek.css';
 @import './styles/components/preview.css';
 @import './styles/components/word-media.css';
+@import './styles/components/video-cut.css';
 @import './styles/components/disclosure.css';
 @import './styles/components/tool-card.css';
 @import './styles/components/file-change-card.css';
 @import './styles/components/tool-summary.css';
 @import './styles/components/mode-popover.css';
 @import './styles/components/model-selector.css';
+@import './styles/components/composer-model-options.css';
 @import './styles/components/context-window-fields.css';
 @import './styles/components/thinking-card.css';
 @import './styles/components/code-reasoning-transcript.css';
 @import './styles/components/reasoning-side-panel.css';
 @import './styles/components/compaction-card.css';
+@import './styles/components/command-receipt.css';
 @import './styles/components/turn-divider.css';
 @import './styles/components/context-ring.css';
 @import './styles/components/attachment-list.css';
@@ -96,6 +99,14 @@
 @import './styles/components/provider-setup-notice.css';
 @import './styles/components/event-flow.css';
 @import './styles/components/tool-preview.css';
+@import './styles/components/physical-simulation.css';
+@import './styles/components/physical-fields.css';
+@import './styles/components/physical-scene.css';
+@import './styles/components/physical-report.css';
+@import './styles/components/physical-chat.css';
+@import './styles/components/physical-arm.css';
+@import './styles/components/physical-signals.css';
+@import './styles/components/physical-chain.css';
 @import './styles/components/browser-tool-sidebar.css';
 @import './styles/components/browser-activity.css';
 @import './styles/components/browser-control.css';
@@ -106,3 +117,9 @@
 @import './styles/components/command-palette.css';
 @import './styles/components/caret-suggestions.css';
 @import './styles/components/partial-text-transition.css';
+@import './styles/components/embodiment-studio.css';
+
+/* WP-38: final, panel-scoped polish layer for the synthesized-body side panel.
+   Keep this as the last import so it can adjust density without reordering
+   any existing sheet. */
+@import './styles/components/physical-chain-polish.css';

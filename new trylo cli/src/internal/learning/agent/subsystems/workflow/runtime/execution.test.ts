@@ -121,6 +121,40 @@ test("actual artifact references may vary while checker and recovery contracts s
   assert.equal(run.trace().outcome, "failure");
 });
 
+test("an unresolvable passed output is rejected before consuming the current checker receipt", async () => {
+  const digest = "a".repeat(64);
+  const run = createWorkflowExecution({ artifact, versionId: "wfl_paths", traceId: "trace",
+    outputDigest: path => path === "new-clean.csv" ? digest : undefined });
+  const signal = new AbortController().signal;
+  checked(run, "passed", "node check-clean.mjs");
+
+  const faulty = await run.tools.execute({ name: "workflow_record_step", toolCallId: "prose", arguments: {
+    nodeId: "prepare", input: "source.csv=[original]", output: "clean.csv validated and exited zero",
+  } }, signal);
+
+  assert.equal(faulty.outcome, "error");
+  if (faulty.outcome === "error") {
+    assert.equal(faulty.code, "workflow_output_unobserved");
+    assert.match(faulty.message, /workspace file path/);
+  }
+  assert.equal(run.trace().steps.length, 0);
+  const corrected = await run.tools.execute({ name: "workflow_record_step", toolCallId: "path", arguments: {
+    nodeId: "prepare", input: "new-source.csv", output: "new-clean.csv",
+  } }, signal);
+
+  assert.equal(corrected.outcome, "result");
+  assert.equal(run.trace().steps[0]?.outputDigest, digest);
+  assert.match(run.trace().steps[0]?.evidenceRefs[0] ?? "", /tool:passed$/);
+
+  checked(run, "failed", "node check-report.mjs", false);
+  const failed = await run.tools.execute({ name: "workflow_record_step", toolCallId: "failed-step", arguments: {
+    nodeId: "publish", input: "new-clean.csv", output: "unproduced-report.json", recoveryTo: "prepare",
+  } }, signal);
+
+  assert.equal(failed.outcome, "result", "a failed check remains recordable when no output was produced");
+  assert.equal(run.trace().steps[1]?.status, "failed");
+});
+
 test("intervening tool activity invalidates completed and in-flight checks before recording", async () => {
   for (const name of ["write_file", "read_file"]) {
     const run = scenario();

@@ -1,8 +1,8 @@
 import { contentHashOf } from "../../../../control/hash.js";
-import { centralLearningRemaining, type CentralLearningWorkResult } from "../../../../control/coordination-contract.js";
+import { centralLearningRemaining, type CentralLearningFinishResult } from "../../../../control/coordination-contract.js";
 import { coordinationForJob } from "../../../../control/coordination-state.js";
 import { learningIssueOwner } from "../../../../control/learning-issue-owner.js";
-import { isCentralLearningWorkResult } from "../../../../control/coordination-parse.js";
+import { isCentralLearningFinishResult } from "../../../../control/coordination-parse.js";
 import { skillCentralFunding } from "./funding.js";
 import type { SkillBoardAccess } from "./board.js";
 import type { SkillCentralWorker, SkillCoordinationOptions, SkillDispatchResult } from "./contracts.js";
@@ -12,7 +12,7 @@ import { recordSkillReviewOutcome } from "./review-outcome.js";
 
 type Work = { readonly signal: AbortSignal; readonly worker: SkillCentralWorker;
   /** Exact managed dispatch must not select a replacement grant for the same issue. */
-  readonly expectedGrantId?: string; readonly expectedIssueRevision?: number };
+  readonly expectedGrantId?: string; readonly expectedIssueRevision?: number; readonly expectedJobAttempt?: number };
 
 const failure = (reason: string) => ({ ok: false as const, reason });
 
@@ -40,7 +40,8 @@ export function createSkillDispatcher(options: SkillCoordinationOptions, board: 
 
     if (input.expectedGrantId !== undefined && (current.grant.grantId !== input.expectedGrantId
       || issue.grantId !== input.expectedGrantId || current.grant.focusRevision !== current.issue.decision.revision)
-      || input.expectedIssueRevision !== undefined && issue.revision !== input.expectedIssueRevision) {
+      || input.expectedIssueRevision !== undefined && issue.revision !== input.expectedIssueRevision
+      || input.expectedJobAttempt !== undefined && job.attempt !== input.expectedJobAttempt) {
       return failure("hermes_managed_binding_stale");
     }
 
@@ -71,7 +72,7 @@ export function createSkillDispatcher(options: SkillCoordinationOptions, board: 
     running.set(job.jobId, issue.issueId);
 
     try {
-      let result: CentralLearningWorkResult;
+      let result: CentralLearningFinishResult;
 
       if (input.signal.aborted || !board.enabled()) result = { kind: "cancelled", reason: "learning_aborted" };
       else {
@@ -80,7 +81,7 @@ export function createSkillDispatcher(options: SkillCoordinationOptions, board: 
           signal: input.signal }); }
         catch (error) { result = { kind: "failed", reason: skillFailureCode(error, "skill_learning_worker_failed") }; }
 
-        if (!isCentralLearningWorkResult(result)) result = { kind: "failed", reason: "invalid_learning_work_result" };
+        if (!isCentralLearningFinishResult(result)) result = { kind: "failed", reason: "invalid_learning_work_result" };
 
         if (input.signal.aborted || !board.enabled()) {
           const pendingRefs = "resultRefs" in result ? result.resultRefs?.filter(ref => ref.startsWith("hermes-pending:skills:")) : undefined;
@@ -90,15 +91,20 @@ export function createSkillDispatcher(options: SkillCoordinationOptions, board: 
         }
       }
 
-      const recorded = await recordSkillReviewOutcome(options, { jobId: funded.job.jobId, grantId: funded.grant.grantId, claimId, result });
-      if (!recorded.ok) return recorded;
+      // The Board accepts a Skill yield only when the grant has no reservations.
+      // There is no returned semantic result to retain for an unsent review.
+      if (result.kind !== "yielded") {
+        const recorded = await recordSkillReviewOutcome(options, { jobId: funded.job.jobId, grantId: funded.grant.grantId, claimId, result });
+        if (!recorded.ok) return recorded;
+      }
 
       const finished = await board.send({ kind: "finish", jobId: funded.job.jobId, claimId, result }, result.kind === "cancelled" || !board.enabled());
       if (!finished.ok) return finished;
 
       const grant = finished.state.centralLearningGrants?.find(item => item.grantId === funded.grant.grantId);
 
-      return { ok: true, status: result.kind, issueId: funded.issue.issueId, jobId: funded.job.jobId, grantId: funded.grant.grantId,
+      return { ok: true, status: result.kind === "yielded" ? "idle" : result.kind, issueId: funded.issue.issueId,
+        jobId: funded.job.jobId, grantId: funded.grant.grantId,
         result, ...(grant === undefined ? {} : { remaining: centralLearningRemaining(grant) }) };
     } finally {
       running.delete(job.jobId);

@@ -26,7 +26,9 @@ export type SkillOpportunity = {
   readonly workspaceId: string;
   readonly collection: "enabled" | "disabled";
   readonly experiences: readonly SkillExperience[];
-  /** Runtime changes this only when new independent trial evidence becomes available. */
+  /** Runtime changes this only when new independent trial evidence becomes available.
+   * For a first demonstration with no failures this must identify the actual
+   * execution baseline used by the independent comparison. Omission keeps legacy intake. */
   readonly trialRevision?: string;
 };
 
@@ -92,4 +94,6 @@ export type SkillCandidate = {
   readonly draft: SkillDraft;
   readonly versionId: string;
   readonly baselineVersionId?: string;
+  /** A separately observed baseline, never a parent asset or synthetic failure. */
+  readonly firstComparisonRef?: string;
 };

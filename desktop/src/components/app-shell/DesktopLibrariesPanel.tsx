@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { UserRound, Wrench } from 'lucide-react'
-import { ToolLibraryPanel } from '../tool-library/ToolLibraryPanel'
+import { ToolLibraryPanel, type ToolLibraryView } from '../tool-library/ToolLibraryPanel'
 import { ExpertLibraryPanel } from '../../experts'
+import { isExpertLibrarySnapshotFresh, readExpertLibrarySnapshot } from '../../experts/client'
 import type { DesktopCollaborationResources } from '../../collaboration-learning/desktop-resources'
 import { ApprovalCard } from '../chat/ApprovalCard'
 import type { ChatMessage } from '../chat/types'
@@ -9,27 +10,41 @@ import './desktop-libraries.css'
 import { LibraryProcessRecovery } from './LibraryProcessRecovery'
 
 export type LibraryRequestFocus = { readonly owner: 'tool' | 'expert'; readonly requestId: string }
+export type ExpertUseRequest = { readonly expertId: string; readonly displayName: string }
 
 /** Surrounds the libraries' original views; all mutations remain in their own clients and UI. */
 export function DesktopLibrariesPanel({
   resources,
   focus,
   initialOwner,
+  initialToolView,
   approvals = [],
   onRespondApproval,
   onRequestTemporaryExpert,
+  onUseExpert,
 }: {
   readonly resources?: DesktopCollaborationResources
   readonly focus?: LibraryRequestFocus
   readonly initialOwner?: 'tool' | 'expert'
+  readonly initialToolView?: ToolLibraryView
   readonly approvals?: readonly ChatMessage[]
   readonly onRespondApproval?: (id: string, allow: boolean) => void
   readonly onRequestTemporaryExpert?: () => void
+  readonly onUseExpert?: (expert: ExpertUseRequest) => void
 }) {
   const [owner, setOwner] = useState<'tool' | 'expert'>(focus?.owner ?? initialOwner ?? 'tool')
   useEffect(() => {
     setOwner(focus?.owner ?? initialOwner ?? 'tool')
-  }, [focus?.owner, focus?.requestId, initialOwner])
+  }, [focus?.owner, focus?.requestId, initialOwner, initialToolView])
+  // Warm the expert catalog while another library page is visible; entering the tab then paints from cache.
+  useEffect(() => {
+    if (resources === undefined || owner === 'expert') return
+    if (isExpertLibrarySnapshotFresh(readExpertLibrarySnapshot(resources.experts))) return
+    const controller = new AbortController()
+    void resources.experts.query('', controller.signal).catch(() => {})
+    void resources.experts.requests(controller.signal).catch(() => {})
+    return () => controller.abort()
+  }, [resources, owner])
   return (
     <div className="desktop-libraries">
       {resources?.libraryRecovery && <LibraryProcessRecovery port={resources.libraryRecovery} />}
@@ -84,6 +99,7 @@ export function DesktopLibrariesPanel({
           context={{ memberId: 'personal_agent', scope: resources.scope }}
           runtime={resources.runtime}
           initialRequestId={focus?.owner === 'tool' ? focus.requestId : undefined}
+          initialView={focus?.owner === 'tool' ? 'catalog' : initialToolView}
         />
       ) : (
         <>
@@ -100,6 +116,15 @@ export function DesktopLibrariesPanel({
             key={`${resources.scope}:expert`}
             client={resources.experts}
             initialRequestId={focus?.owner === 'expert' ? focus.requestId : undefined}
+            {...(onUseExpert
+              ? {
+                  onUseExpert: (expert) =>
+                    onUseExpert({
+                      expertId: expert.expertId,
+                      displayName: expert.configuration.displayName,
+                    }),
+                }
+              : {})}
           />
           <details className="desktop-libraries__temporary-help">
             <summary>临时专家与团队使用</summary>

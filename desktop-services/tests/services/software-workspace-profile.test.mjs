@@ -1,3 +1,4 @@
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -7,7 +8,7 @@ import { SOFTWARE_NAMES } from '../../src/tooling/software-workspace-contract.mj
 import { createToolCatalog } from '../../src/tooling/tool-catalog.mjs';
 
 test('Code/Work mount the same built-in tools automatically; explicit disable removes them', async () => {
-  const root = temporaryPath('software-workspace-profile');
+  const root = (process.env.TRYLO_TEST_SCRATCH ? path.join(process.env.TRYLO_TEST_SCRATCH, 'software-workspace-profile') : temporaryPath('software-workspace-profile'));
   await mkdir(root, { recursive: true });
   let configured = 0;
   const service = createToolProfileService({ storageRoot: root, hostEntrypoint: 'host.mjs',
@@ -29,7 +30,7 @@ test('Code/Work mount the same built-in tools automatically; explicit disable re
 });
 
 test('CAD API definitions keep their schemas and approval identity while their process placement changes', async () => {
-  const root = temporaryPath('software-cad-profile');
+  const root = (process.env.TRYLO_TEST_SCRATCH ? path.join(process.env.TRYLO_TEST_SCRATCH, 'software-cad-profile') : temporaryPath('software-cad-profile'));
   await mkdir(root, { recursive: true });
   const definitions = [];
   const service = createToolProfileService({ storageRoot: root, hostEntrypoint: 'host.mjs', catalog: createToolCatalog(),

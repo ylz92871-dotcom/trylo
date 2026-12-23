@@ -49,7 +49,7 @@ export async function prepareCentralCandidates(options: {
     | { readonly status: "blocked"; readonly reason: string; readonly sourceRefs: readonly string[] }>;
 }, signal: AbortSignal) {
   const prepared: PreparedCentralCandidate[] = [];
-  const unavailable: { issueId: string; reason: string; sourceRefs: readonly string[] }[] = [];
+  const unavailable: { issueId: string; reason: string; sourceRefs: readonly string[]; publicDetail?: string }[] = [];
 
   for (const port of options.ports) {
     if (signal.aborted) break;
@@ -88,7 +88,8 @@ export async function prepareCentralCandidates(options: {
 
       const stage = await port.prepare({ issueId: issue.issueId, authorizedAllowance: envelope }, signal);
       if (stage.status !== "ready") {
-        unavailable.push({ issueId: issue.issueId, reason: stage.reason, sourceRefs: stage.sourceRefs });
+        unavailable.push({ issueId: issue.issueId, reason: stage.reason, sourceRefs: stage.sourceRefs,
+          ...(stage.publicDetail === undefined ? {} : { publicDetail: stage.publicDetail }) });
         continue;
       }
 

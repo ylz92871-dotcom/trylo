@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { useCallback } from 'react';
 import { Users } from 'lucide-react';
+import { TEAM_ROLE_DISPLAY_NAME } from '../team-profile-types';
 
 export interface IdleTemplateRow {
   readonly id: string;
@@ -27,11 +28,12 @@ export interface TeamIdleProps {
   readonly lastPrompt?: string;
 }
 
+const { person, architect, worker, reviewer, verifier } = TEAM_ROLE_DISPLAY_NAME;
 const DEFAULT_TEMPLATE_ROWS: readonly IdleTemplateRow[] = [
-  { id: 'small-change', title: '实现小改动', roster: '代表你 · 动手 · 审查' },
-  { id: 'architecture', title: '架构改动', roster: '代表你 · 架构 · 动手 · 审查 · 验收' },
-  { id: 'verify-only', title: '交付验收', roster: '代表你 · 动手 · 验收' },
-  { id: 'review-only', title: '只审不写', roster: '代表你 · 审查' },
+  { id: 'small-change', title: '实现小改动', roster: [person, worker, reviewer].join(' · ') },
+  { id: 'architecture', title: '架构改动', roster: [person, architect, worker, reviewer, verifier].join(' · ') },
+  { id: 'verify-only', title: '交付验收', roster: [person, worker, verifier].join(' · ') },
+  { id: 'review-only', title: '只审不写', roster: [person, reviewer].join(' · ') },
 ];
 
 /**

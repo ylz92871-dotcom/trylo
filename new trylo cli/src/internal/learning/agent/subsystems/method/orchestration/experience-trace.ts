@@ -3,7 +3,23 @@ import { canonicalCardJson } from "../domain/contracts.js";
 import { executionAdoptionFor, isMethodExecutionSpan, MAX_TRACE_TOOLS } from "../domain/execution-trace.js";
 import { METHOD_CONTEXT_TOOL, type ExperienceContext } from "../experience-port.js";
 import type { MethodBeatReport } from "../port.js";
-import type { ExperienceRuntimeOptions } from "./experience-runtime.js";
+import type { ExperienceRuntimeOptions, ExperienceView } from "./experience-runtime.js";
+import type { MethodExecutionTrace } from "../domain/execution-trace.js";
+
+/** Preparation or a failed read can come before the first useful read.
+ * Keep that evidence once per bound opportunity, not every successful beat. */
+function firstDeclaredSuccess(view: ExperienceView, versionId: string, scopeId: string, context: ExperienceContext,
+  traces: readonly MethodExecutionTrace[], succeeded: readonly string[]): boolean {
+  const tools = view.variants.find(item => item.versionId === versionId)?.card.appliesWhen.tools;
+  if (!tools?.length || !succeeded.slice(0, MAX_TRACE_TOOLS).some(name => tools.includes(name))) return false;
+
+  return !traces.some(trace => {
+    if (trace.scopeId !== scopeId || trace.opportunityId !== context.opportunityId ||
+      !trace.succeededTools.some(name => tools.includes(name))) return false;
+    const prior = view.fieldings?.find(item => item.exposureId === trace.exposureId);
+    return prior?.binding !== undefined && canonicalCardJson(prior.binding.context) === canonicalCardJson(context);
+  });
+}
 
 /** The planning exposure freezes context before this beat's tool calls. A
  * context/adopt call inside the beat cannot retrospectively claim its tools. */
@@ -36,12 +52,13 @@ export async function recordExecutionTrace(options: ExperienceRuntimeOptions, re
       !settled.selections.some(item => item.versionId === fielding.versionId && item.scopeId === fielding.scope &&
         item.compilationId === binding.compilationId)) continue;
 
-    const traces = view.facts.filter(item => item.kind === "execution" && item.versionId === fielding.versionId &&
-      item.trace.taskId === report.turnId && item.trace.compilationId === binding.compilationId);
+    const traces = view.facts.flatMap(item => item.kind === "execution" && item.versionId === fielding.versionId &&
+      item.trace.taskId === report.turnId && item.trace.compilationId === binding.compilationId ? [item.trace] : []);
 
     // A few settled episodes contextualize learning; tracing every successful
     // tool beat would consume the structural fact budget without new evidence.
-    if (traces.length >= 4 || failed.length === 0 && traces.length > 0) continue;
+    if (traces.length >= 4 || failed.length === 0 && traces.length > 0 &&
+      !firstDeclaredSuccess(view, fielding.versionId, fielding.scope, binding.context, traces, succeeded)) continue;
 
     if (executionAdoptionFor(view.facts, fielding, view.sequence + 1) === undefined) continue;
 

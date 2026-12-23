@@ -43,6 +43,7 @@ async function recover(events: readonly ProviderEvent[]) {
   assertPaired(requests[1]!.messages);
   assert.ok(requests[1]!.messages.some(message=>message.content.includes("invalid_arguments")));
   assert.equal(result.envelopes.some(event=>event.kind==="approval_request"),false);
+  assert.equal(result.envelopes.some(event=>event.kind==="error"&&event.payload.code==="illegal_transition"),false);
 
   return {result,requests,executed};
 }
@@ -55,7 +56,7 @@ test("custom provider error wording retains the canonical invalid-argument failu
   assert.deepEqual(executed,[]);
 });
 
-test("invalid adapter calls retain paired, explicitly redacted history without executing any replacement arguments",async()=>{
+test("invalid adapter calls retain paired history without executing any replacement arguments",async()=>{
   const {result,requests,executed}=await recover([BAD,FINISH]);
 
   assert.deepEqual(executed,[]);
@@ -63,13 +64,26 @@ test("invalid adapter calls retain paired, explicitly redacted history without e
   const notice=requests[1]!.messages.find(message=>message.toolCalls?.some(call=>call.toolCallId==="bad"));
 
   assert.deepEqual(notice?.toolCalls?.find(call=>call.toolCallId==="bad")?.arguments,{});
-  assert.match(notice?.content??"",/redacted history placeholder only/);
+  // The call is now its own transcript fact, so no synthetic history placeholder is needed.
+  assert.equal(notice?.content,"");
   assert.equal(JSON.stringify(requests).includes("secret malformed payload"),false);
 });
 
 test("a mixed valid and invalid response sends contiguous paired results and a non-executing failure notice",async()=>{
   const {executed}=await recover([BAD,{type:"tool_call",toolCallId:"good",name:"read_file",arguments:{}},FINISH]);
   assert.deepEqual(executed,["good"]);
+});
+
+test("an invalid input can settle after a valid call earlier in the provider response",async()=>{
+  const {result,executed}=await recover([
+    {type:"tool_call",toolCallId:"good",name:"read_file",arguments:{}},
+    {type:"tool_input_start",toolCallId:"bad",name:"write_file"},
+    {type:"tool_input_delta",toolCallId:"bad",argumentsText:"{invalid JSON"},
+    {type:"tool_input_end",toolCallId:"bad"},
+    FINISH,
+  ]);
+  assert.deepEqual(executed,["good"]);
+  assert.equal(result.envelopes.filter(event=>event.kind==="tool_result"&&event.payload.toolCallId==="bad").length,1);
 });
 
 test("a malformed fragment call followed by the adapter's invalid event settles once",async()=>{

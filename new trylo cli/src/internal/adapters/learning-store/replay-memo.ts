@@ -1,5 +1,5 @@
 import path from "node:path";
-import { reduce } from "../../learning/control/reducer.js";
+import { reduceRecordedCommand } from "../../learning/control/reducer.js";
 import type { BoardState } from "../../learning/control/state.js";
 import { decodeLogSuffix } from "./codec.js";
 import type { ReplayWatermark, SnapshotBinding } from "./replay-checkpoint.js";
@@ -66,7 +66,7 @@ export class BoardReplayMemo {
     let state = structuredClone(entry.state);
 
     for (const record of parsed.records) {
-      const result = reduce(state, record.command);
+      const result = reduceRecordedCommand(state, record.command);
       if (!result.ok) {
         this.forget(key);
         return undefined;

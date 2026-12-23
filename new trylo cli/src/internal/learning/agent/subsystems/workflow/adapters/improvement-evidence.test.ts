@@ -239,3 +239,80 @@ test("an ambiguous repeated issuance cannot reuse a consumed transcript proposal
   assert.ok(projected.ok);
   assert.equal(projected.value.receipts.length, 0);
 });
+
+test("long executions retain issued and settled receipts plus repeat, recovery and unchanged-read observations", () => {
+  const records: SessionRecord[] = [];
+  const run = (id: string, name: string, args: JsonObject, exitCode: number) => {
+    records.push(issued(records.length + 1, "trace", id, name, args));
+    records.push(envelope(records.length + 1, "trace", "tool_result",
+      { toolCallId: id, status: "succeeded", value: { exitCode }, output: exitCode === 0 ? "ok" : "missing manifest" }));
+  };
+
+  run("first", "run_shell", { command: "node verify.cjs" }, 3);
+  run("retry", "run_shell", { command: "node verify.cjs" }, 3);
+  run("repair", "run_shell", { command: "node rebuild.cjs" }, 0);
+  run("verify", "run_shell", { command: "node verify.cjs" }, 0);
+  run("inspect", "read_file", { path: "a.ts" }, 0);
+  run("duplicate", "read_file", { path: "a.ts" }, 0);
+  for (let i = 0; i < 30; i++) run("later-" + i, "read_file", { path: "b" + i }, 0);
+
+  const projected = projectWorkflowImprovementEvidence(records, sessionId);
+  assert.ok(projected.ok);
+  assert.equal(projected.value.receipts.length, 36);
+  assert.equal(Reflect.get(projected.value.receipts[0]!, "issuedSequence"), 1);
+  assert.equal(projected.value.evidence.length, 24);
+  const summary = (id: string) => projected.value.evidence.find(item => item.ref.endsWith("/tool:" + id))?.summary ?? "";
+  assert.match(summary("retry"), /repeated_failure.*first/);
+  assert.match(summary("verify"), /success_after_failure.*retry/);
+  assert.match(summary("duplicate"), /same_read_result.*inspect/);
+  assert.match(summary("later-29"), /b29/);
+  assert.ok(summary("first") && summary("repair") && summary("inspect"));
+});
+
+test("out-of-order parallel results and unknown outcomes cannot establish a serial retry", () => {
+  const projected = projectWorkflowImprovementEvidence([
+    issued(1, "trace", "left"), issued(2, "trace", "right"),
+    envelope(3, "trace", "tool_result", { toolCallId: "right", status: "failed" }),
+    envelope(4, "trace", "tool_result", { toolCallId: "left", status: "failed" }),
+    issued(5, "trace", "unknown"),
+    envelope(6, "trace", "tool_result", { toolCallId: "unknown", status: "unknown" }),
+    issued(7, "trace", "later"),
+    envelope(8, "trace", "tool_result", { toolCallId: "later", status: "succeeded", value: { exitCode: 0 } }),
+  ], sessionId);
+  assert.ok(projected.ok);
+  assert.doesNotMatch(JSON.stringify(projected.value.evidence), /repeated_failure|success_after_failure/);
+  assert.deepEqual(projected.value.receipts.map(item => Reflect.get(item, "issuedSequence")), [2, 1, 5, 7]);
+});
+
+test("reprojected positions preserve the original journal fact on revision without accepting changed results", async () => {
+  const { searchImprovementFixture } = await import("../testing/improvement-fixtures.js");
+  const { buildWorkflowImprovement } = await import("../improvement/build.js");
+  const fixture = searchImprovementFixture();
+  const current = projectWorkflowImprovementEvidence([
+    issued(1, "source", "first", "search", { query: "module" }),
+    envelope(2, "source", "tool_result", { toolCallId: "first", status: "succeeded", output: "match" }),
+  ], sessionId);
+  assert.ok(current.ok);
+  const observed = current.value.evidence[0]!;
+  const original = { ...observed, summary: "search module; callOutcome=succeeded; checkStatus=unknown; resultExcerpt=match" };
+  const history = buildWorkflowImprovement({ ...fixture, opportunity: { ...fixture.opportunity,
+    evidenceRefs: [...fixture.opportunity.evidenceRefs, observed.ref] }, evidence: [...fixture.evidence, original] });
+  assert.ok(history.ok);
+  const build = (summary: string) => buildWorkflowImprovement({ ...fixture, evidence: [...fixture.evidence, { ...observed, summary }],
+    opportunity: { ...fixture.opportunity, evidenceRefs: [...fixture.opportunity.evidenceRefs, observed.ref] },
+    history: [{ versionId: "legacy", artifact: history.value }] });
+  const upgraded = build(observed.summary);
+  assert.ok(upgraded.ok);
+  assert.deepEqual(upgraded.value.evidence.find(item => item.ref === original.ref), { ...original, sourceVersionId: "legacy" });
+  assert.equal(build(observed.summary.replace("resultExcerpt=match", "resultExcerpt=wrong")).ok, false);
+});
+
+test("identical truncated nested results are not proof that whole reads repeated", () => {
+  const records = ["first", "second"].flatMap((id, i) => [
+    issued(2*i+1, "search", id, "search", { query: "module" }),
+    envelope(2*i+2, "search", "tool_result", { toolCallId: id, status: "succeeded", output: "same prefix", value: { truncated: true } }),
+  ]);
+  const result = projectWorkflowImprovementEvidence(records, sessionId);
+  assert.ok(result.ok);
+  assert.doesNotMatch(JSON.stringify(result.value.evidence), /same_read_result/);
+});

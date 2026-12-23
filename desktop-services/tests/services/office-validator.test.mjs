@@ -21,7 +21,9 @@ import { after, before, describe, it } from 'node:test';
 import {
   createOfficeValidator,
   readZipEntryNames,
+  runBounded,
 } from '../../src/tooling/office-validator.mjs';
+import { officeCliChildEnv } from '../../src/tooling/officecli-env.mjs';
 import { createToolingServices } from '../../src/tooling/index.mjs';
 
 // ── minimal OOXML / PDF builders ────────────────────────────────────
@@ -111,10 +113,10 @@ function xlsxEntries(sheets = 1) {
   return entries;
 }
 
-function pptxEntries(slides = 1) {
+function pptxEntries(slides = 1, mainPart = 'ppt/presentation.xml') {
   const entries = [
     { name: '[Content_Types].xml', content: CONTENT_TYPES },
-    { name: 'ppt/presentation.xml', content: '<p:presentation/>' },
+    { name: mainPart, content: '<p:presentation/>' },
   ];
   for (let i = 1; i <= slides; i += 1) {
     entries.push({ name: `ppt/slides/slide${i}.xml`, content: '<p:sld/>' });
@@ -394,6 +396,12 @@ describe('office validator — deterministic checks (§11 steps 1 and 5)', () =>
     assert.match(findCheck(result, 'structure').detail, /2 张幻灯片/);
   });
 
+  it('an interactive PowerPoint show uses the presentation checks', async () => {
+    const result = await validateOneFile('.trylo/out/review.ppsx', buildZip(pptxEntries(2, 'ppt/presentation2.xml')));
+    assert.equal(findCheck(result, 'container-match').status, 'passed');
+    assert.match(findCheck(result, 'structure').detail, /2 张幻灯片/);
+  });
+
   it('a PDF without the %PDF- header fails', async () => {
     const result = await validateOneFile('.trylo/out/broken.pdf', Buffer.from('not a pdf at all'));
     assert.equal(result.status, 'failed');
@@ -669,5 +677,13 @@ describe('tooling service surface — Office validation methods (PR-5)', () => {
     assert.equal(typeof caps.officecli.reasonCode, 'string');
     assert.equal(caps.officecli.available, false);
     tooling.dispose();
+  });
+
+  it('runBounded forwards an explicit child environment (OfficeCLI self-update guards)', async () => {
+    const out = await runBounded(process.execPath, ['-e',
+      'console.log(process.env.OFFICECLI_SKIP_UPDATE + "/" + process.env.OFFICECLI_NO_AUTO_INSTALL)',
+    ], 5000, { env: officeCliChildEnv() });
+    assert.equal(out.code, 0, JSON.stringify(out));
+    assert.equal(out.stdout.trim(), '1/1');
   });
 });

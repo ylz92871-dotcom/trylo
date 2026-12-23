@@ -53,7 +53,7 @@ test("normal user material chunks by transport cost before the 32k text limit an
       const page = await stages.readMaterial({ stageRef: begin.stageRef, evidenceRef: rawRef,
         start: text.length - tail.length, maximumChars: 256 }, signal);
 
-      assert.ok(page.ok, JSON.stringify(page));
+      assert.ok(page.ok && page.record, JSON.stringify(page));
       assert.equal(page.record.text, tail);
       assert.ok("source" in page);
       assert.equal(page.source.sourceHash, contentHashOf(text));

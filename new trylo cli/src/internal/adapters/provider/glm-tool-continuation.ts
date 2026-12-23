@@ -195,7 +195,8 @@ function stateOf(capture: Capture): NativeCheckpointState | undefined {
  * cache alone: "the provider never sent native fields" and "we lost them" are
  * different answers, and only the second one is a degradation.
  */
-export function createChatToolContinuation(endpoint: string, configuredModel: string, inherited: ReadonlyArray<NativeCheckpointState> = []) {
+export function createChatToolContinuation(endpoint: string, configuredModel: string, inherited: ReadonlyArray<NativeCheckpointState> = [], preserveNativeReasoning?: true) {
+  const bindingFor = (model: string) => chatContinuationBinding(endpoint, model, preserveNativeReasoning);
   let activeScope: string | undefined;
   // Inherited cache states begin with this exact model; request overrides may replace them.
   let cacheModel = configuredModel;
@@ -228,7 +229,7 @@ export function createChatToolContinuation(endpoint: string, configuredModel: st
   function previewRequest(request: ProviderRequest) {
     const model = request.model || configuredModel;
     const scope = request.continuationScope === undefined ? undefined : JSON.stringify([request.continuationScope, model]);
-    const binding = chatContinuationBinding(endpoint, model), origins = new Map<ProviderMessage, Origin>();
+    const binding = bindingFor(model), origins = new Map<ProviderMessage, Origin>();
     const identity = { model, scope, binding };
 
     if (scope === undefined || binding === undefined
@@ -263,7 +264,7 @@ export function createChatToolContinuation(endpoint: string, configuredModel: st
     return { ...identity, origins, diagnostic: diagnosticOf(scope, counts, affected) };
   }
 
-  const binding = chatContinuationBinding(endpoint, configuredModel);
+  const binding = bindingFor(configuredModel);
   const persistence: ProviderContinuationPort | undefined = binding === undefined ? undefined : {
     bindCanonicalResponse(input) {
       if (checkpoint === undefined || input.scope !== captureScope || input.scope !== checkpoint.scope || input.message.role !== "assistant") return;
@@ -330,7 +331,7 @@ export function createChatToolContinuation(endpoint: string, configuredModel: st
 
       captureScope = request.continuationScope;
       const scope = request.continuationScope === undefined ? undefined : JSON.stringify([request.continuationScope, model]);
-      const requestBinding = chatContinuationBinding(endpoint, model);
+      const requestBinding = bindingFor(model);
       if (scope === undefined || requestBinding === undefined) return undefined;
 
       // Auxiliary model-summary calls are unscoped; they must not evict the

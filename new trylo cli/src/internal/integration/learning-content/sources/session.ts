@@ -18,6 +18,8 @@ export type { SessionContentAddress } from "./session-address.js";
 export type { SessionContentInput, SessionContentRead, SessionContentCoverage, SessionContentSource, SessionContentPage, SessionMaterialCatalog } from "./session-contract.js";
 
 type Snapshot = { readonly view: SessionRecordView; readonly locators: readonly SessionContentLocator[] };
+type SourceAssociation = { readonly ref: string; readonly sessionId: string;
+  readonly locators: readonly Omit<SessionContentLocator, "publicText">[]; readonly omittedLocators?: number };
 
 /** Capture real journal prefixes once; focus lookup recovers the original turn instead of its latest summary. */
 export async function readSessionContent(input: SessionContentInput, signal: AbortSignal): Promise<SessionContentRead> {
@@ -159,7 +161,7 @@ export async function readSessionContent(input: SessionContentInput, signal: Abo
 
       try {
         const batches: ContentMaterialBatch[] = [], aliases: { readonly ref: string; readonly recordRefs: readonly string[] }[] = [];
-        const association: { readonly ref: string; readonly sessionId: string; readonly locators: readonly SessionContentLocator[] }[] = [];
+        const association: SourceAssociation[] = [];
 
         for (const ref of query.sourceRefs) {
           if (decoded.requiredIndex?.batch.records.some(record => record.ref === ref)) {
@@ -202,6 +204,7 @@ export async function readSessionContent(input: SessionContentInput, signal: Abo
           }
 
           const refs = new Set<string>(), targetRefs = new Set<string>(), originalRequirements: string[] = [];
+          const deliveredSequences = new Set<number>();
 
           for (const turnId of new Set(matched.flatMap(row => row.turnId === undefined ? [] : [row.turnId]))) {
             const original = decodeSessionContent(saved.view, { ...input, sessionId, turnId, through: saved.view.records.length - 1,
@@ -216,7 +219,10 @@ export async function readSessionContent(input: SessionContentInput, signal: Abo
 
             for (const locator of matched) for (const record of original.batch.records) {
               if (record.ref === locator.ref || record.ref.startsWith(`${locator.ref}:chunk:`)
-                || record.ref === locator.viewRef || locator.viewRef !== undefined && record.ref.startsWith(`${locator.viewRef}:chunk:`)) targetRefs.add(record.ref);
+                || record.ref === locator.viewRef || locator.viewRef !== undefined && record.ref.startsWith(`${locator.viewRef}:chunk:`)) {
+                targetRefs.add(record.ref);
+                deliveredSequences.add(locator.journalSequence);
+              }
             }
           }
 
@@ -229,7 +235,12 @@ export async function readSessionContent(input: SessionContentInput, signal: Abo
               const targets = exactEvent ? [...targetRefs] : turnAddress ? [...new Set(originalRequirements)] : [...targetRefs];
               if (new Set(matched.map(row => row.turnId)).size <= 1 && targets.length > 0) aliases.push({ ref, recordRefs: targets });
 
-              association.push({ ref, sessionId, locators: matched });
+              // Whole-turn navigation names the coordinates actually supplied in
+              // the bounded packet. The original address still reopens all rows.
+              const delivered = matched.length === 1 ? matched : matched.filter(row => deliveredSequences.has(row.journalSequence));
+              const omittedLocators = matched.length - delivered.length;
+              association.push({ ref, sessionId, locators: delivered.map(({ publicText: _body, ...coordinate }) => coordinate),
+                ...(omittedLocators === 0 ? {} : { omittedLocators }) });
             }
           }
         }

@@ -1,6 +1,7 @@
 import { emptyUsage, mergeUsage, type ProviderEvent, type ProviderPort, type ProviderForkOptions, type ProviderRequest, type ProviderUsage } from "../../../../../ports/provider.js";
 import type { SkillCentralFunding } from "../control/contracts.js";
 import { learningUsageSettlement, type LearningUsageBoundary } from "../../../../control/usage-settlement.js";
+import { CENTRAL_DEFAULT_OUTPUT_TOKENS } from "../../../../central/runtime/generation.js";
 
 type Options = { readonly funding: SkillCentralFunding; readonly newId: () => string;
   /** Explicit selected host generation allowance, independent of lifetime funding. */
@@ -46,9 +47,15 @@ async function* fundedStream(provider: ProviderPort, request: ProviderRequest, s
     usage: learningUsageSettlement(boundary, reported ? { inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens, totalTokens: usage.totalTokens, model: request.model } : undefined) });
 
-  try {
-    if (signal.aborted) throw new SkillFundingError("learning_aborted");
+  if (signal.aborted) {
+    // The reservation completed after cancellation. The provider was never invoked.
+    reported = true;
+    boundary = { kind: "complete" };
+    await settle();
+    throw new SkillFundingError("learning_aborted");
+  }
 
+  try {
     for await (const event of provider.stream({ ...request, maxOutputTokens }, signal)) {
       if (event.type === "usage") {
         if (!validUsage(event.usage)) throw new SkillFundingError("skill_learning_invalid_usage");
@@ -127,7 +134,8 @@ async function reserveSkillCall(provider: ProviderPort, request: ProviderRequest
   // Include tool schemas and prompt directives, which are part of the bill even
   // though they are not plain conversation text. This is admission, not a bill.
   const prompt = JSON.stringify({ messages: request.messages, tools: request.tools,
-    systemPrompt: request.systemPrompt, systemPromptAppend: request.systemPromptAppend, responseSchema: request.responseSchema });
+    systemPrompt: request.systemPrompt, systemPromptAppend: request.systemPromptAppend, responseSchema: request.responseSchema,
+    responseFormat: request.responseFormat });
   const promptLimit = Math.min(current.maxPromptChars ?? current.grant.allowance.maxPromptChars, current.grant.allowance.maxPromptChars);
   const admission = { promptChars: prompt.length, promptLimit, remainingTokens: current.remaining.tokens };
   if (prompt.length > promptLimit) throw new SkillFundingError("skill_learning_prompt_limit", admission);
@@ -136,8 +144,8 @@ async function reserveSkillCall(provider: ProviderPort, request: ProviderRequest
   if (!Number.isSafeInteger(overhead) || overhead < 0) throw new SkillFundingError("skill_learning_invalid_usage");
 
   const inputReserve = new TextEncoder().encode(prompt).length + 512 + overhead;
-  const selectedOutput = options.maxOutputTokens === undefined ? request.maxOutputTokens ?? 4096
-    : Math.min(request.maxOutputTokens ?? options.maxOutputTokens, options.maxOutputTokens);
+  const generationLimit = options.maxOutputTokens ?? CENTRAL_DEFAULT_OUTPUT_TOKENS;
+  const selectedOutput = Math.min(request.maxOutputTokens ?? generationLimit, generationLimit);
   const maxOutputTokens = Math.min(selectedOutput, current.remaining.tokens - inputReserve);
   if (maxOutputTokens < 128 || current.remaining.calls < 1 || current.remaining.steps < 1) {
     throw new SkillFundingError("learning_grant_exhausted", { ...admission, inputReserve, selectedOutput });

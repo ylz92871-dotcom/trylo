@@ -55,6 +55,10 @@ const verifiedLineages = new WeakMap<CentralRuntimeMaterial, string>();
 // selected operation remains the same object throughout this one computation.
 const verifiedOperations = new WeakMap<CentralLearningOperation, string>();
 
+function lineageSourceRefs(proof: Pick<Lineage, "originalOperationId" | "waitRef" | "waitFactRef" | "completedFactRef" | "reservationId">): readonly string[] {
+  return [...new Set([proof.originalOperationId, proof.waitRef, proof.waitFactRef, proof.completedFactRef, proof.reservationId])];
+}
+
 function readLineage(material: CentralRuntimeMaterial): Lineage | undefined {
   if (!isCentralRuntimeMaterial(material) || material.kind !== "feedback") return undefined;
 
@@ -71,10 +75,11 @@ function readLineage(material: CentralRuntimeMaterial): Lineage | undefined {
     || material.ref !== `${CENTRAL_OUTPUT_CAPACITY_INCREASE_FEEDBACK_PREFIX}${contentHashOf(value)}`) return undefined;
 
   // The guard above validates every field; rebuild instead of trusting a persistence cast.
-  return { schemaVersion: 1, role: "authenticated_output_capacity_increase", scope: String(value.scope), budgetId: String(value.budgetId),
+  const lineage: Lineage = { schemaVersion: 1, role: "authenticated_output_capacity_increase", scope: String(value.scope), budgetId: String(value.budgetId),
     originalOperationId: String(value.originalOperationId), operationSignature: String(value.operationSignature), completedFactRef: String(value.completedFactRef),
     originalCompleted: value.originalCompleted, waitRef: String(value.waitRef), waitFactRef: String(value.waitFactRef), originalBlock: value.originalBlock,
     reservationId: String(value.reservationId), originalRequestedOutputTokens: value.originalRequestedOutputTokens, requestedOutputTokens: value.requestedOutputTokens };
+  return canonicalJson(material.sourceRefs) === canonicalJson(lineageSourceRefs(lineage)) ? lineage : undefined;
 }
 
 function blockAddress(ref: string, operationId: string): boolean {
@@ -82,7 +87,8 @@ function blockAddress(ref: string, operationId: string): boolean {
   return ref === base || ref.startsWith(`${base}:`) && /^[a-f0-9]{64}$/.test(ref.slice(base.length + 1));
 }
 
-function readOriginalCapacity(material: CentralRuntimeMaterial, operationId: string, reservationId: string): number | undefined {
+function readOriginalCapacity(material: CentralRuntimeMaterial, completed: CentralCompletedOperation, reservationId: string): number | undefined {
+  const { operationId } = completed.operation;
   const base = `${CENTRAL_RESOURCE_WAIT_PREFIX}${contentHashOf(operationId)}`;
   if (!isCentralRuntimeMaterial(material) || material.kind !== "feedback"
     || material.ref !== base && material.ref !== `${base}:${contentHashOf(material.text)}`
@@ -99,9 +105,10 @@ function readOriginalCapacity(material: CentralRuntimeMaterial, operationId: str
     || body.interpretation !== "explicit_failure_requires_actual_condition_change_not_extra_paid_deliberation"
     || body.operationId !== operationId || !identity(body.configurationRef)
     || !isCentralLearningResources(body.limits) || !isCentralLearningResources(body.available)
-    || body.failureClass !== "transport" && body.failureClass !== "resources"
-    || body.reason !== "central_deliberation_incomplete" || body.reservationId !== reservationId
-    || !isCompleteCentralOutputCapacityRejection(body.outputDiagnostics)
+    || (body.reason === "central_deliberation_tool_invalid" ? completed.resultRefs.length !== 0
+      || body.failureClass !== "contract" && body.failureClass !== "resources"
+      : body.failureClass !== "transport" && body.failureClass !== "resources")
+    || body.reservationId !== reservationId || !isCompleteCentralOutputCapacityRejection(body.outputDiagnostics, body.reason)
     || Object.hasOwn(body, "generationRef") && !identity(body.generationRef)
     || Object.hasOwn(body, "providerConnectionRef") && !identity(body.providerConnectionRef)
     || Object.hasOwn(body, "priorWaitRef") && (typeof body.priorWaitRef !== "string" || !blockAddress(body.priorWaitRef, operationId))) return undefined;
@@ -140,7 +147,7 @@ function proofValid(state: CentralLearningRuntimeState, history: ProofHistory, b
 
   const reservationId = centralDeliberationReservation({ scope: state.scope, budgetId: proof.budgetId, operationId: operation.operationId });
   const accounting = budget.budget.accounting?.find(row => row.reservationId === reservationId);
-  const originalCap = readOriginalCapacity(proof.originalBlock, operation.operationId, reservationId);
+  const originalCap = readOriginalCapacity(proof.originalBlock, original, reservationId);
 
   return originalCap !== undefined && proof.originalRequestedOutputTokens === originalCap && proof.requestedOutputTokens > originalCap
     && (operation.maxOutputTokens === undefined || operation.maxOutputTokens === originalCap)
@@ -192,7 +199,7 @@ export async function readCentralOutputCapacityIncrease(input: CentralOutputCapa
     if (liveBlock !== undefined && canonicalJson(liveBlock) !== canonicalJson(block)) continue;
 
     const reservationId = centralDeliberationReservation({ scope: state.scope, budgetId: budget.budget.budgetId, operationId: head.operationId });
-    const originalCap = readOriginalCapacity(block, head.operationId, reservationId);
+    const originalCap = readOriginalCapacity(block, completed, reservationId);
     if (originalCap === undefined) continue;
 
     const proof: Lineage = { schemaVersion: 1, role: "authenticated_output_capacity_increase", scope: state.scope,
@@ -203,7 +210,7 @@ export async function readCentralOutputCapacityIncrease(input: CentralOutputCapa
 
     const lineageRef = `${CENTRAL_OUTPUT_CAPACITY_INCREASE_FEEDBACK_PREFIX}${contentHashOf(proof)}`;
     const material: CentralRuntimeMaterial = { ref: lineageRef, kind: "feedback", text: canonicalJson(proof),
-      sourceRefs: [...new Set([proof.originalOperationId, proof.waitRef, proof.waitFactRef, proof.completedFactRef, proof.reservationId])] };
+      sourceRefs: lineageSourceRefs(proof) };
     const operation = increaseOperation(proof, lineageRef);
     if (!isCentralRuntimeMaterial(material) || !isCentralLearningOperation(operation)) continue;
 
@@ -226,19 +233,17 @@ export function authenticatedCentralOutputCapacityIncrease(state: CentralLearnin
   const material = state.materials.find(row => row.ref === operation.sourceRefs[2]);
   if (material === undefined || verifiedLineages.get(material) !== material.text) return false;
 
-  const proof = material === undefined ? undefined : readLineage(material);
+  const proof = readLineage(material);
 
   return proof !== undefined && proofValid(state, history, budget, configuration, proof)
-    && canonicalJson(increaseOperation(proof, material!.ref)) === canonicalJson(operation)
-    && canonicalJson(material!.sourceRefs) === canonicalJson([...new Set([proof.originalOperationId, proof.waitRef, proof.waitFactRef,
-      proof.completedFactRef, proof.reservationId])]);
+    && canonicalJson(increaseOperation(proof, material.ref)) === canonicalJson(operation);
 }
 
 /** Packing inherits the original control contracts only after the driver has
  * authenticated these exact original facts. This does not authorize a call or
  * turn the increased operation back into an action correction. */
-export function centralOutputCapacityIncreaseOriginalOperation(request: Pick<CentralDeliberationRequest, "scope" | "budgetId" | "operation">,
-  materials: readonly CentralRuntimeMaterial[]): CentralLearningOperation | undefined {
+export function centralOutputCapacityIncreaseDelivery(request: Pick<CentralDeliberationRequest, "scope" | "budgetId" | "operation">,
+  materials: readonly CentralRuntimeMaterial[]): { readonly originalOperation: CentralLearningOperation; readonly lineageRef: string } | undefined {
   if (!isCentralOutputCapacityIncreaseOperation(request.scope, request.operation)) return;
 
   const material = materials.find(row => row.ref === request.operation.sourceRefs[2]);
@@ -248,5 +253,5 @@ export function centralOutputCapacityIncreaseOriginalOperation(request: Pick<Cen
   if (proof === undefined || proof.scope !== request.scope || proof.budgetId !== request.budgetId
     || canonicalJson(increaseOperation(proof, material.ref)) !== canonicalJson(request.operation)) return;
 
-  return proof.originalCompleted.operation;
+  return { originalOperation: proof.originalCompleted.operation, lineageRef: material.ref };
 }

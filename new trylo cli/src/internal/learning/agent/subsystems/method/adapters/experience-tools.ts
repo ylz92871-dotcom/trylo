@@ -9,7 +9,7 @@ import { boundedContextResult } from "./context-result-budget.js";
 
 export { METHOD_CONTEXT_TOOL };
 
-const SOURCE_TRIAL_RULE = "为检验真实待辨问题，可在context用trial:{versionId,scopeId}请求已注册且任务事实匹配范围的原方法试用；仅限当前机会，随后照常adopt和反馈。不要为刷门槛重复简单任务；不改变默认或权限。";
+const SOURCE_TRIAL_RULE = "匹配的只读研究方法可以作为本次试用建议出现。其他待辨方法可用trial:{versionId,scopeId}显式试用；范围须匹配，仍按实际采用和结果反馈。";
 
 const BINDING: ToolBinding = {
   name: METHOD_CONTEXT_TOOL,
@@ -81,6 +81,7 @@ async function perform(options: { readonly runtime: ExperienceRuntimePort; reado
     // The compact text is injected once at the next planning request. Repeating it in the tool result doubles context cost.
     return { status: "context_ready", selected: selected.map(item => ({ versionId: item.versionId, scopeId: item.scopeId,
       compilationId: item.compilationId, stable: item.stable,
+      ...(item.proactiveReadTrial === true ? { proactiveReadTrial: true } : {}),
       ...(item.adoptionWindowClosed ? { adoptionWindowClosed: true } : {}) })),
       next: nextContextAction(selected, options.runtime.takeContextConditions?.() ?? [], operation.trial) };
   }

@@ -79,6 +79,10 @@ export function attributeTwoPromptGains(
     );
   }
 
+  if (first.id === second.id) {
+    return domainFailure("insufficient_evidence", "an observation can only count once", ["same_observation"]);
+  }
+
   if (!taskFamiliesComparable(first.taskFamily, second.taskFamily)) {
     return domainFailure(
       "insufficient_attribution",
@@ -102,6 +106,10 @@ export function attributeTwoPromptGains(
       "baseline prompt hashes differ",
       ["baselinePromptHash"],
     );
+  }
+
+  if (first.candidatePromptHash !== second.candidatePromptHash) {
+    return domainFailure("insufficient_attribution", "candidate prompt hashes differ", ["candidatePromptHash"]);
   }
 
   if (!patchesEquivalent(first.candidatePatch, second.candidatePatch)) {

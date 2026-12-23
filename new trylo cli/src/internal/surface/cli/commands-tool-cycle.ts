@@ -7,8 +7,9 @@ import { observeRunCancellation } from "./run-interrupt.js";
 import { parseToolEvolutionRequest } from "../../learning/agent/subsystems/tool/domain/evolution/index.js";
 import { registerToolLearningRecipe, enqueueToolLearningPlan, readToolLearningPipeline, expireToolLearningJob } from "../../learning/agent/subsystems/tool/runtime/index.js";
 import { runToolCycle } from "./tool-cycle-wiring.js";
-import { readToolLearningStatus } from "../../learning/agent/subsystems/tool/runtime/index.js";
-import { notifyCommittedCentralRuntimeForSource } from "./central-runtime-notify.js";
+import { readToolLearningStatus, verifyRetainedToolGeneration } from "../../learning/agent/subsystems/tool/runtime/index.js";
+import { notifyCommittedCentralRuntimeForSource, notifyQueuedToolRequest } from "./central-runtime-notify.js";
+import { toolEvolutionExecution } from "./tool-evolution-execution.js";
 
 export async function handleToolCycle(ctx: CliContext, command: ToolCycleCommand, boardRoot: string) {
   const scope = workspaceIdentity(path.resolve(ctx.cwd));
@@ -72,8 +73,9 @@ export async function handleToolCycle(ctx: CliContext, command: ToolCycleCommand
     const result = await enqueueToolLearningPlan(boardRoot, { type: "tool_learning_plan", schemaVersion: 1, scope: command.scope ?? scope,
       capability: command.capability, createdAt: new Date(ctx.now()).toISOString(), trigger: { runId: ctx.newId("tool-request"),
         proposalKey: "user-requested", action: "user_requested", evidenceRefs: [] } });
-    if (result.ok && (command.scope === undefined || command.scope === scope)) await notifyCommittedCentralRuntimeForSource(ctx,
-      { workspaceRoot: path.resolve(ctx.cwd), reason: "tool_native_plan_queued", sourceRefs: [result.jobId, `plan:${result.jobId}`] });
+    if (result.ok && (command.scope === undefined || command.scope === scope)) {
+      await notifyQueuedToolRequest(ctx, path.resolve(ctx.cwd), result.jobId);
+    }
 
     ctx.stdout(`${JSON.stringify(result)}\n`);
 
@@ -88,6 +90,19 @@ export async function handleToolCycle(ctx: CliContext, command: ToolCycleCommand
   if (cancellation.signal.aborted) cancel();
 
   try {
+    if (command.mode === "manual" && command.jobId !== undefined && (command.scope ?? scope) === scope) {
+      const recovered = await verifyRetainedToolGeneration({ boardRoot, scope, centralScope: path.resolve(ctx.cwd), jobId: command.jobId },
+        () => toolEvolutionExecution(ctx, command.run).verifier, work.signal);
+      if (recovered !== undefined) {
+        const result = recovered.ok ? { ok: true, cancelled: false, results: [
+          { jobId: command.jobId, code: "candidate_pending_review", candidateVersionId: recovered.versionId },
+        ] } : recovered;
+        ctx.stdout(`${JSON.stringify(result)}\n`);
+
+        return recovered.ok ? EXIT_CODES.OK : recovered.code === "cancelled" ? EXIT_CODES.CANCELLED : EXIT_CODES.TEMPORARY;
+      }
+    }
+
     const result = await runToolCycle(ctx, { boardRoot, scope: command.scope ?? scope, run: command.run, mode: command.mode, signal: work.signal,
       ...(command.jobId === undefined ? {} : { jobIds: [command.jobId] }),
       maxJobs: command.maxJobs, ...(command.generationTimeoutMs === undefined ? {} : { generationTimeoutMs: command.generationTimeoutMs }) });

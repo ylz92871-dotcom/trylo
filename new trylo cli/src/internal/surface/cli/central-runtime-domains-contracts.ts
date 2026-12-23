@@ -14,6 +14,7 @@ export type CentralRuntimeDomainsInput = {
   readonly boardRoot: string;
   readonly scope: string;
   readonly workspaceId: string;
+  readonly secrets?: readonly string[];
   /** The source owner's physical identity descriptor grants read-only aliases.
    * Domain actors, grants and dispatch continue to use scope above. */
   readonly compatibleScopes?: readonly string[];

@@ -1,92 +1,73 @@
 import type { TuiTone } from "./state.js";
+import { brand, readableOn, sgrColor, type TerminalTheme } from "./theme-presets.js";
 
-/**
- * The tone-to-escape-sequence table: the one place that knows what colour a
- * kind of line is.
- *
- * Every mature terminal UI this build was measured against keeps this as an
- * indirection rather than scattering `\x1b[` literals through the renderer —
- * codex has `StatusTone`, gemini-cli has `semantic-tokens`, opencode has a
- * `Theme` type with an ANSI fallback, goose has `accent()/success()/danger()`.
- * The reason is always the same: the renderer says *what* a line means, and
- * this table decides *how* it looks, so a terminal that cannot do colour gets
- * a different answer without the renderer knowing.
- *
- * The palette is deliberately the 16-colour ANSI set, not truecolor. A CLI
- * runs on whatever terminal the person already has, including ones that
- * report eight colours, and 16 is the most that survives that. Bright variants
- * are avoided for the same reason: on several terminals "bright" is really
- * "bold", which would make every tool line shout.
- *
- * Nothing here emits a sequence on its own. A style is a value; `paint` is the
- * only function that puts one around text, so a caller that never paints gets
- * byte-identical output to a build without this file at all.
- */
-
-export type TuiStyle = {
-  /** SGR parameters, without the CSI prefix or the `m`. Empty means no change. */
-  readonly sgr: string;
-};
-
-/** Deliberately styled as nothing: what a terminal that cannot do colour gets. */
+/** Palettes only style already measured cells. The terminal keeps its own background. */
+export type TuiStyle = { readonly sgr: string };
 export const NO_STYLE: TuiStyle = { sgr: "" };
 
-const TONE_STYLES: Readonly<Record<TuiTone, TuiStyle>> = {
-  // The person's own words. Marked by weight, not hue, so it reads as theirs
-  // even on a monochrome terminal.
-  user: { sgr: "1" },
-  // The model's answer: the default. Understating it is the point — it is most
-  // of the screen, and colouring it would colour everything.
-  assistant: NO_STYLE,
-  // Thinking is scaffolding, not answer. Dimmed so the eye skips it on a
-  // second read without it being deleted.
-  reasoning: { sgr: "2" },
-  tool: { sgr: "36" },
-  // Quoted tool output. Dimmed because it is the only text on screen that is
-  // neither the person's nor the model's: it has to be readable and obviously
-  // second-hand at the same time.
-  output: { sgr: "2" },
-  // A diff is the one place where colour is information rather than emphasis:
-  // added and removed are different facts, not louder versions of the same one.
-  // Green for added, red for removed — the convention every diff viewer uses,
-  // so it needs no legend. 32 and 31 are the standard ANSI green and red.
-  added: { sgr: "32" },
-  removed: { sgr: "31" },
-  warning: { sgr: "33" },
-  system: { sgr: "2" },
-  // A heading or bold run the answer itself asked for. Weight, not hue, for the
-  // same reason `user` is weight: it must survive a monochrome terminal.
-  strong: { sgr: "1" },
-  // A quoted row. Dimmed like reasoning: it is the model quoting someone else.
-  quote: { sgr: "2" },
-};
-
-export function styleForTone(tone: TuiTone): TuiStyle {
-  return TONE_STYLES[tone];
-}
-
-/**
- * How one rendered line becomes terminal text.
- *
- * The contract that matters: `paint` receives a line that has **already been
- * wrapped**, and returns that line with a sequence at each end. Colour is
- * therefore never applied before measuring, and a hard wrap can never cut an
- * escape sequence in half — which is the invariant `frame.ts` existed to hold.
- */
-export type TuiPaint = (tone: TuiTone, line: string) => string;
-
-/** The renderer's default: no sequences at all, so existing output is unchanged. */
+type PaletteTone = TuiTone | "accent" | "muted" | "panel" | "panelMuted" | "panelAccent"
+  | "selected" | "success" | "danger";
+export type TuiPaint = (tone: PaletteTone, line: string) => string;
 export const noPaint: TuiPaint = (_tone, line) => line;
 
-export function colorPaint(): TuiPaint {
-  return (tone, line) => wrap(line, styleForTone(tone));
+const ANSI: Readonly<Record<PaletteTone, string>> = {
+  user: "1", assistant: "", reasoning: "2", quote: "2", system: "2", strong: "1",
+  tool: "36", output: "2", added: "32", removed: "31", warning: "33", success: "32", danger: "91",
+  accent: "1;33", muted: "90", panel: "40;97", panelMuted: "40;37", panelAccent: "40;93", selected: "43;30",
+};
+
+const MUTED = "38;2;157;160;169";
+const DARK = {
+  ...ANSI,
+  muted: MUTED, reasoning: MUTED, system: MUTED, quote: MUTED,
+  tool: "38;2;182;191;208", output: "38;2;170;174;182", warning: "38;2;234;181;112",
+  success: "38;2;134;202;164", danger: "38;2;251;145;137",
+};
+const SLATE = "38;2;75;88;110";
+const LIGHT = {
+  ...ANSI, muted: SLATE, reasoning: SLATE, system: SLATE, quote: SLATE, output: SLATE, tool: "38;2;46;64;91",
+  warning: "38;2;151;76;9", success: "38;2;20;109;78", danger: "38;2;182;44;48",
+};
+
+function paletteFor(theme: TerminalTheme, depth: ColorDepth): Readonly<Record<PaletteTone, string>> {
+  if (theme.id === "terminal") return {
+    ...ANSI, accent: "1", muted: "2", panel: "", panelMuted: "2", panelAccent: "1", selected: "7",
+    tool: "", warning: "1", success: "1", danger: "1", added: "1", removed: "2",
+  };
+  if (depth === "ansi16") {
+    if (theme.id === "default") return ANSI;
+    const hue = theme.ansi;
+    return {
+      ...ANSI, accent: "1;" + hue, panelAccent: (theme.light ? "47;" : "40;") + hue,
+      panel: theme.light ? "47;30" : ANSI.panel, panelMuted: theme.light ? "47;90" : ANSI.panelMuted,
+      selected: (hue + 10) + (hue === 34 || hue === 31 || hue === 35 ? ";97" : ";30"),
+    };
+  }
+
+  const { panel, accent, light } = theme;
+  const onPanel = (ink: string) => sgrColor(panel, true) + ";" + sgrColor(readableOn(panel, ink));
+  return {
+    ...(light ? LIGHT : DARK), accent: sgrColor(accent),
+    panel: onPanel(light ? "#192B43" : "#ECEBE7"),
+    panelMuted: onPanel(light ? "#4B586E" : "#9DA0A9"),
+    panelAccent: onPanel(accent),
+    selected: sgrColor(accent, true) + ";" + sgrColor(readableOn(accent, "#20201E")),
+  };
 }
 
-function wrap(text: string, style: TuiStyle): string {
-  if (style.sgr.length === 0 || text.length === 0) {
-    return text;
-  }
-  return `\x1b[${style.sgr}m${text}\x1b[0m`;
+export function styleForTone(tone: TuiTone): TuiStyle {
+  const sgr = ANSI[tone];
+  return sgr === "" ? NO_STYLE : { sgr };
+}
+
+export function colorPaint(depth: ColorDepth = "ansi16", theme: TerminalTheme = brand): TuiPaint {
+  if (depth === "none") return noPaint;
+  const palette = paletteFor(theme, depth);
+
+  return (tone, line) => {
+    const sgr = palette[tone];
+    return sgr.length === 0 || line.length === 0 ? line : "\x1b[" + sgr + "m" + line + "\x1b[0m";
+  };
 }
 
 /**
@@ -123,21 +104,7 @@ export function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
-/**
- * How much colour this terminal can be trusted with.
- *
- * `colorsEnabled` answers "any at all"; this answers "how much". The tones in
- * `TONE_STYLES` stay on the 16-colour set because they carry meaning and 16 is
- * the most that survives an unknown terminal. The brand mark is different: it is
- * the one thing on the screen whose exact colour is the identity, and the site
- * spells it as a hex pair, so it is worth a wider channel where the terminal
- * advertises one.
- *
- * `COLORTERM` is the only signal that exists. Windows Terminal, kitty, alacritty,
- * WezTerm and the VS Code terminal all set `truecolor`; anything that does not
- * say is treated as 16 colours, because guessing high and being wrong produces
- * literal digits on the screen.
- */
+/** Unknown terminals use their own 16-colour palette. */
 export type ColorDepth = "none" | "ansi16" | "truecolor";
 
 export function colorDepthOf(
@@ -148,7 +115,7 @@ export function colorDepthOf(
     return "none";
   }
   const ct = env.COLORTERM;
-  return ct === "truecolor" || ct === "24bit" ? "truecolor" : "ansi16";
+  return ct === "truecolor" || ct === "24bit" || env.WT_SESSION || env.TERM_PROGRAM === "vscode" ? "truecolor" : "ansi16";
 }
 
 /**
