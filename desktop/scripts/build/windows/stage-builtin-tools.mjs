@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { existsSync, openSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { artifactPath, workspacePath } from '../../../../scripts/workspace-paths.mjs';
@@ -84,7 +85,7 @@ export function prepareBuiltinPython(root) {
   // The interpreter is shipped at an exact version. Compile on the build
   // machine so first use does not parse thousands of dependency source files.
   execFileSync(executable, ['-c', 'import windows_mcp.__main__'],
-    { windowsHide: true, env, timeout: 120000, stdio: 'pipe' });
+    { cwd: tmpdir(), windowsHide: true, env, timeout: 120000, stdio: 'pipe' });
 }
 
 export async function stageBuiltinTools({ target, sourceRoot = toolsRoot, pythonRoot, officeArtifact } = {}) {
