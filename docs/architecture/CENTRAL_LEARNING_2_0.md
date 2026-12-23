@@ -29,7 +29,7 @@
 | 中央公共结构 | `new trylo cli/src/internal/learning/central/runtime/` | 定义材料、学习目的、操作、等待与返回结果；保存运行状态与恢复记录 |
 | 中央运行接线 | `new trylo cli/src/internal/integration/central-learning/` | 运行驱动、模型研判、预算与账本、领域分派和结果回收 |
 | 后台运行时 | `new trylo cli/src/internal/adapters/central-learning-runtime/` | 工作区级单持有者、本机唤醒、运行意图保存与重启恢复 |
-| 控制面与领域 | `new trylo cli/src/internal/learning/control/`、`agent/subsystems/` | 学习控制面、共享账本、用户学习与各 Agent 学习子系统 |
+| 控制面与领域 | `new trylo cli/src/internal/learning/control/`、`new trylo cli/src/internal/learning/agent/subsystems/` | 学习控制面、共享账本、用户学习与各 Agent 学习子系统 |
 
 中央循环每次由模型提出下一步，宿主校验后只执行思考、读取、咨询或分派；等待和结束同样是显式状态。模型不直接写账本、不执行生产工具，也不改变权限。学习目的、预算、分派与采用记录由学习控制板保存；工作区运行意图只保存待处理引用和运行配置，不保存第二份学习目的或资产。
 

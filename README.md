@@ -60,7 +60,7 @@ Trylo 2.0 是一次大版本更新。全新工作台、预览体验、上下文�
 | `new trylo cli/src/internal/learning/central/runtime/` | 材料、学习目的、操作、等待与返回结果等公共结构，以及运行账本和恢复状态 |
 | `new trylo cli/src/internal/integration/central-learning/` | 中央运行驱动、模型研判、预算记账、领域分派与结果回收 |
 | `new trylo cli/src/internal/adapters/central-learning-runtime/` | 工作区后台运行时的唤醒、单持有者与重启恢复 |
-| `new trylo cli/src/internal/learning/control/`、`agent/subsystems/` | 学习控制面、共享账本与各领域学习实现 |
+| `new trylo cli/src/internal/learning/control/`、`new trylo cli/src/internal/learning/agent/subsystems/` | 学习控制面、共享账本与各领域学习实现 |
 | Desktop 共享设置页与 CLI 工作区后台控制接口 | 中央学习的开启、停止、配置与状态；Code 与 Work 读取同一份设置 |
 
 更完整的机制、授权与当前边界见 [中央学习系统 2.0 Beta](docs/architecture/CENTRAL_LEARNING_2_0.md)，其他模块分工见 [项目结构与模块分工](docs/architecture/README.md)。

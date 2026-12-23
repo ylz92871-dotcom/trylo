@@ -60,7 +60,7 @@ The implementation has four layers:
 | `new trylo cli/src/internal/learning/central/runtime/` | Shared contracts for materials, learning intents, operations, waits and returned results; runtime ledger and recovery state |
 | `new trylo cli/src/internal/integration/central-learning/` | Central runtime driver, model deliberation, budget accounting, domain dispatch and result collection |
 | `new trylo cli/src/internal/adapters/central-learning-runtime/` | Workspace background runtime wake-up, single owner and restart recovery |
-| `new trylo cli/src/internal/learning/control/`, `agent/subsystems/` | Learning control plane, shared ledger and domain learning implementations |
+| `new trylo cli/src/internal/learning/control/`, `new trylo cli/src/internal/learning/agent/subsystems/` | Learning control plane, shared ledger and domain learning implementations |
 | Shared Desktop settings page and CLI workspace background control interface | Enable, stop, configure and inspect central learning; Code and Work read the same settings |
 
 For the full mechanism, authorization and current boundaries, see [Central Learning 2.0 Beta](docs/architecture/CENTRAL_LEARNING_2_0.md); for module ownership, see [Project structure and module responsibilities](docs/architecture/README.md).
