@@ -74,8 +74,8 @@ export function skillsPortFor(
   try { browserFallback = readMediaConfiguration(env.TRYLO_MEDIA_CONFIG)?.browserFallback !== false; }
   catch { mediaProblem = "Invalid media connection configuration; the builtin browser fallback is unavailable until settings are corrected."; }
   // The browser-media skill stays mounted for ordinary standalone media
-  // requests. It is not hidden just because a PPT Plus/Ultra tier is the
-  // default; the PPT no-fallback rule (no browser handoff when the image
+  // requests. It is not hidden because of the default presentation tier;
+  // the PPT no-fallback rule (no browser handoff when the image
   // backend is unconfigured, disabled or unauthorized) lives in the skill
   // body, and the office adapter probes capabilities before generating.
   const skills = discovery.skills.filter(skill => browserFallback || skill.source !== "builtin" || skill.name !== "browser-media-creation");

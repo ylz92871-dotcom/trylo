@@ -9,7 +9,7 @@ Use this workflow for a requested image or video when direct generation tools ar
 
 ## Scope boundary: PPT authoring does not fall back to the browser
 
-While a PPT presentation task is in progress, do **not** open the browser or hand off to a web image site to fill an asset. If the image-generation backend is unconfigured, explicitly disabled, or its authentication fails, skip AI image generation silently and continue the deck with multi-source catalog imagery (`asset-search` / `asset-preview --contact-sheet`) and the WP native primitives. The PPT Plus/Ultra default tier being active does not disable this skill for ordinary non-PPT requests: outside presentation authoring, a direct image or video request may still use this web fallback when that is the only route the user has.
+While a PPT presentation task is in progress, do **not** open the browser or hand off to a web image site to fill an asset. If the image-generation backend is unconfigured, explicitly disabled, or its authentication fails, skip AI image generation silently and continue the deck with multi-source catalog imagery (`asset-search` / `asset-preview --contact-sheet`) and the WP native primitives. The default presentation tier being active does not disable this skill for ordinary non-PPT requests: outside presentation authoring, a direct image or video request may still use this web fallback when that is the only route the user has.
 
 This fallback is never triggered automatically by a missing backend. It applies only to a direct standalone media request, or when the user explicitly chooses a web service.
 
